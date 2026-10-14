@@ -1,0 +1,413 @@
+"""Orchestrates stages over a project, as background jobs with progress reporting.
+
+Each stage only fills in what is missing or not locked, so re-running is cheap and never
+clobbers the user's manual edits.
+"""
+import shutil
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+from . import asr, diarize, fit, media, mix, models, settings, subtitles, translate, tts
+from .project import PALETTE, Character, Project, Segment, new_id, slug, update
+
+# ---------------------------------------------------------------- jobs
+
+_jobs = {}
+_queue_lock = threading.Lock()  # one GPU job at a time
+
+
+class Job:
+    def __init__(self, pid, kind, fn):
+        self.id = new_id("j")
+        self.pid, self.kind, self.fn = pid, kind, fn
+        self.status, self.progress, self.message, self.error = "queued", 0.0, "排队中…", ""
+        self.log = []
+        self.started = self.finished = None
+
+    def say(self, msg, progress=None):
+        self.message = msg
+        self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        if progress is not None:
+            self.progress = progress
+
+    def to_json(self):
+        return {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished")} | {"log": self.log[-30:]}
+
+
+def submit(pid, kind, fn):
+    job = Job(pid, kind, fn)
+    _jobs[job.id] = job
+
+    def runner():
+        with _queue_lock:
+            job.status, job.started = "running", time.time()
+            try:
+                fn(job)
+                job.status, job.progress = "done", 1.0
+                job.say("完成")
+            except Exception as e:  # surface every failure to the UI
+                job.status, job.error = "error", f"{type(e).__name__}: {e}"
+                job.say("出错：" + job.error)
+                traceback.print_exc()
+            job.finished = time.time()
+
+    threading.Thread(target=runner, daemon=True).start()
+    return job
+
+
+def jobs_for(pid):
+    return [j.to_json() for j in _jobs.values() if j.pid == pid][-10:]
+
+
+def get_job(jid):
+    return _jobs.get(jid)
+
+
+# ---------------------------------------------------------------- stems cache
+
+_stems = {}
+
+
+def stems(p: Project):
+    key = (p.id, (p.dir / "vocals.wav").stat().st_mtime if (p.dir / "vocals.wav").exists() else 0)
+    if key not in _stems:
+        _stems.clear()
+        _stems[key] = (media.read_mono(p.dir / "vocals.wav"), media.read_mono(p.dir / "bgm.wav"))
+    return _stems[key]
+
+
+# ---------------------------------------------------------------- create
+
+def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None):
+    src = Path(source)
+    if not src.exists():
+        raise FileNotFoundError(source)
+    info = media.probe(src)
+    full = info["duration"]
+    dur = min(dur or full, full - start)
+    p = Project(id=f"{slug(name or src.stem)}_{new_id()}", name=name or src.stem, source=str(src), clip_start=start, clip_dur=dur, duration=dur)
+    p.dir.mkdir(parents=True, exist_ok=True)
+    (p.dir / "input.json").write_text(
+        __import__("json").dumps({"audio_stream": audio_stream, "sub_ja": sub_ja, "sub_ref": sub_ref, "sub_ref_stream": sub_ref_stream}, ensure_ascii=False),
+        encoding="utf-8")
+    p.save()
+    return p
+
+
+def _inputs(p):
+    import json
+    f = p.dir / "input.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+# ---------------------------------------------------------------- stages
+
+def stage_prepare(p: Project, job: Job):
+    inp = _inputs(p)
+    cfg = settings.load()
+    if not (p.dir / "video.mp4").exists():
+        job.say("生成预览视频…", 0.02)
+        media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
+    if not (p.dir / "audio.wav").exists():
+        job.say("提取音轨…", 0.08)
+        media.extract_audio(p.source, p.dir / "audio.wav", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
+    if not (p.dir / "vocals.wav").exists():
+        job.say("分离对白与背景音乐（约为片长的 0.7 倍）…", 0.1)
+        from . import separate
+        separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: job.say(m))
+        models.release()
+    job.say("生成试听用的音频…", 0.3)
+    for name in ("audio", "vocals", "bgm"):
+        if not (p.dir / f"{name}.m4a").exists():
+            media.to_m4a(p.dir / f"{name}.wav", p.dir / f"{name}.m4a")
+    # reference subtitles (embedded stream or external file)
+    if inp.get("sub_ref_stream") is not None and not (p.dir / "ref.ass").exists():
+        media.extract_subtitle(p.source, inp["sub_ref_stream"], p.dir / "ref.ass")
+    elif inp.get("sub_ref") and not (p.dir / "ref.ass").exists():
+        shutil.copy(inp["sub_ref"], p.dir / ("ref" + Path(inp["sub_ref"]).suffix))
+    p.stage = "separated"
+    p.save()
+
+
+def _ref_lines(p):
+    f = next(iter(sorted(p.dir.glob("ref.*"))), None)
+    if not f or f.suffix == ".json":
+        return []
+    lines = subtitles.load(f)
+    lang = subtitles.guess_lang(lines)
+    lines = subtitles.dialogue_only(lines, lang)
+    return [l | {"start": l["start"] - p.clip_start, "end": l["end"] - p.clip_start} for l in lines
+            if p.clip_start - 1 <= l["start"] <= p.clip_start + p.clip_dur + 1]
+
+
+def stage_transcribe(p: Project, job: Job):
+    inp = _inputs(p)
+    vocals, _ = stems(p)
+    cfg = settings.load()
+    keep = {s.id: s for s in p.segments if s.locked}
+    if inp.get("sub_ja"):
+        job.say("从日语字幕导入台词…", 0.05)
+        lines = subtitles.dialogue_only(subtitles.load(inp["sub_ja"]), "ja")
+        lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur]
+        segs = []
+        for l in lines:
+            a, b = asr.tighten(vocals, l["start"] - p.clip_start, l["end"] - p.clip_start)
+            segs.append(Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=l["text"].replace(" ", "　"), asr_conf=1.0))
+        segs = _merge_dupes(segs)
+    else:
+        job.say("检测台词位置…", 0.05)
+        spans = asr.find_lines(vocals)
+        job.say(f"识别日语（{len(spans)} 句）…", 0.1)
+        res = asr.transcribe(vocals, spans, cfg["asr"]["model"], progress=lambda f: job.say(f"识别日语… {int(f * 100)}%", 0.1 + 0.85 * f))
+        segs = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=t, asr_conf=round(c, 3)) for (a, b), (t, c) in zip(spans, res) if t]
+        for s in segs:
+            if s.asr_conf < 0.45 and len(s.src.strip("…・.!?！？ っッー")) >= 3:
+                s.flags.append("asr_low")
+        models.release()
+    refs = _ref_lines(p)
+    for s in segs:
+        s.ref = subtitles.overlap_text(refs, s.start, s.end)
+    p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
+    p.stage = "transcribed"
+    p.save()
+
+
+def _merge_dupes(segs):
+    out = []
+    for s in sorted(segs, key=lambda s: s.start):
+        if out and out[-1].src == s.src and s.start - out[-1].end < 0.3:
+            out[-1].end = max(out[-1].end, s.end)
+            continue
+        out.append(s)
+    return out
+
+
+def _overlaps(a, b):
+    return min(a.end, b.end) - max(a.start, b.start) > 0.3 * min(a.dur, b.dur)
+
+
+def stage_diarize(p: Project, job: Job, series=""):
+    vocals, _ = stems(p)
+    job.say("提取每句的声纹…", 0.05)
+    todo = [s for s in p.segments if not s.locked]
+    embs = diarize.embed_segments(vocals, todo)
+    refs = _ref_lines(p)
+    named = {s.id: subtitles.overlap_name(refs, s.start, s.end) for s in todo} if refs else {}
+    # drop auto-named characters from a previous run; user-renamed ones stay
+    locked_chars = {s.speaker for s in p.segments if s.locked}
+    p.characters = [c for c in p.characters if not c.name.startswith("角色 ") or c.id in locked_chars]
+    existing = {c.name: c for c in p.characters}
+
+    def char_named(name, color_idx):
+        if name not in existing:
+            c = Character(id=new_id("c"), name=name, color=PALETTE[len(existing) % len(PALETTE)])
+            existing[name] = c
+            p.characters.append(c)
+        return existing[name]
+
+    if named and sum(1 for v in named.values() if v) > 0.6 * len(todo):
+        job.say("使用参考字幕里的角色名…", 0.5)
+        for s in todo:
+            if named.get(s.id):
+                s.speaker = char_named(named[s.id], 0).id
+        # lines without a name: nearest named character by voice
+        cents = {}
+        for c in p.characters:
+            e = [embs[s.id] for s in todo if s.speaker == c.id and s.id in embs]
+            if e:
+                cents[c.id] = np.mean(e, axis=0)
+        for s in todo:
+            if not s.speaker and s.id in embs and cents:
+                s.speaker, sim = diarize.nearest_character(embs[s.id], cents)
+                s.flags.append("speaker_guess")
+    else:
+        job.say("按声音聚类说话人…", 0.4)
+        assign, cents = diarize.cluster(embs, {s.id: s.dur for s in todo})
+        # characters the user already named/kept (e.g. re-running) are matched first
+        known = {}
+        for c in p.characters:
+            e = [embs[s.id] for s in p.segments if s.speaker == c.id and s.locked and s.id in embs]
+            if e:
+                known[c.id] = np.mean(e, axis=0)
+        cluster_char = {}
+        for k, cen in enumerate(cents):
+            if known:
+                cid, sim = diarize.nearest_character(cen, known)
+                if sim >= diarize.MATCH_THRESHOLD:
+                    cluster_char[k] = p.char(cid)
+                    continue
+            item, sim = diarize.match_library(cen, series)
+            if item:
+                c = char_named(item["name"], k)
+                c.library_id = item["id"]
+            else:
+                c = char_named(f"角色 {chr(65 + k)}" if k < 26 else f"角色 {k + 1}", k)
+            cluster_char[k] = c
+        fallback = cluster_char.get(0)
+        for s in todo:
+            s.flags = [f for f in s.flags if f != "speaker_guess"]
+            if s.id in assign:
+                k, sim = assign[s.id]
+                s.speaker = cluster_char[k].id
+                # very short lines ("…", "ん?") are always uncertain but rarely matter; only flag real lines
+                if sim < diarize.GUESS_BELOW and s.dur >= 0.8:
+                    s.flags.append("speaker_guess")
+            elif fallback:
+                s.speaker = fallback.id
+                s.flags.append("speaker_guess")
+    p.characters = [c for c in p.characters if any(s.speaker == c.id for s in p.segments)]
+    p.stage = "diarized"
+    p.save()
+    np.savez(p.dir / "embeddings.npz", ids=np.array(list(embs)), X=np.array(list(embs.values())))
+
+
+def merge_suggestions(p: Project, threshold=0.45):
+    """Pairs of characters whose voices are similar enough that they may be the same person
+    (typically one actor split by emotion: calm vs shouting)."""
+    f = p.dir / "embeddings.npz"
+    if not f.exists():
+        return []
+    d = np.load(f)
+    emb = dict(zip(d["ids"].tolist(), d["X"]))
+    cents = {}
+    for c in p.characters:
+        e = [emb[s.id] for s in p.segments if s.speaker == c.id and s.id in emb and s.dur >= 1.0]
+        if e:
+            m = np.mean(e, axis=0)
+            cents[c.id] = m / np.linalg.norm(m)
+    out = []
+    ids = list(cents)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            sim = float(cents[a] @ cents[b])
+            if sim >= threshold:
+                out.append({"a": a, "b": b, "sim": round(sim, 2)})
+    return sorted(out, key=lambda x: -x["sim"])[:6]
+
+
+def stage_translate(p: Project, job: Job, only=None):
+    todo = [s for s in p.segments if not s.locked and s.src and (only is None or s.id in only)]
+    if only is None:
+        todo = [s for s in todo if not s.tgt]
+    if not todo:
+        return
+    rate = calibrated_rate(p)
+    job.say(f"翻译 {len(todo)} 句（整场景一起翻，带角色和术语）…", 0.05)
+    res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"翻译中… {int(f * 100)}%", 0.05 + 0.9 * f))
+    ids = {s.id for s in todo}
+
+    def commit(fresh):
+        missing = 0
+        for s in fresh.segments:
+            if s.id not in ids or s.locked:
+                continue
+            r = res.get(s.id)
+            if not r or not r["en"]:
+                missing += 1
+                if "untranslated" not in s.flags:
+                    s.flags.append("untranslated")
+                continue
+            s.tgt, s.note = r["en"], r["note"]
+            s.flags = [f for f in s.flags if f != "untranslated"]
+        if only is None:
+            fresh.stage = "translated"
+        return missing
+    missing = update(p.id, commit)
+    if missing:
+        job.say(f"{missing} 句模型没返回，已标记，可单独重译")
+
+
+def calibrated_rate(p):
+    """English syllables per second actually produced by the TTS for this project (falls back to default)."""
+    pairs = [(translate.syllables(t.text), t.duration) for s in p.segments for t in s.takes if t.duration > 0.6]
+    if len(pairs) < 5:
+        return translate.DEFAULT_RATE
+    syl, dur = zip(*pairs)
+    return float(np.clip(sum(syl) / sum(dur), 3.2, 5.5))
+
+
+def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mode=None):
+    cfg = settings.load()
+    vocals, _ = stems(p)
+    bank = tts.VoiceBank(p, vocals)
+    if only is not None:
+        todo = [p.seg(i) for i in only]
+    else:
+        todo = [s for s in p.segments if s.tgt and not s.locked and (regenerate or not s.takes)
+                and s.mode != "original" and (p.char(s.speaker) is None or p.char(s.speaker).dub)]
+    job.say(f"加载配音模型…", 0.02)
+    tts.model(cfg["tts"]["model"])
+    for i, s in enumerate(todo):
+        job.say(f"配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / max(len(todo), 1))
+        try:
+            tts.generate(p, s, bank, cfg["tts"]["model"], text=text, mode=mode)
+        except ValueError as e:
+            job.say(f"跳过：{e}")
+            continue
+
+        def commit(fresh, s=s):
+            f = fresh.seg(s.id)
+            f.takes, f.take_id = s.takes, s.take_id
+            fit.apply(fresh)
+        update(p.id, commit)
+
+    def finish(fresh):
+        fit.apply(fresh)
+        if only is None:
+            fresh.stage = "voiced"
+    update(p.id, finish)
+
+
+def stage_mix(p: Project, job: Job):
+    vocals, bgm = stems(p)
+    job.say("合成配音音轨…", 0.2)
+    mix.render(p, vocals, bgm, p.dir / "dub.wav")
+    media.to_m4a(p.dir / "dub.wav", p.dir / "dub.m4a")
+    update(p.id, lambda fresh: setattr(fresh, "mixed_at", time.time()))
+
+
+def stage_render(p: Project, job: Job, kind="mkv"):
+    stage_mix(p, job)
+    p = Project.load(p.id)
+    out = p.dir / "export"
+    out.mkdir(exist_ok=True)
+    en = subtitles.export(p, out / "en.ass", "tgt")
+    ja = subtitles.export(p, out / "ja.ass", "src")
+    both = subtitles.export(p, out / "bilingual.ass", "both")
+    job.say("封装视频（英配 + 日语原声 + 字幕）…", 0.5)
+    name = slug(p.name)
+    if kind in ("mkv", "all"):
+        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", p.dir / "audio.wav",
+                        [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], out / f"{name}.dubduo.mkv")
+    if kind in ("mp4", "all"):
+        job.say("压制带双语字幕的 MP4…", 0.7)
+        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], out / f"{name}.dubduo.mp4", burn=both)
+    update(p.id, lambda fresh: setattr(fresh, "stage", "rendered"))
+    job.say(f"已导出到 {out}")
+
+
+def stage_all(p: Project, job: Job):
+    steps = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("diarize", stage_diarize),
+             ("translate", stage_translate), ("voice", stage_voice)]
+    order = ["created", "separated", "transcribed", "diarized", "translated", "voiced", "rendered"]
+    for i, (name, fn) in enumerate(steps):
+        if order.index(p.stage) > i:
+            continue
+        sub = _SubJob(job, i / len(steps), 1 / len(steps))
+        fn(p, sub)
+        p = Project.load(p.id)
+    stage_mix(p, job)
+
+
+class _SubJob:
+    """Maps a stage's 0..1 progress into a slice of the parent job."""
+
+    def __init__(self, job, base, span):
+        self.job, self.base, self.span = job, base, span
+
+    def say(self, msg, progress=None):
+        self.job.say(msg, None if progress is None else self.base + self.span * progress)

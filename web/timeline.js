@@ -1,0 +1,113 @@
+import { h } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import htm from "htm";
+import { api, fmt } from "./api.js";
+
+const html = htm.bind(h);
+
+// Waveform drawn on a canvas from server-side peaks.
+function Wave({ base, name, pxPerSec, width, color, version }) {
+  const ref = useRef();
+  const [peaks, setPeaks] = useState(null);
+  useEffect(() => { api.get(`${base}/peaks/${name}?v=${version || 0}`).then(setPeaks).catch(() => setPeaks(null)); }, [base, name, version]);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !peaks) return;
+    const H = 28;
+    c.width = Math.min(width, 32000);
+    c.height = H;
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, c.width, H);
+    g.fillStyle = color;
+    const per = peaks.per_sec;
+    for (let x = 0; x < c.width; x++) {
+      const i0 = Math.floor((x / pxPerSec) * per), i1 = Math.max(i0 + 1, Math.floor(((x + 1) / pxPerSec) * per));
+      let m = 0;
+      for (let i = i0; i < i1 && i < peaks.peaks.length; i++) m = Math.max(m, peaks.peaks[i]);
+      const hgt = (m / 255) * (H - 2);
+      g.fillRect(x, (H - hgt) / 2, 1, Math.max(hgt, 0.5));
+    }
+  }, [peaks, pxPerSec, width]);
+  return html`<canvas ref=${ref} class="wave" style=${{ width: Math.min(width, 32000) + "px", height: "28px" }}></canvas>`;
+}
+
+export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, patchSeg }) {
+  const [zoom, setZoom] = useState(60); // px per second
+  const scroller = useRef();
+  const [drag, setDrag] = useState(null);
+  const width = Math.ceil(p.duration * zoom) + 40;
+  const x = (t) => t * zoom;
+
+  // auto-scroll to keep the cursor visible while playing
+  useEffect(() => {
+    const s = scroller.current;
+    if (!s || drag) return;
+    const cx = x(now);
+    if (cx < s.scrollLeft + 40 || cx > s.scrollLeft + s.clientWidth - 80) s.scrollLeft = cx - 120;
+  }, [Math.floor(now * 2), zoom]);
+
+  // drag: move dub start (offset) or resize line edges
+  useEffect(() => {
+    if (!drag) return;
+    const move = (e) => setDrag((d) => ({ ...d, dx: (e.clientX - d.x0) / zoom }));
+    const up = async () => {
+      const d = drag;
+      setDrag(null);
+      if (Math.abs(d.dx || 0) < 0.01) return;
+      const s = segs.find((s) => s.id === d.id);
+      if (d.kind === "dub") await patchSeg(d.id, { offset: +(s.offset + d.dx).toFixed(3) });
+      if (d.kind === "l") await patchSeg(d.id, { start: +(s.start + d.dx).toFixed(3) });
+      if (d.kind === "r") await patchSeg(d.id, { end: +(s.end + d.dx).toFixed(3) });
+    };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up, { once: true });
+    return () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
+  }, [drag && drag.id, drag && drag.kind]);
+
+  const click = (e) => {
+    if (e.target !== e.currentTarget && !e.target.classList.contains("wave")) return;
+    const r = scroller.current.getBoundingClientRect();
+    onSeek((e.clientX - r.left + scroller.current.scrollLeft) / zoom);
+  };
+  const dd = (s, kind) => (drag && drag.id === s.id && drag.kind === kind ? drag.dx || 0 : 0);
+  const ready = p.stage !== "created";
+
+  return html`<div class="timeline">
+    <div class="tl-head">
+      <span>时间轴</span><span class="faint">· 上：日语原声台词（拖两端改起止）· 下：英配实际位置（拖动微调起点；红=放不下，黄=偏快）</span>
+      <div class="grow"></div>
+      <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.max(10, z / 1.5))}>－</button>
+      <span class="mono faint">${zoom.toFixed(0)}px/s</span>
+      <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.min(400, z * 1.5))}>＋</button>
+    </div>
+    <div class="tl-scroll" ref=${scroller}>
+      <div class="tl-canvas" style=${{ width: width + "px" }} onMouseDown=${click}>
+        ${ready && html`<div class="tl-row" style="top:0"><${Wave} base=${base} name="vocals" pxPerSec=${zoom} width=${width} color="#3a4252"/></div>`}
+        ${segs.map((s) => {
+          const c = chars[s.speaker];
+          const l = x(s.start + dd(s, "l")), r = x(s.end + dd(s, "r"));
+          return html`<div class=${"tl-seg" + (s.id === sel ? " sel" : "")} title=${`${s.src}\n${s.tgt}`}
+              style=${{ left: l + "px", width: Math.max(r - l, 3) + "px", top: "32px", background: (c ? c.color : "#555") + "55", borderColor: c ? c.color : "#555" }}
+              onMouseDown=${(e) => { e.stopPropagation(); onSelect(s.id); onSeek(s.start - 0.2); }}>
+            <div class="h l" onMouseDown=${(e) => { e.stopPropagation(); setDrag({ id: s.id, kind: "l", x0: e.clientX }); }}></div>
+            ${s.src}
+            <div class="h r" onMouseDown=${(e) => { e.stopPropagation(); setDrag({ id: s.id, kind: "r", x0: e.clientX }); }}></div>
+          </div>`;
+        })}
+        ${segs.map((s) => {
+          const t = s.takes.find((t) => t.id === s.take_id);
+          if (!t || !s.fit || s.fit.start == null || s.mode === "original" || (chars[s.speaker] && !chars[s.speaker].dub)) return null;
+          const st = s.fit.start + dd(s, "dub");
+          const len = t.duration / (s.fit.speed || 1);
+          return html`<div class=${"tl-dub " + (s.fit.status === "overflow" ? "overflow" : s.fit.status === "tight" ? "tight" : "")}
+            title=${`${s.tgt}\n${len.toFixed(2)}s @ ${s.fit.speed}x`}
+            style=${{ left: x(st) + "px", width: Math.max(x(len), 3) + "px", top: "64px" }}
+            onMouseDown=${(e) => { e.stopPropagation(); onSelect(s.id); setDrag({ id: s.id, kind: "dub", x0: e.clientX }); }}></div>`;
+        })}
+        ${ready && html`<div class="tl-row" style="top:90px"><${Wave} base=${base} name="bgm" pxPerSec=${zoom} width=${width} color="#2b3442"/></div>`}
+        <div class="tl-row label" style="top:118px">${Array.from({ length: Math.ceil(p.duration / 5) + 1 }, (_, i) => html`<span style=${{ position: "absolute", left: x(i * 5) + 2 + "px" }}>${fmt(i * 5)}</span>`)}</div>
+        <div class="tl-cursor" style=${{ left: x(now) + "px" }}></div>
+      </div>
+    </div>
+  </div>`;
+}

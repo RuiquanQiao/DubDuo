@@ -1,0 +1,20 @@
+# PyTorch is installed separately by start.bat / start.sh (CUDA build when an NVIDIA GPU is present).
+qwen-tts==0.1.1
+transformers==4.57.3
+accelerate==1.12.0
+audio-separator[gpu]==0.47.0
+audioread
+onnxruntime
+librosa
+soundfile
+audiotsm
+silero-vad
+pysubs2
+scikit-learn
+fastapi
+uvicorn
+httpx
+huggingface_hub
+hf_xet
+audioseal
+omegaconf

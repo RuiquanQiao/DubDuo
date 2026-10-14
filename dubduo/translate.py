@@ -1,0 +1,142 @@
+"""Stage 4: translation written for dubbing, not for subtitles.
+
+Every line gets a syllable budget derived from the original line's duration, because a dub that
+fits by wording sounds far better than one squeezed by time-stretching (human ADR practice).
+The whole scene is sent at once so the model sees context, characters and running jokes.
+"""
+import re
+
+from . import llm
+
+DEFAULT_RATE = 4.3  # English syllables per second for natural dubbed speech; recalibrated per project
+
+HONORIFIC_RULES = {
+    "keep": "Keep Japanese honorifics as suffixes (Megumi-kun, Gojo-sensei, senpai). Keep name order as in the original.",
+    "adapt": "Do not keep honorific suffixes; convey the politeness/closeness through English word choice instead.",
+    "drop": "Drop honorifics entirely and use plain names.",
+}
+
+_VOWELS = re.compile(r"[aeiouy]+")
+
+
+def syllables(text: str) -> int:
+    n = 0
+    for w in re.findall(r"[A-Za-z']+", text.lower()):
+        c = len(_VOWELS.findall(w))
+        if w.endswith("e") and not w.endswith(("le", "ee")) and c > 1:
+            c -= 1
+        n += max(c, 1)
+    n += len(re.findall(r"\d+", text)) * 2
+    return n
+
+
+def budget(seg, rate=DEFAULT_RATE):
+    return max(1, round(seg.dur * rate))
+
+
+def _system(project):
+    chars = "\n".join(f"- {c.name}" for c in project.characters if c.name) or "- (unknown)"
+    gloss = "\n".join(f"- {g['src']} → {g['tgt']}" + (f" ({g['note']})" if g.get("note") else "") for g in project.glossary) or "- (none)"
+    return f"""You are the ADR script adapter for an English dub of a Japanese anime.
+Write natural spoken English that an actor can perform, matching each line's meaning, tone, and character voice.
+
+Hard rules:
+- Each line has a syllable budget (≈ how long the original line is). Stay within ±15% of it. Fit by rewording, never by cramming.
+- Keep the speaker's personality and register (rough, cold, polite, childish …). Keep interjections short ("Huh?", "Tch.", "Wait—").
+- Names and terms must follow the glossary exactly.
+- {HONORIFIC_RULES.get(project.honorifics, HONORIFIC_RULES['keep'])}
+- If a line is only a gasp/scream/laugh with no words, output it as a short English equivalent like "Ngh!" or "Ha!".
+- The Japanese comes from speech recognition and may contain homophone mistakes (e.g. 樹齢 heard instead of 呪霊 in a sorcery anime). Translate what the speaker most plausibly SAID given the context, and mention the correction in "note".
+- A line may contain two speakers when someone interrupts; translate it as one line anyway.
+- If you are unsure of the meaning (pun, wordplay), still translate and explain in "note".
+
+Characters in this scene:
+{chars}
+
+Glossary:
+{gloss}
+
+Series / scene notes: {project.context or '(none)'}
+"""
+
+
+def _line_block(project, segs, rate):
+    rows = []
+    for s in segs:
+        who = project.char(s.speaker).name if project.char(s.speaker) else "?"
+        row = {"id": s.id, "speaker": who, "ja": s.src, "seconds": round(s.dur, 2), "syllable_budget": budget(s, rate)}
+        if s.ref:
+            row["reference_translation"] = s.ref
+        rows.append(row)
+    return rows
+
+
+def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25):
+    """Translate many lines with scene context. Returns {seg_id: {"en":…, "note":…}}."""
+    import json
+    out = {}
+    for i in range(0, len(segs), chunk):
+        part = segs[i:i + chunk]
+        prev = [{"speaker": project.char(s.speaker).name if project.char(s.speaker) else "?", "ja": s.src, "en": out.get(s.id, {}).get("en") or s.tgt}
+                for s in (list(context_before) + segs[:i])[-8:]]
+        user = {
+            "previous_lines_for_context": prev,
+            "lines": _line_block(project, part, rate),
+            "reply_format": {"lines": [{"id": "…", "en": "English line", "note": "optional short note"}]},
+        }
+        if any("reference_translation" in r for r in user["lines"]):
+            user["about_reference_translation"] = ("These are official subtitles. Use them to understand meaning and terminology, "
+                                                  "but rewrite for speaking and for the syllable budget; subtitles are condensed for reading.")
+        res = llm.chat([{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        for item in res.get("lines", []) if isinstance(res, dict) else res:
+            if isinstance(item, dict) and item.get("id"):
+                out[item["id"]] = {"en": str(item.get("en", "")).strip(), "note": str(item.get("note", "")).strip()}
+        if progress:
+            progress(min(i + chunk, len(segs)) / len(segs))
+    return out
+
+
+def suggest_glossary(project, limit=40):
+    """Let the LLM pull out names, techniques and recurring terms so the user can fix them once."""
+    import json
+    text = "\n".join(s.src for s in sorted(project.segments, key=lambda s: s.start) if s.src)[:12000]
+    have = {g["src"] for g in project.glossary}
+    user = {
+        "task": "From this anime dialogue, list proper nouns that must be translated consistently: character names, "
+                "places, organisations, techniques/abilities, special terms. Give the standard English used by the official "
+                "English release / fandom if you know it. Skip common words.",
+        "series_notes": project.context,
+        "dialogue": text,
+        "reply_format": {"terms": [{"src": "日本語", "tgt": "English", "note": "name / technique / place …"}]},
+    }
+    res = llm.chat([{"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.2)
+    terms = res.get("terms", []) if isinstance(res, dict) else res
+    return [t for t in terms if isinstance(t, dict) and t.get("src") and t.get("tgt") and t["src"] not in have][:limit]
+
+
+def retranslate(project, seg, instruction="", n=3, rate=DEFAULT_RATE, target_syllables=None):
+    """Re-translate ONE line following the user's instruction. Returns [{"en", "note", "syllables"}]."""
+    import json
+    idx = project.segments.index(seg)
+    around = project.segments[max(0, idx - 4): idx + 3]
+    ctx = [{"speaker": project.char(s.speaker).name if project.char(s.speaker) else "?", "ja": s.src, "en": s.tgt, "this_line": s.id == seg.id} for s in around]
+    want = target_syllables or budget(seg, rate)
+    user = {
+        "context": ctx,
+        "line": {"ja": seg.src, "current_en": seg.tgt, "seconds": round(seg.dur, 2), "syllable_budget": want, **({"reference_translation": seg.ref} if seg.ref else {})},
+        "user_instruction": instruction or "Give better alternatives.",
+        "task": f"Write {n} different English versions of THIS line that follow the user instruction and fit the syllable budget. "
+                "Make them genuinely different (wording, tone, length). Put the one you recommend first.",
+        "reply_format": {"options": [{"en": "…", "note": "why / what changed"}]},
+    }
+    res = llm.chat([{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.7)
+    opts = res.get("options", []) if isinstance(res, dict) else res
+    return [{"en": o["en"].strip(), "note": o.get("note", ""), "syllables": syllables(o["en"])} for o in opts if isinstance(o, dict) and o.get("en")][:n]
+
+
+def refit(project, seg, target_syllables, longer=False):
+    """Ask for a shorter (or longer) version of the current line with an explicit syllable target."""
+    how = ("Make it LONGER, e.g. add a natural interjection or the addressee's name" if longer
+           else "Make it SHORTER without losing the key meaning or the character's tone")
+    opts = retranslate(project, seg, f"{how}. Target about {target_syllables} syllables.", n=3, target_syllables=target_syllables)
+    return sorted(opts, key=lambda o: abs(o["syllables"] - target_syllables))

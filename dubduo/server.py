@@ -1,0 +1,464 @@
+"""HTTP API + static web UI. Run: python -m dubduo  (then open http://localhost:7860)."""
+import json
+import os
+import string
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__, diarize, fit, media, mix, models, pipeline, settings, translate, voiceprint
+from .paths import LIBRARY, WEB
+from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
+
+app = FastAPI(title="DubDuo", version=__version__)
+
+
+def P(pid) -> Project:
+    try:
+        return Project.load(pid)
+    except FileNotFoundError:
+        raise HTTPException(404, "project not found")
+
+
+def job_json(j):
+    return j.to_json()
+
+
+# ------------------------------------------------------------------ system
+
+@app.get("/api/system")
+def system():
+    return {"version": __version__, "gpu": models.gpu_info(), "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS}
+
+
+@app.put("/api/settings")
+def put_settings(data: dict = Body(...)):
+    key = data.get("llm", {}).get("api_key")
+    if key is not None and key.startswith("•"):
+        data["llm"].pop("api_key")  # masked value sent back unchanged
+    return {"settings": settings.public(settings.save(data))}
+
+
+@app.post("/api/settings/test-llm")
+def test_llm():
+    from . import llm
+    try:
+        r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}], timeout=60)
+        return {"ok": True, "reply": r}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ------------------------------------------------------------------ file browser (local only)
+
+@app.get("/api/fs")
+def fs(path: str = ""):
+    if not path:
+        drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+        return {"path": "", "dirs": drives, "files": []}
+    p = Path(path)
+    if not p.is_dir():
+        raise HTTPException(400, "not a directory")
+    dirs, files = [], []
+    try:
+        for c in sorted(p.iterdir(), key=lambda c: c.name.lower()):
+            if c.name.startswith("."):
+                continue
+            if c.is_dir():
+                dirs.append(c.name)
+            elif c.suffix.lower() in (".mkv", ".mp4", ".webm", ".mov", ".avi", ".flv", ".ts", ".m2ts", ".ass", ".ssa", ".srt"):
+                files.append({"name": c.name, "size": c.stat().st_size})
+    except PermissionError:
+        pass
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else "", "dirs": dirs, "files": files}
+
+
+@app.get("/api/probe")
+def probe(path: str):
+    info = media.probe(path)
+    p = Path(path)
+    sidecars = sorted(str(c) for c in p.parent.iterdir() if c.suffix.lower() in (".ass", ".ssa", ".srt"))
+    return info | {"sidecars": sidecars}
+
+
+@app.get("/api/export/{pid}")
+def list_export(pid: str):
+    d = P(pid).dir / "export"
+    return {"dir": str(d), "files": [{"name": f.name, "size": f.stat().st_size} for f in sorted(d.iterdir())] if d.exists() else []}
+
+
+# ------------------------------------------------------------------ projects
+
+@app.get("/api/projects")
+def projects():
+    return list_projects()
+
+
+@app.post("/api/projects")
+def create_project(data: dict = Body(...)):
+    p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
+                        int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"))
+    p.honorifics = data.get("honorifics", "keep")
+    p.purpose = data.get("purpose", "private")
+    p.context = data.get("context", "")
+    p.save()
+    job = pipeline.submit(p.id, "auto", lambda j: pipeline.stage_all(Project.load(p.id), j)) if data.get("auto", True) else None
+    return {"project": p.to_json(), "job": job.to_json() if job else None}
+
+
+@app.get("/api/projects/{pid}")
+def get_project(pid: str):
+    p = P(pid)
+    return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p)}
+
+
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: str):
+    import shutil
+    p = P(pid)
+    shutil.rmtree(p.dir)
+    return {"ok": True}
+
+
+@app.patch("/api/projects/{pid}")
+def patch_project(pid: str, data: dict = Body(...)):
+    allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang"}
+
+    def fn(p):
+        for k, v in data.items():
+            if k in allowed:
+                setattr(p, k, v)
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/glossary/suggest")
+def glossary_suggest(pid: str):
+    from .llm import LLMError
+    try:
+        return {"terms": translate.suggest_glossary(P(pid))}
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/projects/{pid}/media/{name:path}")
+def project_media(pid: str, name: str):
+    p = P(pid)
+    f = (p.dir / name).resolve()
+    if not str(f).startswith(str(p.dir.resolve())) or not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f)
+
+
+@app.get("/api/projects/{pid}/peaks/{name}")
+def peaks(pid: str, name: str, per_sec: int = 50):
+    """Downsampled waveform envelope for the timeline."""
+    import numpy as np
+    p = P(pid)
+    f = p.dir / f"{name}.wav"
+    if not f.exists():
+        raise HTTPException(404)
+    cache = p.dir / f"{name}.peaks{per_sec}.json"
+    if cache.exists() and cache.stat().st_mtime >= f.stat().st_mtime:
+        return Response(cache.read_text(), media_type="application/json")
+    x = media.read_mono(f)
+    hop = media.SR // per_sec
+    n = len(x) // hop
+    env = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
+    env = (env / (env.max() + 1e-9) * 255).astype(int).tolist()
+    data = json.dumps({"per_sec": per_sec, "peaks": env})
+    cache.write_text(data)
+    return Response(data, media_type="application/json")
+
+
+# ------------------------------------------------------------------ jobs
+
+STAGES = {
+    "prepare": pipeline.stage_prepare,
+    "transcribe": pipeline.stage_transcribe,
+    "diarize": pipeline.stage_diarize,
+    "translate": pipeline.stage_translate,
+    "voice": pipeline.stage_voice,
+    "mix": pipeline.stage_mix,
+    "render": pipeline.stage_render,
+    "all": pipeline.stage_all,
+}
+
+
+@app.post("/api/projects/{pid}/run/{stage}")
+def run_stage(pid: str, stage: str, data: dict = Body(default={})):
+    if stage not in STAGES:
+        raise HTTPException(400, "unknown stage")
+    P(pid)
+    fn = STAGES[stage]
+    kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text")}
+    job = pipeline.submit(pid, stage, lambda j: fn(Project.load(pid), j, **kwargs))
+    return job.to_json()
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: str):
+    j = pipeline.get_job(jid)
+    if not j:
+        raise HTTPException(404)
+    return j.to_json()
+
+
+# ------------------------------------------------------------------ segments
+
+SEG_FIELDS = {"start", "end", "speaker", "src", "tgt", "note", "perf_ref", "mode", "offset", "locked", "offscreen", "take_id", "flags"}
+
+
+@app.patch("/api/projects/{pid}/segments/{sid}")
+def patch_segment(pid: str, sid: str, data: dict = Body(...)):
+    def fn(p):
+        s = p.seg(sid)
+        for k, v in data.items():
+            if k in SEG_FIELDS:
+                setattr(s, k, v)
+        if "src" in data:
+            s.flags = [f for f in s.flags if f != "asr_low"]
+            s.asr_conf = 1.0
+        if "speaker" in data:
+            s.flags = [f for f in s.flags if f != "speaker_guess"]
+        if "speed" in data:
+            s.speed = float(data["speed"])
+            s.fit["manual_speed"] = data["speed"] not in (None, 1, 1.0)
+        fit.apply(p)
+        return s
+    s = fn_update(pid, fn)
+    return {"segment": s}
+
+
+def fn_update(pid, fn):
+    from dataclasses import asdict
+    out = update(pid, fn)
+    return asdict(out) if not isinstance(out, Project) else out.to_json()
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/split")
+def split_segment(pid: str, sid: str, data: dict = Body(...)):
+    at = float(data["at"])
+
+    def fn(p):
+        s = p.seg(sid)
+        if not (s.start + 0.1 < at < s.end - 0.1):
+            raise HTTPException(400, "split point outside line")
+        t = Segment(id=new_id("s"), start=at, end=s.end, speaker=s.speaker, src=data.get("src_right", ""), tgt=data.get("tgt_right", ""))
+        s.end = at
+        if "src_left" in data:
+            s.src = data["src_left"]
+        if "tgt_left" in data:
+            s.tgt = data["tgt_left"]
+        s.takes, s.take_id = [], ""
+        p.segments.insert(p.segments.index(s) + 1, t)
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/merge-next")
+def merge_next(pid: str, sid: str):
+    def fn(p):
+        segs = sorted(p.segments, key=lambda s: s.start)
+        i = segs.index(p.seg(sid))
+        if i + 1 >= len(segs):
+            raise HTTPException(400, "no next line")
+        a, b = segs[i], segs[i + 1]
+        a.end = max(a.end, b.end)
+        a.src = (a.src + "　" + b.src).strip("　")
+        a.tgt = (a.tgt + " " + b.tgt).strip()
+        a.takes, a.take_id = [], ""
+        p.segments.remove(b)
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/segments")
+def add_segment(pid: str, data: dict = Body(...)):
+    def fn(p):
+        s = Segment(id=new_id("s"), start=float(data["start"]), end=float(data["end"]), speaker=data.get("speaker", ""), src=data.get("src", ""))
+        p.segments.append(s)
+        p.segments.sort(key=lambda s: s.start)
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.delete("/api/projects/{pid}/segments/{sid}")
+def delete_segment(pid: str, sid: str):
+    def fn(p):
+        p.segments.remove(p.seg(sid))
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/retranslate")
+def retranslate(pid: str, sid: str, data: dict = Body(default={})):
+    from .llm import LLMError
+    p = P(pid)
+    s = p.seg(sid)
+    try:
+        opts = translate.retranslate(p, s, data.get("instruction", ""), n=int(data.get("n", 3)), rate=pipeline.calibrated_rate(p),
+                                     target_syllables=data.get("target_syllables"))
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+
+    def fn(p):
+        seg = p.seg(sid)
+        seg.candidates = opts
+        return seg
+    fn_update(pid, fn)
+    return {"options": opts, "budget": translate.budget(s, pipeline.calibrated_rate(p))}
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/refit")
+def refit(pid: str, sid: str):
+    """Ask the LLM for a version that fits the timing, based on the measured take length."""
+    from .llm import LLMError
+    p = P(pid)
+    s = p.seg(sid)
+    t = p.take(s)
+    rate = pipeline.calibrated_rate(p)
+    window = s.fit.get("window") or s.dur
+    if t and t.duration > 0:
+        target = max(1, round(translate.syllables(t.text) * window / (t.duration * 1.05)))
+        longer = t.duration < s.dur * fit.SHORT_RATIO
+        if longer:
+            target = max(target, round(s.dur * rate))
+    else:
+        target, longer = translate.budget(s, rate), False
+    try:
+        opts = translate.refit(p, s, target, longer=longer)
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+
+    def fn(p):
+        seg = p.seg(sid)
+        seg.candidates = opts
+    update(pid, fn)
+    return {"options": opts, "target": target, "longer": longer}
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/voice")
+def voice_line(pid: str, sid: str, data: dict = Body(default={})):
+    kwargs = {"only": [sid]}
+    if data.get("mode"):
+        kwargs["mode"] = data["mode"]
+    n = int(data.get("n", 1))
+
+    def run(j):
+        for i in range(n):
+            pipeline.stage_voice(Project.load(pid), j, **kwargs)
+    job = pipeline.submit(pid, "voice-line", run)
+    return job.to_json()
+
+
+@app.get("/api/projects/{pid}/segments/{sid}/preview")
+def preview_line(pid: str, sid: str, orig: int = 0):
+    p = P(pid)
+    vocals, bgm = pipeline.stems(p)
+    fit.apply(p)
+    s = p.seg(sid)
+    if orig:
+        s.take_id = ""
+    x = mix.line_preview(p, s, vocals, bgm)
+    import io
+    import soundfile as sf
+    buf = io.BytesIO()
+    sf.write(buf, x, media.SR, format="WAV")
+    return Response(buf.getvalue(), media_type="audio/wav")
+
+
+# ------------------------------------------------------------------ characters
+
+@app.patch("/api/projects/{pid}/characters/{cid}")
+def patch_character(pid: str, cid: str, data: dict = Body(...)):
+    def fn(p):
+        c = p.char(cid)
+        if not c:
+            raise HTTPException(404)
+        for k in ("name", "color", "dub", "ref_segments"):
+            if k in data:
+                setattr(c, k, data[k])
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/characters")
+def add_character(pid: str, data: dict = Body(...)):
+    def fn(p):
+        p.characters.append(Character(id=new_id("c"), name=data.get("name", "新角色"), color=PALETTE[len(p.characters) % len(PALETTE)]))
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/characters/{cid}/merge")
+def merge_character(pid: str, cid: str, data: dict = Body(...)):
+    into = data["into"]
+
+    def fn(p):
+        for s in p.segments:
+            if s.speaker == cid:
+                s.speaker = into
+                # the voice bank for `into` changed; old takes were made with the other voice
+        p.characters = [c for c in p.characters if c.id != cid]
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.post("/api/projects/{pid}/characters/{cid}/save-to-library")
+def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
+    """Store this character's voiceprint + best reference lines in the cross-project library."""
+    import numpy as np
+    p = P(pid)
+    c = p.char(cid)
+    vocals, _ = pipeline.stems(p)
+    lines = [s for s in p.segments if s.speaker == cid and s.dur >= 0.8]
+    if not lines:
+        raise HTTPException(400, "这个角色没有足够的台词")
+    embs = diarize.embed_segments(vocals, lines)
+    emb = np.mean(list(embs.values()), axis=0)
+    lib = diarize.library()
+    item = next((x for x in lib if x["id"] == c.library_id), None) if c.library_id else None
+    if item is None:
+        item = {"id": new_id("v"), "name": c.name, "series": data.get("series", ""), "emb": [], "n": 0, "refs": []}
+        lib.append(item)
+    old_n = item["n"]
+    old = np.array(item["emb"]) if item["emb"] else np.zeros_like(emb)
+    item["emb"] = ((old * old_n + emb * len(lines)) / (old_n + len(lines))).tolist()
+    item["n"] = old_n + len(lines)
+    item["name"] = c.name
+    vdir = LIBRARY / item["id"]
+    vdir.mkdir(exist_ok=True)
+    best = sorted(lines, key=lambda s: (-(s.id in c.ref_segments), -s.asr_conf, -s.dur))[:6]
+    for s in best:
+        f = vdir / f"{p.id}_{s.id}.wav"
+        media.write(f, vocals[int(s.start * media.SR):int(s.end * media.SR)])
+        item["refs"].append({"file": f.name, "text": s.src})
+    item["refs"] = item["refs"][-24:]
+    diarize.save_library(lib)
+    voiceprint.unload()
+
+    def fn(p):
+        p.char(cid).library_id = item["id"]
+    update(pid, fn)
+    return {"library": item | {"emb": None}}
+
+
+@app.get("/api/library")
+def get_library():
+    return [x | {"emb": None} for x in diarize.library()]
+
+
+@app.delete("/api/library/{vid}")
+def delete_library(vid: str):
+    diarize.save_library([x for x in diarize.library() if x["id"] != vid])
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ static
+
+app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")
+
+
+@app.exception_handler(KeyError)
+def key_error(_, exc):
+    return JSONResponse({"detail": f"not found: {exc}"}, status_code=404)

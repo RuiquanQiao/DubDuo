@@ -1,0 +1,70 @@
+<p align="center">
+  <img src="docs/logo.svg" width="72" alt=""><br>
+  <b>DubDuo</b> · 保留原声线的开源 AI 配音工作室
+</p>
+
+DubDuo 把视频的对白翻译成另一种语言（目前主打 日语 → 英语），**用原配音演员的声线和表演**重新念出来，并且让你能精修到每一句。
+
+- **保留声线和表演**：用原片里角色自己的声音做克隆参考，再把这一句的原声当作「表演参考」，喊叫、哽咽、耳语会跟着走。
+- **逐句精修**：点中任意一句 → 改日语原文 / 告诉 AI 哪里不对让它只重译这一句 / 重新配音并从多个版本里挑 / 拖动时间轴微调。锁定的句子不会被整体重跑覆盖。
+- **为配音而翻译**：每句按原句时长给出「音节预算」，先靠改写措辞贴合时长，再小幅调速（上限 1.3×），最后才提示你处理；画面永远不动。
+- **自动区分角色**：按声纹聚类说话人；角色可以存进**跨集声音库**，下一集自动认出来。
+- **保留背景音乐和音效**：先把对白和 BGM/音效分离，只替换对白。
+- **本地模型 / 自己的 API Key / 官方托管服务 三者并存**：每个环节可以单独选后端。
+- **导出**：MKV（英配 + 日语原声双音轨 + 英/日/双语字幕，播放器里随时切换），或者烧录双语字幕的 MP4。
+
+> ⚠️ 请只处理你有权使用的内容，并尊重配音演员对自己声音的权利。克隆他人声音前请取得同意；公开发布 AI 配音内容请标注。
+
+## 快速开始（Windows）
+
+需要：Python 3.10–3.12、[FFmpeg](https://www.gyan.dev/ffmpeg/builds/)（在 PATH 里）。有 NVIDIA 显卡（≥6GB 显存）会快很多。
+
+```bash
+git clone https://github.com/<you>/DubDuo && cd DubDuo
+start.bat
+```
+
+`start.bat` 第一次运行会在项目目录里建好虚拟环境、装好依赖，然后打开 http://localhost:7860 。模型会在第一次用到时自动下载到项目里的 `.cache/`，不会写到 C 盘用户目录。
+
+macOS / Linux：`./start.sh`
+
+## 翻译用的大模型
+
+在 设置 → 翻译模型 里选一个：
+
+| 选项 | 说明 |
+|---|---|
+| Ollama | 本地或 Ollama Cloud，默认 `gemma4:31b-cloud` |
+| DeepSeek / OpenAI / OpenRouter | 填你自己的 API Key |
+| 任意 OpenAI 兼容接口 | 填地址 + 模型名 |
+| DubDuo 官方托管 | 即将推出 |
+
+## 流水线
+
+| 步骤 | 默认模型 | 许可证 |
+|---|---|---|
+| 分离对白 / 背景音 | BS-RoFormer（audio-separator） | MIT |
+| 日语识别 | [litagin/anime-whisper](https://huggingface.co/litagin/anime-whisper)（动漫/游戏台词专用） | MIT |
+| 说话人声纹 | WeSpeaker ResNet293 | CC-BY-4.0 |
+| 翻译 | 任意 OpenAI 兼容 LLM | — |
+| 声音克隆配音 | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) 1.7B / 0.6B | Apache-2.0 |
+| 变速不变调 | WSOLA（audiotsm） | MIT |
+
+如果你有日语字幕文件，可以在新建项目时选上，DubDuo 会直接用字幕里的台词（更准），只用声音来校准时间。官方英文字幕可以作为翻译参考；带角色名的 ASS 字幕还能直接告诉 DubDuo 每句是谁说的。
+
+## 开发
+
+```bash
+.venv\Scripts\python -m dubduo --no-browser   # 后端 + 前端（http://localhost:7860）
+```
+
+- `dubduo/`：Python 后端（FastAPI）。每个处理步骤一个模块，`pipeline.py` 负责编排，`server.py` 是 HTTP API。
+- `web/`：前端，Preact + htm，**不需要构建**，改了刷新就行。
+- `poc/`：实验脚本（模型对比、端到端测试）。
+- `docs/competitor-research.md`：市场调研、产品规划和设计决策记录。
+
+欢迎 PR。提交的代码按 Apache-2.0 授权（见 LICENSE 第 5 条），不需要另外签协议。
+
+## 许可证
+
+Apache-2.0。注意：DubDuo 调用的第三方模型各有自己的许可证（见上表）。
