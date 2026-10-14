@@ -128,7 +128,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
             break
     wav, mode, sim = best
     take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, duration=len(wav) / SR, mode=mode,
-                perf_ref=seg.perf_ref, similarity=round(max(sim, 0.0), 3))
+                perf_ref=seg.perf_ref, similarity=round(max(sim, 0.0), 3), speaker=char.id)
     (project.dir / "takes").mkdir(exist_ok=True)
     write(project.dir / take.file, wav)
     seg.takes.append(take)

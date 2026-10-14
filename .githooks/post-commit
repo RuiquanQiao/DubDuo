@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep dist/DubDuo/DubDuo.exe in sync with every commit.
+# Fast path (only dubduo/ or web/ changed) takes seconds; dependency/spec changes trigger a full rebuild.
+cd "$(git rev-parse --show-toplevel)" || exit 0
+[ -x .venv/Scripts/python.exe ] || { echo "[DubDuo] .venv missing, exe not rebuilt"; exit 0; }
+.venv/Scripts/python.exe scripts/sync_exe.py

@@ -88,7 +88,25 @@ function Home() {
 
 // ======================================================================= New project
 
-function FileBrowser({ value, onPick, accept = "video" }) {
+const native = () => window.pywebview && window.pywebview.api;
+
+function FileBrowser(props) {
+  const [nat, setNat] = useState(!!native());
+  useEffect(() => {
+    if (nat) return;
+    const on = () => setNat(true);
+    addEventListener("pywebviewready", on);
+    return () => removeEventListener("pywebviewready", on);
+  }, []);
+  if (!nat) return html`<${WebFileBrowser} ...${props}/>`;
+  const pick = async () => { const p = await native().pick_file(props.accept || "video"); if (p) props.onPick(p); };
+  return html`<div class="row">
+    <button class="btn primary" onClick=${pick}>📂 选择视频文件…</button>
+    <span class="mono dim grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${props.value || "还没选"}</span>
+  </div>`;
+}
+
+function WebFileBrowser({ value, onPick, accept = "video" }) {
   const [dir, setDir] = useState(null);
   const [path, setPath] = useState(localStorage.lastDir || "");
   useEffect(() => { api.get("/api/fs?path=" + encodeURIComponent(path)).then(setDir).catch((e) => { toast(e.message, true); setPath(""); }); }, [path]);
@@ -346,9 +364,16 @@ function Editor({ pid }) {
   const patchSeg = async (sid, data) => {
     try {
       const r = await api.patch(`${base}/segments/${sid}`, data);
-      setP((p) => ({ ...p, segments: p.segments.map((s) => (s.id === sid ? r.segment : s)), edited_at: Date.now() / 1000 }));
+      const upd = Object.fromEntries([r.segment, ...(r.moved || [])].map((s) => [s.id, s]));
+      setP((p) => ({ ...p, segments: p.segments.map((s) => upd[s.id] || s), edited_at: Date.now() / 1000 }));
+      if (r.moved && r.moved.length) toast(`另外 ${r.moved.length} 句声音几乎一样的也跟着改了（已标「说话人待确认」，可以顺手检查）`);
       return r.segment;
     } catch (e) { toast(e.message, true); }
+  };
+  const [multi, setMulti] = useState([]); // shift-click range selection
+  const bulkSpeaker = async (cid) => {
+    try { const r = await api.post(`${base}/speakers/bulk`, { ids: multi, speaker: cid }); setP(r.project); toast(`已把 ${multi.length} 句设为 ${chars[cid].name}`); setMulti([]); }
+    catch (e) { toast(e.message, true); }
   };
   const run = async (stage, body = {}) => {
     try { await api.post(`${base}/run/${stage}`, body); await load(); } catch (e) { toast(e.message, true); }
@@ -377,10 +402,22 @@ function Editor({ pid }) {
       if (e.key === "o" && seg) { playLine(seg, true); }
       if (e.key === "Tab") { e.preventDefault(); setListen((l) => (l === "dub" ? "orig" : "dub")); }
       if (e.key === "l") setLoop((x) => !x);
+      if (e.key === "Escape") setMulti([]);
+      // 1–9: set the selected line's speaker to character #n and jump to the next line
+      if (/^[1-9]$/.test(e.key) && p) {
+        const c = p.characters[Number(e.key) - 1];
+        if (!c) return;
+        if (multi.length) { bulkSpeaker(c.id); return; }
+        if (seg) {
+          patchSeg(seg.id, { speaker: c.id });
+          const n = segs[i + 1];
+          if (n) { setSel(n.id); seek(n.start - 0.3); }
+        }
+      }
     };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
-  }, [segs, sel, seg]);
+  }, [segs, sel, seg, multi, p]);
 
   // follow playback in the list
   const playing = segs.find((s) => now >= s.start && now <= s.end);
@@ -459,8 +496,23 @@ function Editor({ pid }) {
       <div class="list">
         ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理，台词出来后会显示在这里。" : "没有符合条件的句子。"}</div>`}
         ${shown.map((s) => html`<${LineRow} key=${s.id} s=${s} n=${segs.indexOf(s) + 1} c=${chars[s.speaker]} sel=${s.id === sel} playing=${playing && playing.id === s.id}
-          onClick=${() => { setSel(s.id === sel ? null : s.id); seek(s.start - 0.3); }}/>`)}
+          picked=${multi.includes(s.id)}
+          onClick=${(e) => {
+            if (e.shiftKey && sel) {
+              const a = shown.findIndex((x) => x.id === sel), b = shown.indexOf(s);
+              setMulti(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.id));
+              return;
+            }
+            if (e.ctrlKey) { setMulti((m) => (m.includes(s.id) ? m.filter((x) => x !== s.id) : [...m, s.id])); return; }
+            setMulti([]);
+            setSel(s.id === sel ? null : s.id); seek(s.start - 0.3);
+          }}/>`)}
       </div>
+      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:#172033">
+        <span>已选 ${multi.length} 句，设为：</span>
+        ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
+        <div class="grow"></div><button class="btn sm ghost" onClick=${() => setMulti([])}>取消 Esc</button>
+      </div>`}
     </div>
 
     <${Timeline} p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
@@ -468,12 +520,14 @@ function Editor({ pid }) {
   </div>`;
 }
 
-function LineRow({ s, n, c, sel, playing, onClick }) {
+const takeStale = (s) => { const t = s.takes.find((t) => t.id === s.take_id); return t && t.speaker && t.speaker !== s.speaker; };
+
+function LineRow({ s, n, c, sel, playing, picked, onClick }) {
   const ref = useRef();
   useEffect(() => { if (sel && ref.current) ref.current.scrollIntoView({ block: "nearest" }); }, [sel]);
   const kept = (c && !c.dub) || s.mode === "original";
   const st = s.fit && s.fit.status && STATUS_LABEL[s.fit.status];
-  return html`<div ref=${ref} class=${["line", sel && "sel", playing && "playing", s.locked && "locked", kept && "kept"].filter(Boolean).join(" ")} onClick=${onClick}>
+  return html`<div ref=${ref} class=${["line", sel && "sel", picked && "picked", playing && "playing", s.locked && "locked", kept && "kept"].filter(Boolean).join(" ")} onClick=${onClick}>
     <div class="n">${n}</div>
     <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ color: c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
     <div>
@@ -483,6 +537,7 @@ function LineRow({ s, n, c, sel, playing, onClick }) {
         ${s.flags.filter((f) => f !== "overflow" && f !== "tight" && f !== "short").map((f) => FLAG_LABEL[f] && html`<span class="pill ${FLAG_LABEL[f][1]}">${FLAG_LABEL[f][0]}</span>`)}
         ${st && !kept && html`<span class="pill ${st[1]}">${st[0]}${s.fit.speed > 1.02 ? " " + s.fit.speed.toFixed(2) + "x" : ""}</span>`}
         ${s.takes.length > 1 && html`<span class="pill">${s.takes.length} 个版本</span>`}
+        ${takeStale(s) && !kept && html`<span class="pill bad" title="改了说话人，现在的配音还是用原来那个角色的声音生成的">换了角色·需重配</span>`}
         ${s.note && html`<span class="pill blue" title=${s.note}>译注</span>`}
       </div>
     </div>
@@ -567,11 +622,21 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
         <button class="btn sm ${seg.locked ? "on" : ""}" onClick=${() => patchSeg(seg.id, { locked: !seg.locked })} title="锁定后，整体重新翻译/配音时不会覆盖这一句">${seg.locked ? "🔒 已锁定" : "🔓 锁定"}</button>
       </h4>
       <div class="row">
-        <label class="field" style="width:160px">角色
-          <select value=${seg.speaker} onChange=${(e) => patchSeg(seg.id, { speaker: e.target.value })}>
+        <label class="field" style="width:170px">角色 <span class="faint">（数字键 1–9 快速改）</span>
+          <select value=${seg.speaker} onChange=${async (e) => {
+            if (e.target.value !== "__new__") return patchSeg(seg.id, { speaker: e.target.value });
+            const name = prompt("新角色叫什么？（只说了一两句的配角也可以单独建）", "");
+            if (!name) { e.target.value = seg.speaker; return; }
+            const r = await api.post(`${base}/characters`, { name });
+            setP(r.project);
+            await patchSeg(seg.id, { speaker: r.project.characters.at(-1).id });
+          }}>
             <option value="">？未知</option>
-            ${p.characters.map((c) => html`<option value=${c.id}>${c.name}</option>`)}
-          </select></label>
+            ${p.characters.map((c, k) => html`<option value=${c.id}>${k + 1}. ${c.name}</option>`)}
+            <option value="__new__">＋ 新角色…</option>
+          </select>
+          ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="margin-top:4px" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>✓ 没错，就是 ${c ? c.name : "?"}</button>`}
+        </label>
         <label class="field grow">日语原文（听错了就直接改）
           <input type="text" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
       </div>
@@ -668,6 +733,8 @@ function Overview({ p, base, load, setFilter, busy, merge }) {
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
   const patchChar = async (cid, data) => { try { await api.patch(`${base}/characters/${cid}`, data); load(); } catch (e) { toast(e.message, true); } };
   const issues = p.segments.filter((s) => s.flags.length);
+  const stale = p.segments.filter((s) => takeStale(s));
+  const guesses = p.segments.filter((s) => s.flags.includes("speaker_guess"));
   const st = (k) => p.segments.filter((s) => s.fit && s.fit.status === k).length;
   const voiced = p.segments.filter((s) => s.take_id).length;
   return html`
@@ -685,9 +752,16 @@ function Overview({ p, base, load, setFilter, busy, merge }) {
       <div class="hint">在右边点任意一句就能单独修改：改原文、让 AI 带着你的意见重译、重新配音、挑版本、调时间。</div>
     </div>
     <div class="box">
-      <h4>角色 <span class="faint">（同一个人被分成两个？用「合并到」）</span></h4>
+      <h4>角色</h4>
+      <div class="hint">
+        整理顺序：① 点 ▶ 听听每个角色是谁，改好名字 ② 同一个人被拆成两个就「合并到」 ③ 在右边列表里看「说话人待确认」的句子，选中后按数字键改。
+        改一句时，声音几乎一样的其他句子会跟着改。Shift / Ctrl 点击可以多选，再按数字键一起改。
+      </div>
+      ${guesses.length > 0 && html`<div class="hint">还有 ${guesses.length} 句说话人不确定。</div>`}
+      ${stale.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${stale.length} 句改了角色，配音还是旧角色的声音。</span>
+        <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: stale.map((s) => s.id) }); load(); }}>重新配这 ${stale.length} 句</button></div>`}
       ${merge.length > 0 && html`<div class="hint">声音很像、可能是同一个人（比如同一角色平静时和喊叫时被分开了）：
-        <div class="chips" style="margin-top:4px">${merge.filter((m) => p.char && p.characters.find((c) => c.id === m.a) && p.characters.find((c) => c.id === m.b)).map((m) => {
+        <div class="chips" style="margin-top:4px">${merge.filter((m) => p.characters.find((c) => c.id === m.a) && p.characters.find((c) => c.id === m.b)).map((m) => {
           const a = p.characters.find((c) => c.id === m.a), b = p.characters.find((c) => c.id === m.b);
           return html`<button class="btn sm" title=${`声纹相似度 ${m.sim}`} onClick=${async () => { await api.post(`${base}/characters/${b.id}/merge`, { into: a.id }); load(); }}>
             <span class="dot" style=${{ background: a.color }}></span>${a.name} ＋ <span class="dot" style=${{ background: b.color }}></span>${b.name}</button>`;
@@ -696,7 +770,9 @@ function Overview({ p, base, load, setFilter, busy, merge }) {
         ${p.characters.map((c) => html`<div class="char">
           <input type="color" value=${c.color} style="width:14px;height:14px;padding:0;border:0;background:none" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
           <div class="row">
-            <input type="text" value=${c.name} style="width:130px" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
+            <span class="kbd" title="选中一句后按这个数字键 = 设为这个角色">${p.characters.indexOf(c) + 1}</span>
+            <button class="btn sm ghost" title="听听这个角色是谁（拼几句最清楚的原声）" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}>▶</button>
+            <input type="text" value=${c.name} style="width:120px" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
             <span class="faint">${segsOf(c.id).length} 句</span>
             ${c.library_id && html`<span class="pill ok" title="已在跨集声音库中">声音库</span>`}
           </div>
@@ -741,7 +817,7 @@ function ExportBox({ p, base }) {
   const [files, setFiles] = useState(null);
   useEffect(() => { api.get(`/api/export/${encodeURIComponent(p.id)}`).then(setFiles); }, [p.stage]);
   if (!files || !files.files.length) return null;
-  return html`<div class="box"><h4>导出文件</h4>
+  return html`<div class="box"><h4>导出文件 ${native() && html`<button class="btn sm" onClick=${() => native().reveal(files.dir)}>在资源管理器中打开</button>`}</h4>
     <div class="hint mono">${files.dir}</div>
     ${files.files.map((f) => html`<div class="row"><a href=${`${base}/media/export/${f.name}`} download>${f.name}</a><span class="faint">${(f.size / 2 ** 20).toFixed(1)} MB</span></div>`)}
     <div class="hint">.mkv：英配 + 日语原声两条音轨（播放器里可切换）+ 英/日/双语字幕。.mp4：英配 + 烧录双语字幕，方便手机看。</div>

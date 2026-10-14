@@ -27,6 +27,7 @@ class Take:
     mode: str            # "timbre" | "performance"
     perf_ref: str = ""
     similarity: float = 0.0   # voiceprint similarity to the character (0–1)
+    speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)
     created: float = field(default_factory=time.time)
 
 
@@ -49,6 +50,7 @@ class Segment:
     fit: dict = field(default_factory=dict)  # last timing-fit report
     offscreen: bool = False   # speaker's mouth not visible → timing can borrow up to 1.5 s
     ref: str = ""             # reference subtitle text overlapping this line (official subs etc.)
+    speaker_confirmed: bool = False  # the user set/approved this line's speaker
     locked: bool = False      # locked lines are never overwritten by batch re-runs
     flags: list = field(default_factory=list)
     asr_conf: float = 1.0

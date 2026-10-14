@@ -225,15 +225,19 @@ def stage_diarize(p: Project, job: Job, series=""):
                 s.speaker, sim = diarize.nearest_character(embs[s.id], cents)
                 s.flags.append("speaker_guess")
     else:
-        job.say("按声音聚类说话人…", 0.4)
-        assign, cents = diarize.cluster(embs, {s.id: s.dur for s in todo})
-        # characters the user already named/kept (e.g. re-running) are matched first
+        job.say("按声音区分角色…", 0.4)
+        ids = [s.id for s in todo if s.id in embs]
+        X = np.array([embs[i] for i in ids]) if ids else np.zeros((0, 256))
+        dur = np.array([p.seg(i).dur for i in ids])
+        labels, conf = diarize.assign_labels(X, dur)
+        cents = [X[labels == k].mean(0) for k in range(labels.max() + 1)] if len(ids) else []
+        # characters the user already named/kept (re-running) are matched first, then the library
         known = {}
         for c in p.characters:
             e = [embs[s.id] for s in p.segments if s.speaker == c.id and s.locked and s.id in embs]
             if e:
                 known[c.id] = np.mean(e, axis=0)
-        cluster_char = {}
+        cluster_char, letter = {}, 0
         for k, cen in enumerate(cents):
             if known:
                 cid, sim = diarize.nearest_character(cen, known)
@@ -245,16 +249,18 @@ def stage_diarize(p: Project, job: Job, series=""):
                 c = char_named(item["name"], k)
                 c.library_id = item["id"]
             else:
-                c = char_named(f"角色 {chr(65 + k)}" if k < 26 else f"角色 {k + 1}", k)
+                c = char_named(f"角色 {chr(65 + letter)}" if letter < 26 else f"角色 {letter + 1}", k)
+                letter += 1
             cluster_char[k] = c
+        lab_of = {i: (int(l), float(m)) for i, l, m in zip(ids, labels, conf)}
         fallback = cluster_char.get(0)
         for s in todo:
             s.flags = [f for f in s.flags if f != "speaker_guess"]
-            if s.id in assign:
-                k, sim = assign[s.id]
+            if s.id in lab_of:
+                k, margin = lab_of[s.id]
                 s.speaker = cluster_char[k].id
                 # very short lines ("…", "ん?") are always uncertain but rarely matter; only flag real lines
-                if sim < diarize.GUESS_BELOW and s.dur >= 0.8:
+                if margin < diarize.LOW_CONF and s.dur >= 0.8:
                     s.flags.append("speaker_guess")
             elif fallback:
                 s.speaker = fallback.id
@@ -263,6 +269,36 @@ def stage_diarize(p: Project, job: Job, series=""):
     p.stage = "diarized"
     p.save()
     np.savez(p.dir / "embeddings.npz", ids=np.array(list(embs)), X=np.array(list(embs.values())))
+
+
+def _embeddings(p: Project):
+    f = p.dir / "embeddings.npz"
+    if not f.exists():
+        return {}
+    d = np.load(f)
+    return dict(zip(d["ids"].tolist(), d["X"]))
+
+
+def propagate_speaker(p: Project, sid: str):
+    """The user just set the speaker of `sid`: move other unlocked, unconfirmed lines that sound
+    nearly identical to it. The corrected line and every line the user touched become anchors."""
+    emb = _embeddings(p)
+    if sid not in emb:
+        return []
+    segs = [s for s in p.segments if s.id in emb and s.speaker]
+    idx = {s.id: n for n, s in enumerate(segs)}
+    X = np.array([emb[s.id] for s in segs])
+    labels = np.array([s.speaker for s in segs], dtype=object)
+    anchors = {idx[s.id]: s.speaker for s in segs if s.locked or s.speaker_confirmed or s.id == sid}
+    moved = diarize.propagate(X, labels, anchors, changed=[idx[sid]])
+    out = []
+    for n, new in moved.items():
+        s = segs[n]
+        s.speaker = new
+        if "speaker_guess" not in s.flags:
+            s.flags.append("speaker_guess")  # moved automatically: worth a glance
+        out.append(s.id)
+    return out
 
 
 def merge_suggestions(p: Project, threshold=0.45):

@@ -217,6 +217,8 @@ SEG_FIELDS = {"start", "end", "speaker", "src", "tgt", "note", "perf_ref", "mode
 
 @app.patch("/api/projects/{pid}/segments/{sid}")
 def patch_segment(pid: str, sid: str, data: dict = Body(...)):
+    moved = []
+
     def fn(p):
         s = p.seg(sid)
         for k, v in data.items():
@@ -227,13 +229,23 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
             s.asr_conf = 1.0
         if "speaker" in data:
             s.flags = [f for f in s.flags if f != "speaker_guess"]
+            s.speaker_confirmed = True
+            if data.get("propagate", True):
+                moved.extend(pipeline.propagate_speaker(p, sid))
+        if data.get("confirm_speaker"):
+            s.speaker_confirmed = True
+            s.flags = [f for f in s.flags if f != "speaker_guess"]
         if "speed" in data:
             s.speed = float(data["speed"])
             s.fit["manual_speed"] = data["speed"] not in (None, 1, 1.0)
         fit.apply(p)
-        return s
-    s = fn_update(pid, fn)
-    return {"segment": s}
+    p = update(pid, fn)
+    return {"segment": fn_seg(p.seg(sid)), "moved": [fn_seg(p.seg(i)) for i in moved]}
+
+
+def fn_seg(s):
+    from dataclasses import asdict
+    return asdict(s)
 
 
 def fn_update(pid, fn):
@@ -399,9 +411,47 @@ def merge_character(pid: str, cid: str, data: dict = Body(...)):
         for s in p.segments:
             if s.speaker == cid:
                 s.speaker = into
-                # the voice bank for `into` changed; old takes were made with the other voice
         p.characters = [c for c in p.characters if c.id != cid]
     return {"project": update(pid, fn).to_json()}
+
+
+@app.get("/api/projects/{pid}/characters/{cid}/sample")
+def character_sample(pid: str, cid: str):
+    """A few of the character's clearest lines back to back, so the user can tell who '角色 A' is."""
+    import io
+
+    import numpy as np
+    import soundfile as sf
+    p = P(pid)
+    vocals, _ = pipeline.stems(p)
+    lines = sorted((s for s in p.segments if s.speaker == cid and 1.0 <= s.dur <= 6.0),
+                   key=lambda s: (-s.speaker_confirmed, "speaker_guess" in s.flags, -min(s.dur, 3.5)))[:3]
+    gap = np.zeros(int(0.35 * media.SR), dtype=np.float32)
+    x = np.concatenate([np.concatenate([vocals[int(s.start * media.SR):int(s.end * media.SR)], gap]) for s in lines]) if lines else gap
+    buf = io.BytesIO()
+    sf.write(buf, x, media.SR, format="WAV")
+    return Response(buf.getvalue(), media_type="audio/wav")
+
+
+@app.post("/api/projects/{pid}/speakers/bulk")
+def bulk_speaker(pid: str, data: dict = Body(...)):
+    """Set many lines to one speaker at once (multi-select in the list). No propagation."""
+    ids, cid = set(data["ids"]), data["speaker"]
+
+    def fn(p):
+        for s in p.segments:
+            if s.id in ids:
+                s.speaker = cid
+                s.speaker_confirmed = True
+                s.flags = [f for f in s.flags if f != "speaker_guess"]
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.get("/api/projects/{pid}/stale-voices")
+def stale_voices(pid: str):
+    """Lines whose selected take was generated for a different character than the current one."""
+    p = P(pid)
+    return {"ids": [s.id for s in p.segments if p.take(s) and getattr(p.take(s), "speaker", "") not in ("", s.speaker)]}
 
 
 @app.post("/api/projects/{pid}/characters/{cid}/save-to-library")

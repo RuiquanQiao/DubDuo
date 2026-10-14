@@ -17,14 +17,18 @@ DubDuo 把视频的对白翻译成另一种语言（目前主打 日语 → 英�
 
 ## 快速开始（Windows）
 
-需要：Python 3.10–3.12、[FFmpeg](https://www.gyan.dev/ffmpeg/builds/)（在 PATH 里）。有 NVIDIA 显卡（≥6GB 显存）会快很多。
+**直接用**：下载发布包，解压，双击 `DubDuo.exe`。会打开一个独立窗口，不需要浏览器。需要 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/)（在 PATH 里）；有 NVIDIA 显卡（≥6GB 显存）会快很多。模型第一次用到时自动下载。
+
+**从源码运行**（需要 Python 3.10–3.12）：
 
 ```bash
 git clone https://github.com/<you>/DubDuo && cd DubDuo
 start.bat
 ```
 
-`start.bat` 第一次运行会在项目目录里建好虚拟环境、装好依赖，然后打开 http://localhost:7860 。模型会在第一次用到时自动下载到项目里的 `.cache/`，不会写到 C 盘用户目录。
+`start.bat` 第一次运行会在项目目录里建好虚拟环境、装好依赖，然后打开 DubDuo 窗口。
+
+**自己打包 exe**：`scripts\build_exe.bat`，产物在 `dist\DubDuo\`。开发时执行一次 `git config core.hooksPath .githooks`，之后每次 commit 都会自动更新 exe（只改了 `dubduo/` 或 `web/` 时几秒钟完成）。
 
 macOS / Linux：`./start.sh`
 

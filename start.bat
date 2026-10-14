@@ -24,4 +24,5 @@ if not exist ".venv\Scripts\python.exe" (
   where nvidia-smi >nul 2>nul && ".venv\Scripts\python.exe" -m pip install --force-reinstall --no-deps torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu128
 )
 
-".venv\Scripts\python.exe" -m dubduo %*
+".venv\Scripts\python.exe" -m pip install -q pywebview
+start "" ".venv\Scripts\pythonw.exe" -c "import sys; sys.path.insert(0, r'%~dp0.'); import torch; from dubduo.app import main; main()"
