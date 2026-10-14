@@ -47,22 +47,26 @@ def main():
             break
         time.sleep(0.05)
 
-    win = webview.create_window("DubDuo", f"http://127.0.0.1:{port}/", width=1500, height=940, min_size=(1100, 700),
-                                background_color="#0f1115", js_api=Bridge())
-    Bridge.window = win
+    global _window
+    _window = webview.create_window("DubDuo", f"http://127.0.0.1:{port}/", width=1500, height=940, min_size=(1100, 700),
+                                    background_color="#0f1115", js_api=Bridge())
     webview.start(private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     server.should_exit = True
 
 
+# Kept at module level on purpose: pywebview walks every attribute of the js_api object to expose
+# it to JavaScript, and touching the Window object from that thread hangs WebView2.
+_window = None
+
+
 class Bridge:
-    """Native helpers exposed to the page as window.pywebview.api.*"""
-    window = None
+    """Native helpers exposed to the page as window.pywebview.api.* (methods only, no attributes)."""
 
     def pick_file(self, kind="video"):
         import webview
         types = ("视频 (*.mkv;*.mp4;*.webm;*.mov;*.avi;*.flv;*.ts;*.m2ts)", "所有文件 (*.*)") if kind == "video" else \
             ("字幕 (*.ass;*.ssa;*.srt)", "所有文件 (*.*)")
-        r = self.window.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
+        r = _window.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
         return r[0] if r else ""
 
     def reveal(self, path):
