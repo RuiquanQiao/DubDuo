@@ -8,6 +8,24 @@ import re
 
 from . import llm
 
+import threading
+
+_local = threading.local()  # tokens spent by this thread since the last take_usage()
+
+
+def _u():
+    if not hasattr(_local, "u"):
+        _local.u = {}
+    return _local.u
+
+
+def take_usage():
+    """Tokens this thread spent since the last call; the caller books them on the project."""
+    u = dict(_u())
+    _u().clear()
+    return u
+
+
 DEFAULT_RATE = 4.3  # English syllables per second for natural dubbed speech; recalibrated per project
 
 HONORIFIC_RULES = {
@@ -87,7 +105,7 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
         if any("reference_translation" in r for r in user["lines"]):
             user["about_reference_translation"] = ("These are official subtitles. Use them to understand meaning and terminology, "
                                                   "but rewrite for speaking and for the syllable budget; subtitles are condensed for reading.")
-        res = llm.chat([{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        res = llm.chat(usage=_u(), messages=[{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
         for item in res.get("lines", []) if isinstance(res, dict) else res:
             if isinstance(item, dict) and item.get("id"):
                 out[item["id"]] = {"en": str(item.get("en", "")).strip(), "note": str(item.get("note", "")).strip()}
@@ -109,7 +127,7 @@ def suggest_glossary(project, limit=40):
         "dialogue": text,
         "reply_format": {"terms": [{"src": "日本語", "tgt": "English", "note": "name / technique / place …"}]},
     }
-    res = llm.chat([{"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.2)
+    res = llm.chat(usage=_u(), messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.2)
     terms = res.get("terms", []) if isinstance(res, dict) else res
     return [t for t in terms if isinstance(t, dict) and t.get("src") and t.get("tgt") and t["src"] not in have][:limit]
 
@@ -129,7 +147,7 @@ def retranslate(project, seg, instruction="", n=3, rate=DEFAULT_RATE, target_syl
                 "Make them genuinely different (wording, tone, length). Put the one you recommend first.",
         "reply_format": {"options": [{"en": "…", "note": "why / what changed"}]},
     }
-    res = llm.chat([{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.7)
+    res = llm.chat(usage=_u(), messages=[{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.7)
     opts = res.get("options", []) if isinstance(res, dict) else res
     return [{"en": o["en"].strip(), "note": o.get("note", ""), "syllables": syllables(o["en"])} for o in opts if isinstance(o, dict) and o.get("en")][:n]
 
@@ -140,3 +158,22 @@ def refit(project, seg, target_syllables, longer=False):
            else "Make it SHORTER without losing the key meaning or the character's tone")
     opts = retranslate(project, seg, f"{how}. Target about {target_syllables} syllables.", n=3, target_syllables=target_syllables)
     return sorted(opts, key=lambda o: abs(o["syllables"] - target_syllables))
+
+
+def vocab(project, level="intermediate", limit=30):
+    """Learning mode: pick useful English expressions from the dub script, explained in Chinese."""
+    import json
+    lines = [{"id": s.id, "en": s.tgt, "ja": s.src} for s in sorted(project.segments, key=lambda s: s.start) if s.tgt]
+    user = {
+        "task": f"The user is a Chinese speaker learning English ({level}) by watching this anime dubbed into English. "
+                f"Pick up to {limit} expressions from the English lines that are worth learning: idioms, phrasal verbs, "
+                "natural spoken patterns, useful words. Skip trivial words and character names. For each give a short "
+                "Chinese meaning and a one-line usage note in Chinese.",
+        "lines": lines,
+        "reply_format": {"items": [{"en": "expression as it appears", "zh": "中文意思", "note": "用法说明", "id": "line id"}]},
+    }
+    res = llm.chat(usage=_u(), messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}], temperature=0.3)
+    items = res.get("items", []) if isinstance(res, dict) else res
+    ids = {l["id"] for l in lines}
+    return [{"en": i["en"], "zh": i.get("zh", ""), "note": i.get("note", ""), "seg": i.get("id") if i.get("id") in ids else ""}
+            for i in items if isinstance(i, dict) and i.get("en")][:limit]

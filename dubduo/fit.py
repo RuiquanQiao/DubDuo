@@ -3,6 +3,7 @@
 Ladder (first rung that works wins), following human ADR practice and Amazon's dubbing research:
   1. words already fit (decided upstream by the syllable budget / take choice)
   2. borrow silence: start up to 40 ms early, end up to 180 ms late on screen, up to 1.5 s off screen
+     (off screen = the user said so, or mouth.py saw no head on screen during the line)
   3. pitch-preserving time-stretch: ≤1.10 free, ≤1.20 ok, ≤1.30 hard cap (never slower than 0.9)
   4. still too long → flag the line so the editor can ask the LLM for a shorter version
 The video is never touched here.
@@ -32,7 +33,7 @@ class Fit:
 
 
 def plan(project, seg, take_dur, next_start):
-    late = LATE_OFF if seg.offscreen else LATE_ON
+    late = LATE_OFF if seg.is_offscreen else LATE_ON
     start = seg.start + seg.offset
     limit_end = min(seg.end + late, next_start - GUARD) if next_start else seg.end + late
     window = max(limit_end - start + EARLY, 0.2)
@@ -80,6 +81,8 @@ def next_starts(project):
 
 def apply(project):
     """Recompute fits for every line with a take. Mutates seg.fit / seg.speed / seg.flags."""
+    from . import mouth
+    mouth.annotate(project)
     nxt = next_starts(project)
     for s in project.segments:
         t = project.take(s)

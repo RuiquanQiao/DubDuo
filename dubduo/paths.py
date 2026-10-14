@@ -20,6 +20,15 @@ CACHE = Path(os.environ.get("DUBDUO_CACHE", ROOT / ".cache"))
 os.environ.setdefault("HF_HOME", str(CACHE / "hf"))
 os.environ.setdefault("TORCH_HOME", str(CACHE / "torch"))
 os.environ.setdefault("AUDIOSEAL_CACHE_DIR", str(CACHE))  # audioseal appends /audioseal
+# model download mirror (设置 → 模型下载源), e.g. https://hf-mirror.com for users in mainland China.
+# Must be set before huggingface_hub is imported, so it is read straight from the settings file.
+try:
+    import json as _json
+    _mirror = _json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("hf_endpoint", "") if SETTINGS_FILE.exists() else ""
+    if _mirror:
+        os.environ["HF_ENDPOINT"] = _mirror
+except (OSError, ValueError):
+    pass
 # torch.compile needs a C++ toolchain (cl.exe) on Windows; most users don't have one.
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 

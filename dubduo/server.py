@@ -8,7 +8,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, diarize, fit, media, mix, models, pipeline, settings, translate, voiceprint
+from . import __version__, checks, diarize, fit, history, media, mix, models, pipeline, settings, translate, voiceprint
 from .paths import LIBRARY, WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
@@ -30,7 +30,10 @@ def job_json(j):
 
 @app.get("/api/system")
 def system():
-    return {"version": __version__, "gpu": models.gpu_info(), "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC}
+    gpu = models.gpu_info()
+    cfg = settings.load()
+    return {"version": __version__, "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC,
+            "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"]}
 
 
 @app.get("/api/settings")
@@ -51,8 +54,10 @@ def test_llm():
     from . import llm
     try:
         r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}], timeout=60)
+        settings.save({"llm_ok": True})
         return {"ok": True, "reply": r}
     except Exception as e:
+        settings.save({"llm_ok": False})
         return {"ok": False, "error": str(e)}
 
 
@@ -116,7 +121,27 @@ def create_project(data: dict = Body(...)):
 @app.get("/api/projects/{pid}")
 def get_project(pid: str):
     p = P(pid)
-    return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p)}
+    from . import mouth, qc
+    mouth.annotate(p)  # cheap; keeps the "自动" off-screen hint current for old projects too
+    return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p),
+            "report": qc.report(p),
+            "history": history.labels(pid)}
+
+
+@app.post("/api/projects/{pid}/undo")
+def undo(pid: str):
+    p, label = history.undo(pid)
+    if p is None:
+        raise HTTPException(400, "没有可以撤销的操作")
+    return {"project": p.to_json(), "label": label, "history": history.labels(pid)}
+
+
+@app.post("/api/projects/{pid}/redo")
+def redo(pid: str):
+    p, label = history.redo(pid)
+    if p is None:
+        raise HTTPException(400, "没有可以重做的操作")
+    return {"project": p.to_json(), "label": label, "history": history.labels(pid)}
 
 
 @app.delete("/api/projects/{pid}")
@@ -130,21 +155,60 @@ def delete_project(pid: str):
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, data: dict = Body(...)):
     allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang"}
+    history.record(pid, "改项目设置")
+    affected = []
 
     def fn(p):
+        if "glossary" in data:
+            affected.extend(checks.affected_by_glossary(p, p.glossary, data["glossary"]))
         for k, v in data.items():
             if k in allowed:
                 setattr(p, k, v)
-    return {"project": update(pid, fn).to_json()}
+        checks.glossary(p)
+    return {"project": update(pid, fn).to_json(), "affected": affected}
 
 
 @app.post("/api/projects/{pid}/glossary/suggest")
 def glossary_suggest(pid: str):
     from .llm import LLMError
     try:
-        return {"terms": translate.suggest_glossary(P(pid))}
+        terms = translate.suggest_glossary(P(pid))
     except LLMError as e:
         raise HTTPException(502, str(e))
+    spent = translate.take_usage()
+    update(pid, lambda p: p.add_usage(spent))
+    return {"terms": terms}
+
+
+@app.post("/api/projects/{pid}/vocab")
+def make_vocab(pid: str, data: dict = Body(default={})):
+    """Learning mode: let the LLM pick expressions worth learning from the English script."""
+    from .llm import LLMError
+    try:
+        items = translate.vocab(P(pid), data.get("level", "intermediate"))
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+    spent = translate.take_usage()
+
+    def fn(p):
+        p.vocab = items
+        p.add_usage(spent)
+    return {"project": update(pid, fn).to_json()}
+
+
+@app.get("/api/projects/{pid}/vocab.csv")
+def vocab_csv(pid: str):
+    """Anki-friendly: front = expression + the line it came from, back = Chinese + note."""
+    import csv
+    import io
+    p = P(pid)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    for v in p.vocab:
+        line = next((s for s in p.segments if s.id == v.get("seg")), None)
+        w.writerow([v["en"] + (f"<br><i>{line.tgt}</i>" if line else ""), v["zh"] + (f"<br>{v['note']}" if v.get("note") else "") + (f"<br>{line.src}" if line else "")])
+    return Response("\ufeff" + buf.getvalue(),  # BOM so Excel opens it as UTF-8 media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=vocab.csv"})
 
 
 @app.get("/api/projects/{pid}/media/{name:path}")
@@ -186,6 +250,7 @@ STAGES = {
     "translate": pipeline.stage_translate,
     "voice": pipeline.stage_voice,
     "mix": pipeline.stage_mix,
+    "qc": pipeline.stage_qc,
     "render": pipeline.stage_render,
     "all": pipeline.stage_all,
 }
@@ -218,6 +283,7 @@ SEG_FIELDS = {"start", "end", "speaker", "src", "tgt", "note", "perf_ref", "mode
 @app.patch("/api/projects/{pid}/segments/{sid}")
 def patch_segment(pid: str, sid: str, data: dict = Body(...)):
     moved = []
+    history.record(pid, _seg_label(data))
 
     def fn(p):
         s = p.seg(sid)
@@ -238,9 +304,22 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
         if "speed" in data:
             s.speed = float(data["speed"])
             s.fit["manual_speed"] = data["speed"] not in (None, 1, 1.0)
+        if "tgt" in data or "src" in data:
+            checks.glossary(p)
+        if "take_id" in data:
+            pipeline.mark_misread(p)
         fit.apply(p)
     p = update(pid, fn)
     return {"segment": fn_seg(p.seg(sid)), "moved": [fn_seg(p.seg(i)) for i in moved]}
+
+
+def _seg_label(data):
+    for k, label in (("speaker", "改说话人"), ("confirm_speaker", "确认说话人"), ("src", "改日语原文"), ("tgt", "改英文台词"), ("take_id", "换配音版本"),
+                     ("locked", "锁定/解锁"), ("start", "改起点"), ("end", "改终点"), ("offset", "微调配音位置"), ("speed", "改语速"),
+                     ("mode", "改配音方式"), ("offscreen", "改画外音设置")):
+        if k in data:
+            return label
+    return "修改句子"
 
 
 def fn_seg(s):
@@ -257,6 +336,7 @@ def fn_update(pid, fn):
 @app.post("/api/projects/{pid}/segments/{sid}/split")
 def split_segment(pid: str, sid: str, data: dict = Body(...)):
     at = float(data["at"])
+    history.record(pid, "拆分句子")
 
     def fn(p):
         s = p.seg(sid)
@@ -275,6 +355,7 @@ def split_segment(pid: str, sid: str, data: dict = Body(...)):
 
 @app.post("/api/projects/{pid}/segments/{sid}/merge-next")
 def merge_next(pid: str, sid: str):
+    history.record(pid, "合并句子")
     def fn(p):
         segs = sorted(p.segments, key=lambda s: s.start)
         i = segs.index(p.seg(sid))
@@ -291,6 +372,7 @@ def merge_next(pid: str, sid: str):
 
 @app.post("/api/projects/{pid}/segments")
 def add_segment(pid: str, data: dict = Body(...)):
+    history.record(pid, "添加句子")
     def fn(p):
         s = Segment(id=new_id("s"), start=float(data["start"]), end=float(data["end"]), speaker=data.get("speaker", ""), src=data.get("src", ""))
         p.segments.append(s)
@@ -300,6 +382,7 @@ def add_segment(pid: str, data: dict = Body(...)):
 
 @app.delete("/api/projects/{pid}/segments/{sid}")
 def delete_segment(pid: str, sid: str):
+    history.record(pid, "删除句子")
     def fn(p):
         p.segments.remove(p.seg(sid))
     return {"project": update(pid, fn).to_json()}
@@ -316,9 +399,12 @@ def retranslate(pid: str, sid: str, data: dict = Body(default={})):
     except LLMError as e:
         raise HTTPException(502, str(e))
 
+    spent = translate.take_usage()
+
     def fn(p):
         seg = p.seg(sid)
         seg.candidates = opts
+        p.add_usage(spent)
         return seg
     fn_update(pid, fn)
     return {"options": opts, "budget": translate.budget(s, pipeline.calibrated_rate(p))}
@@ -345,9 +431,12 @@ def refit(pid: str, sid: str):
     except LLMError as e:
         raise HTTPException(502, str(e))
 
+    spent = translate.take_usage()
+
     def fn(p):
         seg = p.seg(sid)
         seg.candidates = opts
+        p.add_usage(spent)
     update(pid, fn)
     return {"options": opts, "target": target, "longer": longer}
 
@@ -386,6 +475,7 @@ def preview_line(pid: str, sid: str, orig: int = 0):
 
 @app.patch("/api/projects/{pid}/characters/{cid}")
 def patch_character(pid: str, cid: str, data: dict = Body(...)):
+    history.record(pid, "改角色")
     def fn(p):
         c = p.char(cid)
         if not c:
@@ -398,6 +488,7 @@ def patch_character(pid: str, cid: str, data: dict = Body(...)):
 
 @app.post("/api/projects/{pid}/characters")
 def add_character(pid: str, data: dict = Body(...)):
+    history.record(pid, "添加角色")
     def fn(p):
         p.characters.append(Character(id=new_id("c"), name=data.get("name", "新角色"), color=PALETTE[len(p.characters) % len(PALETTE)]))
     return {"project": update(pid, fn).to_json()}
@@ -406,6 +497,7 @@ def add_character(pid: str, data: dict = Body(...)):
 @app.post("/api/projects/{pid}/characters/{cid}/merge")
 def merge_character(pid: str, cid: str, data: dict = Body(...)):
     into = data["into"]
+    history.record(pid, "合并角色")
 
     def fn(p):
         for s in p.segments:
@@ -437,6 +529,7 @@ def character_sample(pid: str, cid: str):
 def bulk_speaker(pid: str, data: dict = Body(...)):
     """Set many lines to one speaker at once (multi-select in the list). No propagation."""
     ids, cid = set(data["ids"]), data["speaker"]
+    history.record(pid, f"批量改说话人（{len(ids)} 句）")
 
     def fn(p):
         for s in p.segments:

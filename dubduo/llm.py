@@ -12,7 +12,8 @@ class LLMError(RuntimeError):
     pass
 
 
-def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180):
+def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage=None):
+    """usage: optional dict; prompt/completion token counts and call count are added to it."""
     cfg = cfg or settings.load()["llm"]
     if not cfg.get("base_url") or not cfg.get("model"):
         raise LLMError("还没有配置翻译用的大模型（设置 → 翻译模型）")
@@ -26,7 +27,13 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180):
         raise LLMError(f"连不上翻译模型 {cfg['base_url']}：{e}") from e
     if r.status_code >= 400:
         raise LLMError(f"翻译模型返回错误 {r.status_code}：{r.text[:300]}")
-    content = r.json()["choices"][0]["message"]["content"] or ""
+    data = r.json()
+    if usage is not None:
+        u = data.get("usage") or {}
+        for k in ("prompt_tokens", "completion_tokens"):
+            usage[k] = usage.get(k, 0) + int(u.get(k) or 0)
+        usage["calls"] = usage.get("calls", 0) + 1
+    content = data["choices"][0]["message"]["content"] or ""
     return parse_json(content) if json_mode else content
 
 

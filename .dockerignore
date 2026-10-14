@@ -1,0 +1,9 @@
+.venv
+.cache
+workspace
+dist
+build
+poc
+.git
+**/__pycache__
+*.log

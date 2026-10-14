@@ -47,7 +47,7 @@ function App() {
       <${SystemBadge}/>
       <button class="btn ghost" onClick=${() => setShowSettings(true)}>⚙ 设置</button>
     </div>
-    ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<${Home}/>`}
+    ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<${Home} openSettings=${() => setShowSettings(true)} key=${showSettings}/>`}
     ${showSettings && html`<${Settings} onClose=${() => setShowSettings(false)}/>`}
     <${Toast}/>
   `;
@@ -64,7 +64,23 @@ function SystemBadge() {
 
 // ======================================================================= Home
 
-function Home() {
+// First-run checklist: everything a non-technical user needs before the first project.
+function SetupCheck({ openSettings }) {
+  const [s, set] = useState(null);
+  useEffect(() => { api.get("/api/system").then(set).catch(() => {}); }, []);
+  if (!s) return null;
+  const items = [
+    [s.ffmpeg, "FFmpeg", s.ffmpeg ? "已找到" : html`没找到。下载 <a href="https://www.gyan.dev/ffmpeg/builds/" target="_blank">FFmpeg</a> 并加入 PATH，或在命令行运行 <span class="mono">winget install Gyan.FFmpeg</span>，然后重启 DubDuo。`],
+    [s.gpu.cuda, "显卡", s.recommend.text],
+    [s.llm_ok === true, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次测试失败。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>去设置</a>` : html`还没测试过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>去设置里选一个并点「测试连接」</a>（本地 Ollama、DeepSeek、OpenAI 等都行）`],
+  ];
+  if (items.every((i) => i[0])) return null;
+  return html`<div class="box setup"><h4>开始之前</h4>
+    ${items.map(([ok, name, text]) => html`<div class="row"><span class=${"pill " + (ok ? "ok" : "warn")}>${ok ? "✓" : "!"} ${name}</span><span class="hint">${text}</span></div>`)}
+  </div>`;
+}
+
+function Home({ openSettings }) {
   const [list, setList] = useState(null);
   const [creating, setCreating] = useState(false);
   const load = () => api.get("/api/projects").then(setList);
@@ -73,6 +89,7 @@ function Home() {
   return html`<div class="home">
     <h1>你的配音项目</h1>
     <div class="dim">选一个视频，DubDuo 会把对白翻成英文，并尽量保留原配音演员的声线和表演。每一句都能单独改。</div>
+    <${SetupCheck} openSettings=${openSettings}/>
     <div class="cards">
       <div class="card new" onClick=${() => setCreating(true)}><div style="font-size:26px">＋</div>新建项目</div>
       ${(list || []).map((p) => html`
@@ -226,7 +243,8 @@ function NewProject({ onClose }) {
 function Settings({ onClose }) {
   const [d, setD] = useState(null);
   const [test, setTest] = useState(null);
-  useEffect(() => { api.get("/api/settings").then(setD); }, []);
+  const [rec, setRec] = useState(null);
+  useEffect(() => { api.get("/api/settings").then(setD); api.get("/api/system").then((s) => setRec(s.recommend)); }, []);
   if (!d) return null;
   const s = d.settings;
   const upd = (path, v) => {
@@ -273,11 +291,18 @@ function Settings({ onClose }) {
         <div class="section-title">配音模型</div>
         <label class="field">本地声音克隆模型
           <select value=${s.tts.model} onChange=${(e) => upd("tts.model", e.target.value)}>
-            ${Object.entries(d.tts_models).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
+            ${Object.entries(d.tts_models).map(([k, v]) => html`<option value=${k}>${v}${rec && rec.tts === k ? "　← 推荐" : ""}</option>`)}
           </select></label>
+        ${rec && html`<div class="hint">${rec.text}</div>`}
         <div class="section-title">语音识别</div>
         <label class="field">日语识别模型<input type="text" class="mono" value=${s.asr.model} onInput=${(e) => upd("asr.model", e.target.value)}/></label>
         <div class="hint">默认 litagin/anime-whisper：专门用动漫/游戏台词训练，对喊叫、喘息、口癖比通用 Whisper 准。</div>
+        <div class="section-title">模型下载源</div>
+        <label class="field">第一次用到时自动下载模型（约 10GB）。国内下载慢可以换镜像，重启 DubDuo 后生效。
+          <select value=${s.hf_endpoint} onChange=${(e) => upd("hf_endpoint", e.target.value)}>
+            <option value="">Hugging Face 官方</option>
+            <option value="https://hf-mirror.com">hf-mirror.com（国内镜像）</option>
+          </select></label>
         <div class="section-title">AI 水印</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.watermark} onChange=${(e) => upd("watermark", e.target.checked)}/>
           给配音加人耳听不到的 AI 水印（Meta AudioSeal），便于日后识别这是 AI 生成的声音</label>
@@ -293,9 +318,11 @@ function useProject(pid) {
   const [jobs, setJobs] = useState([]);
   const [rate, setRate] = useState(4.3);
   const [merge, setMerge] = useState([]);
+  const [hist, setHist] = useState({ undo: "", redo: "" });
+  const [report, setReport] = useState({});
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
-    setP(r.project); setJobs(r.jobs); setRate(r.rate); setMerge(r.merge || []);
+    setP(r.project); setJobs(r.jobs); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
     return r;
   }, [pid]);
   useEffect(() => { load().catch((e) => toast(e.message, true)); }, [load]);
@@ -305,11 +332,11 @@ function useProject(pid) {
     const id = setInterval(() => load().catch(() => {}), 1500);
     return () => clearInterval(id);
   }, [active && active.id, load]);
-  return { p, setP, jobs, active, load, rate, merge };
+  return { p, setP, jobs, active, load, rate, merge, hist, setHist, report };
 }
 
 function Editor({ pid }) {
-  const { p, setP, jobs, active, load, rate, merge } = useProject(pid);
+  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report } = useProject(pid);
   const [sel, setSel] = useState(null);
   const [listen, setListen] = useState("dub"); // dub | orig
   const [subs, setSubs] = useState(localStorage.subs || "both"); // both | tgt | src | none
@@ -367,13 +394,24 @@ function Editor({ pid }) {
       const upd = Object.fromEntries([r.segment, ...(r.moved || [])].map((s) => [s.id, s]));
       setP((p) => ({ ...p, segments: p.segments.map((s) => upd[s.id] || s), edited_at: Date.now() / 1000 }));
       if (r.moved && r.moved.length) toast(`另外 ${r.moved.length} 句声音几乎一样的也跟着改了（已标「说话人待确认」，可以顺手检查）`);
+      markEdited();
       return r.segment;
     } catch (e) { toast(e.message, true); }
   };
+  // result of an edit request: show it and enable undo (labels are refreshed on the next load)
+  const markEdited = () => setHist((h) => ({ undo: h.undo || "修改", redo: "" }));
+  const edited = (proj) => { setP(proj); markEdited(); };
   const [multi, setMulti] = useState([]); // shift-click range selection
   const bulkSpeaker = async (cid) => {
-    try { const r = await api.post(`${base}/speakers/bulk`, { ids: multi, speaker: cid }); setP(r.project); toast(`已把 ${multi.length} 句设为 ${chars[cid].name}`); setMulti([]); }
+    try { const r = await api.post(`${base}/speakers/bulk`, { ids: multi, speaker: cid }); edited(r.project); toast(`已把 ${multi.length} 句设为 ${chars[cid].name}`); setMulti([]); }
     catch (e) { toast(e.message, true); }
+  };
+  const undoRedo = async (which) => {
+    try {
+      const r = await api.post(`${base}/${which}`);
+      setP(r.project); setHist(r.history);
+      toast(`${which === "undo" ? "已撤销" : "已重做"}：${r.label}`);
+    } catch (e) { toast(e.message, true); }
   };
   const run = async (stage, body = {}) => {
     try { await api.post(`${base}/run/${stage}`, body); await load(); } catch (e) { toast(e.message, true); }
@@ -394,6 +432,8 @@ function Editor({ pid }) {
   useEffect(() => {
     const on = (e) => {
       if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); undoRedo(e.shiftKey ? "redo" : "undo"); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key === "y") { e.preventDefault(); undoRedo("redo"); return; }
       const i = segs.findIndex((s) => s.id === sel);
       if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); const n = segs[Math.min(i + 1, segs.length - 1)]; if (n) { setSel(n.id); seek(n.start - 0.3); } }
       if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); const n = segs[Math.max(i - 1, 0)]; if (n) { setSel(n.id); seek(n.start - 0.3); } }
@@ -449,7 +489,9 @@ function Editor({ pid }) {
           disabled=${!!active} onClick=${() => run(stage, stage === "voice" ? { regenerate: false } : {})}>
           ${stageIdx > i ? "✓" : i + 1} ${label}</button>`)}
       <div class="grow"></div>
-      <${GlossaryButton} p=${p} base=${base} setP=${setP}/>
+      <button class="btn sm ghost" disabled=${!hist.undo} onClick=${() => undoRedo("undo")} title=${hist.undo ? `撤销（Ctrl+Z）：${hist.undo}` : "没有可撤销的操作"}>↶ 撤销</button>
+      <button class="btn sm ghost" disabled=${!hist.redo} onClick=${() => undoRedo("redo")} title=${hist.redo ? `重做（Ctrl+Y）：${hist.redo}` : "没有可重做的操作"}>↷ 重做</button>
+      <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load}/>
       <button class="btn" disabled=${!!active || !hasDub} onClick=${() => run("render", { kind: "all" })}>⤓ 导出视频</button>
     </div>
     ${active && html`<div class="jobbar"><div class="progress"><i style=${{ width: (active.progress * 100).toFixed(0) + "%" }}></i></div>
@@ -481,8 +523,8 @@ function Editor({ pid }) {
         <span class="faint" style="font-size:11px"><span class="kbd">↑↓</span> 选句 <span class="kbd">Enter</span> 试听 <span class="kbd">O</span> 原声 <span class="kbd">Tab</span> 切换</span>
       </div>
       <div class="inspector">
-        ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${setP}/>`
-              : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge}/>`}
+        ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}/>`
+              : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
       </div>
     </div>
 
@@ -687,6 +729,7 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
           <option value="">本句原声</option>
           ${p.segments.filter((s) => s.speaker === seg.speaker && s.id !== seg.id).map((s) => html`<option value=${s.id}>${fmt(s.start)} ${s.src.slice(0, 24)}</option>`)}
         </select></label>`}
+      ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听听到的是「${take.heard}」，和台词对不上。可以 ×3 多生成几个版本挑，或者把台词改简单一点。</div>`}
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
@@ -694,6 +737,7 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
           <span class="grow" title=${t.text}>${t.text.slice(0, 48)}</span>
           <span class="pill">${t.mode === "performance" ? "带情绪" : "音色"}</span>
           <span class="pill" title="和角色声纹的相似度">像 ${(t.similarity * 100).toFixed(0)}%</span>
+          ${t.wer >= 0 && html`<span class=${"pill " + (t.wer > 0.35 ? "bad" : "ok")} title=${"回听听到的是：" + t.heard}>${t.wer > 0.35 ? "念错?" : "念对"}</span>`}
           <span class="mono faint">${t.duration.toFixed(2)}s</span>
         </div>`)}
       </div>`}
@@ -711,7 +755,13 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
       <div class="row">
         <label class="field">起点微调（秒）<input type="number" step="0.05" value=${seg.offset} style="width:90px" onChange=${(e) => patchSeg(seg.id, { offset: Number(e.target.value) })}/></label>
         <label class="field">语速<input type="number" step="0.02" min="0.8" max="1.5" value=${seg.speed} style="width:90px" onChange=${(e) => patchSeg(seg.id, { speed: Number(e.target.value) })}/></label>
-        <label class="row" style="align-self:flex-end;gap:6px"><input type="checkbox" checked=${seg.offscreen} onChange=${(e) => patchSeg(seg.id, { offscreen: e.target.checked })}/> 画外音 / 背对镜头（允许拖长）</label>
+        <label class="field">画面里能看到说话人的嘴吗
+          <select value=${seg.offscreen === null || seg.offscreen === undefined ? "" : seg.offscreen ? "off" : "on"}
+            onChange=${(e) => patchSeg(seg.id, { offscreen: e.target.value === "" ? null : e.target.value === "off" })}>
+            <option value="">自动（${seg.auto_offscreen ? "画面里没人 → 画外音" : "画面里有人"}）</option>
+            <option value="on">看得到嘴：严格卡时间</option>
+            <option value="off">画外音 / 背对镜头：允许拖长 1.5 秒</option>
+          </select></label>
       </div>
     </div>`}
 
@@ -727,7 +777,7 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
 
 // ---------------------------------------------------------------------- Overview (no line selected)
 
-function Overview({ p, base, load, setFilter, busy, merge }) {
+function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump }) {
   const [lib, setLib] = useState([]);
   useEffect(() => { api.get("/api/library").then(setLib); }, []);
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
@@ -748,6 +798,16 @@ function Overview({ p, base, load, setFilter, busy, merge }) {
         <span class="pill bad">溢出 ${st("overflow")}</span>
         <span class="pill blue">偏短 ${st("short")}</span>`}
       </div>
+      ${report.lines > 0 && html`<div class="qc">
+        <div title="配音放进原句时间里、没有明显加速的比例"><b>${Math.round(report.fit_ok * 100)}%</b>贴合</div>
+        <div title="加速超过 1.2 倍的句子比例（越低越自然）"><b class=${report.fast > 0.15 ? "warn" : ""}>${Math.round(report.fast * 100)}%</b>加速 >1.2×</div>
+        <div title="英配响起的时间和原声优说话时间的重合度。人类配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
+        <div title="用英语识别回听配音，和台词对不上的句子（漏词、念错、被截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句念错" : "还没回听"}</div>
+      </div>
+      <div class="row hint">
+        ${report.checked < report.lines && html`<button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/qc`); load(); }}>🎧 回听检查剩下的 ${report.lines - report.checked} 句</button>`}
+        <span>回听用英语语音识别听一遍每句配音，找出漏词、念错、念到一半被截断的句子。</span>
+      </div>`}
       ${issues.length > 0 && html`<div class="hint">有 ${issues.length} 句值得看一眼。<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>只看这些</a></div>`}
       <div class="hint">在右边点任意一句就能单独修改：改原文、让 AI 带着你的意见重译、重新配音、挑版本、调时间。</div>
     </div>
@@ -809,8 +869,28 @@ function Overview({ p, base, load, setFilter, busy, merge }) {
       </div>
       <div class="hint">锁定（🔒）的句子在整体操作中不会被改动。</div>
     </div>
+    <${VocabBox} p=${p} base=${base} setP=${setP} onJump=${onJump}/>
+    ${(p.usage.calls || 0) > 0 && html`<div class="hint">这个项目调用翻译模型 ${p.usage.calls} 次，共 ${((p.usage.prompt_tokens || 0) / 1000).toFixed(1)}k 输入 + ${((p.usage.completion_tokens || 0) / 1000).toFixed(1)}k 输出 token。本地配音、识别不花钱。</div>`}
     ${lib.length > 0 && html`<div class="box"><h4>跨集声音库</h4><div class="chips">${lib.map((v) => html`<span class="pill">${v.name} · ${v.n} 句</span>`)}</div></div>`}
     <${ExportBox} p=${p} base=${base}/>`;
+}
+
+function VocabBox({ p, base, setP, onJump }) {
+  const [busy, setBusy] = useState(false);
+  const make = async () => {
+    setBusy(true);
+    try { const r = await api.post(`${base}/vocab`, {}); setP(r.project); toast(`挑出 ${r.project.vocab.length} 个值得学的表达`); } catch (e) { toast(e.message, true); }
+    setBusy(false);
+  };
+  if (!p.segments.some((s) => s.tgt)) return null;
+  return html`<div class="box">
+    <h4>学英语：生词和表达 <div class="grow"></div>
+      ${p.vocab.length > 0 && html`<a class="btn sm" href=${`${base}/vocab.csv`} download="vocab.csv" title="CSV，可以直接导入 Anki（正面：表达 + 原句，背面：中文 + 用法）">⤓ 导出 Anki 卡片</a>`}
+      <button class="btn sm" disabled=${busy} onClick=${make}>${busy ? "AI 挑选中…" : p.vocab.length ? "重新挑" : "✨ 让 AI 从台词里挑"}</button></h4>
+    ${p.vocab.length === 0 ? html`<div class="hint">从这集的英文台词里挑出值得学的习语、短语动词和地道说法，配中文解释。点一条会跳到那句台词，配合「🔁 单句循环」跟读。</div>`
+      : html`<div class="vocab">${p.vocab.map((v) => html`<div class="v" onClick=${() => v.seg && onJump(v.seg)} title=${v.note}>
+          <b>${v.en}</b><span>${v.zh}</span>${v.note && html`<span class="faint">${v.note}</span>`}</div>`)}</div>`}
+  </div>`;
 }
 
 function ExportBox({ p, base }) {
@@ -824,7 +904,7 @@ function ExportBox({ p, base }) {
   </div>`;
 }
 
-function GlossaryButton({ p, base, setP }) {
+function GlossaryButton({ p, base, setP, load }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState(p.glossary);
   const [ctx, setCtx] = useState(p.context);
@@ -832,7 +912,12 @@ function GlossaryButton({ p, base, setP }) {
   useEffect(() => { setRows(p.glossary); setCtx(p.context); }, [open]);
   const save = async () => {
     const r = await api.patch(base, { glossary: rows.filter((g) => g.src && g.tgt), context: ctx });
-    setP(r.project); setOpen(false); toast("已保存。已翻译的句子不会自动变，需要的话点「全部重译」。");
+    setP(r.project); setOpen(false);
+    if (r.affected.length && confirm(`术语改了，有 ${r.affected.length} 句用到这些词。现在只重译这 ${r.affected.length} 句吗？（锁定的句子不动）`)) {
+      await api.post(`${base}/run/translate`, { only: r.affected });
+      toast(`正在重译 ${r.affected.length} 句`);
+      load();
+    } else toast("已保存。没用上新译名的句子会标「没用术语表译名」。");
   };
   return html`<button class="btn" onClick=${() => setOpen(true)}>📖 术语表 ${p.glossary.length ? `(${p.glossary.length})` : ""}</button>
     ${open && html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && setOpen(false)}><div class="modal">

@@ -1,0 +1,35 @@
+"""Cheap per-line checks that turn into flags in the editor's "需要看" filter."""
+import re
+
+# Lines that are only a gasp / laugh / grunt: dubbing these into English sounds worse than the
+# original breath, so they default to "keep original" (the user can still switch them to dub).
+_NONVERBAL = re.compile(r"^[\s…・.。、,!?！？～〜ー―っッんンぁ-ぉァ-ォあアうウえエおオはハふフへヘほホくクぐグひヒ]*$")
+_FILLER_KANA = set("はハふフへヘほホくクぐグひヒあアうウえエおオんンっッぁぃぅぇぉァィゥェォ")
+
+
+_WORDS = {"うん", "ううん", "ああ", "あぁ", "ええ", "はい", "おう", "へえ", "ほう"}  # short, but real answers ("yeah", "no", "huh")
+
+
+def is_nonverbal(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or re.sub(r"[\s…・.。、,!?！？～〜ー―]", "", t) in _WORDS:
+        return False
+    core = re.sub(r"[\s…・.。、,!?！？～〜ー―]", "", t)
+    if not core:
+        return True  # "…", "!?"
+    return bool(_NONVERBAL.match(t)) and len(set(core) - _FILLER_KANA) == 0 and len(core) <= 6
+
+
+def glossary(project):
+    """Flag lines whose Japanese contains a glossary term but whose English doesn't use its translation."""
+    terms = [(g["src"], g["tgt"].lower()) for g in project.glossary if g.get("src") and g.get("tgt")]
+    for s in project.segments:
+        bad = bool(s.tgt) and any(src in s.src and tgt not in s.tgt.lower() for src, tgt in terms)
+        s.flags = [f for f in s.flags if f != "glossary"] + (["glossary"] if bad else [])
+
+
+def affected_by_glossary(project, old, new):
+    """Lines whose Japanese contains a term that was added or whose translation changed."""
+    before = {g["src"]: g["tgt"] for g in old if g.get("src")}
+    changed = [g["src"] for g in new if g.get("src") and before.get(g["src"]) != g.get("tgt")]
+    return [s.id for s in project.segments if s.tgt and not s.locked and any(c in s.src for c in changed)]

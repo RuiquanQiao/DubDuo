@@ -17,4 +17,4 @@ if [ ! -x .venv/bin/python ]; then
     .venv/bin/python -m pip install --force-reinstall --no-deps torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu128
   fi
 fi
-exec .venv/bin/python -m dubduo "$@"
+exec .venv/bin/python -m dubduo serve --browser "$@"

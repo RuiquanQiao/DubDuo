@@ -5,6 +5,7 @@ accelerate==1.12.0
 audio-separator[gpu]==0.47.0
 audioread
 onnxruntime
+opencv-python-headless
 librosa
 soundfile
 audiotsm

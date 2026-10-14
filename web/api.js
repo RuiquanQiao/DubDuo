@@ -44,6 +44,8 @@ export const FLAG_LABEL = {
   tight: ["语速偏快", "warn"],
   short: ["配音偏短", "blue"],
   voice_error: ["配音失败", "bad"],
+  glossary: ["没用术语表译名", "warn"],
+  misread: ["配音念的和台词对不上", "bad"],
 };
 
 export const STATUS_LABEL = {

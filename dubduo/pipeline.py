@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, diarize, fit, media, mix, models, settings, subtitles, translate, tts
+from . import asr, checks, diarize, fit, media, mix, models, settings, subtitles, translate, tts
 from .project import PALETTE, Character, Project, Segment, new_id, slug, update
 
 # ---------------------------------------------------------------- jobs
@@ -120,6 +120,11 @@ def stage_prepare(p: Project, job: Job):
         from . import separate
         separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: job.say(m))
         models.release()
+    if not (p.dir / "mouth.json").exists():
+        from . import mouth
+        job.say("看画面：哪些台词说的时候画面里没有人（画外音可以拖长一点）…", 0.25)
+        mouth.save(p, mouth.analyze(p.dir / "video.mp4", duration=p.duration,
+                                    progress=lambda f: job.say(f"看画面… {int(f * 100)}%", 0.25 + 0.04 * f)))
     job.say("生成试听用的音频…", 0.3)
     for name in ("audio", "vocals", "bgm"):
         if not (p.dir / f"{name}.m4a").exists():
@@ -171,6 +176,8 @@ def stage_transcribe(p: Project, job: Job):
     refs = _ref_lines(p)
     for s in segs:
         s.ref = subtitles.overlap_text(refs, s.start, s.end)
+        if checks.is_nonverbal(s.src):
+            s.mode = "original"  # gasps / laughs keep the actor's own breath; switchable per line
     p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
     p.stage = "transcribed"
     p.save()
@@ -336,7 +343,10 @@ def stage_translate(p: Project, job: Job, only=None):
     res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"翻译中… {int(f * 100)}%", 0.05 + 0.9 * f))
     ids = {s.id for s in todo}
 
+    spent = translate.take_usage()
+
     def commit(fresh):
+        fresh.add_usage(spent)
         missing = 0
         for s in fresh.segments:
             if s.id not in ids or s.locked:
@@ -349,6 +359,7 @@ def stage_translate(p: Project, job: Job, only=None):
                 continue
             s.tgt, s.note = r["en"], r["note"]
             s.flags = [f for f in s.flags if f != "untranslated"]
+        checks.glossary(fresh)
         if only is None:
             fresh.stage = "translated"
         return missing
@@ -389,6 +400,7 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             f = fresh.seg(s.id)
             f.takes, f.take_id = s.takes, s.take_id
             fit.apply(fresh)
+            mark_misread(fresh)
         update(p.id, commit)
 
     def finish(fresh):
@@ -396,6 +408,34 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
         if only is None:
             fresh.stage = "voiced"
     update(p.id, finish)
+
+
+def stage_qc(p: Project, job: Job):
+    """Listen back to every dubbed line that hasn't been checked yet and flag misreads."""
+    from . import qc
+    todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original"]
+    if todo:
+        job.say(f"回听检查 {len(todo)} 句配音（有没有漏词、念错）…", 0.05)
+        res = qc.listen(p, todo, progress=lambda f: job.say(f"回听检查… {int(f * 100)}%", 0.05 + 0.9 * f))
+        models.release()
+
+        def commit(fresh):
+            for s in fresh.segments:
+                if s.id in res:
+                    tid, heard, w = res[s.id]
+                    t = next((t for t in s.takes if t.id == tid), None)
+                    if t:
+                        t.heard, t.wer = heard, w
+            mark_misread(fresh)
+        update(p.id, commit)
+
+
+def mark_misread(p: Project):
+    from . import qc
+    for s in p.segments:
+        t = p.take(s)
+        bad = bool(t) and t.wer > qc.MISREAD_WER and s.mode != "original"
+        s.flags = [f for f in s.flags if f != "misread"] + (["misread"] if bad else [])
 
 
 def stage_mix(p: Project, job: Job):
@@ -436,7 +476,8 @@ def stage_all(p: Project, job: Job):
         sub = _SubJob(job, i / len(steps), 1 / len(steps))
         fn(p, sub)
         p = Project.load(p.id)
-    stage_mix(p, job)
+    stage_qc(p, _SubJob(job, 0.97, 0.02))
+    stage_mix(Project.load(p.id), job)
 
 
 class _SubJob:

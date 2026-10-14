@@ -83,6 +83,10 @@ def write(path, x, sr=SR):
     sf.write(str(path), np.asarray(x, dtype=np.float32), sr)
 
 
+# Disclosure in the file itself, next to the inaudible AudioSeal watermark in the audio.
+AI_TAGS = ["-metadata", "comment=English dub generated with AI voice cloning (DubDuo)", "-metadata", "encoded_by=DubDuo"]
+
+
 def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
     """MKV: original video + English dub track (default) + original Japanese track + subtitle tracks.
     subs: list of (path, lang, title). Set burn to a subtitle path to produce an MP4 with burned subs instead."""
@@ -91,7 +95,7 @@ def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
         enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if NVENC else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
         sub_path = str(burn).replace("\\", "/").replace(":", "\\:")
         _run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
-              "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", str(dst)])
+              "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *AI_TAGS, str(dst)])
         return
     args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-i", str(orig_wav)]
     for p, _, _ in subs:
@@ -103,6 +107,7 @@ def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
              "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English (DubDuo AI dub)",
              "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese (original)",
              "-disposition:a:0", "default", "-disposition:a:1", "0"]
+    args += AI_TAGS
     for i, (_, lang, title) in enumerate(subs):
         args += [f"-metadata:s:s:{i}", f"language={lang}", f"-metadata:s:s:{i}", f"title={title}"]
     _run(args + [str(dst)])

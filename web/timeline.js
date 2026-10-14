@@ -74,7 +74,7 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
 
   return html`<div class="timeline">
     <div class="tl-head">
-      <span>时间轴</span><span class="faint">· 上：日语原声台词（拖两端改起止）· 下：英配实际位置（拖动微调起点；红=放不下，黄=偏快）</span>
+      <span>时间轴</span><span class="faint">· 上：日语原声台词（拖两端改起止；虚线框 = 画外音）· 下：英配实际位置（拖动微调起点；红=放不下，黄=偏快）</span>
       <div class="grow"></div>
       <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.max(10, z / 1.5))}>－</button>
       <span class="mono faint">${zoom.toFixed(0)}px/s</span>
@@ -86,7 +86,8 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
         ${segs.map((s) => {
           const c = chars[s.speaker];
           const l = x(s.start + dd(s, "l")), r = x(s.end + dd(s, "r"));
-          return html`<div class=${"tl-seg" + (s.id === sel ? " sel" : "")} title=${`${s.src}\n${s.tgt}`}
+          const off = s.offscreen ?? s.auto_offscreen;
+          return html`<div class=${"tl-seg" + (s.id === sel ? " sel" : "") + (off ? " off" : "")} title=${`${s.src}\n${s.tgt}${off ? "\n（画外音：配音可以多拖 1.5 秒）" : ""}`}
               style=${{ left: l + "px", width: Math.max(r - l, 3) + "px", top: "32px", background: (c ? c.color : "#555") + "55", borderColor: c ? c.color : "#555" }}
               onMouseDown=${(e) => { e.stopPropagation(); onSelect(s.id); onSeek(s.start - 0.2); }}>
             <div class="h l" onMouseDown=${(e) => { e.stopPropagation(); setDrag({ id: s.id, kind: "l", x0: e.clientX }); }}></div>

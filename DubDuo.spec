@@ -9,7 +9,7 @@ datas, binaries, hiddenimports = [("web", "web"), ("dubduo", "dubduo")], [], []
 # packages that load data files / submodules dynamically
 for pkg in ["qwen_tts", "audio_separator", "silero_vad", "audioseal", "librosa", "webview", "uvicorn",
             "onnxruntime", "transformers", "tokenizers", "sklearn", "audiotsm", "pysubs2", "omegaconf", "julius",
-            "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite"]:
+            "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2"]:
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -31,7 +31,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports + ["uvicorn.loops.auto", "uvicorn.protocols.http.auto", "uvicorn.lifespan.on",
                                    "fastapi", "fastapi.staticfiles", "fastapi.responses", "httpx", "pysubs2",
-                                   "sklearn.cluster", "scipy.optimize", "silero_vad", "speechbrain"],
+                                   "sklearn.cluster", "sklearn.metrics", "scipy.optimize", "silero_vad", "speechbrain"],
     excludes=["dubduo","gradio", "matplotlib", "IPython", "jupyter", "tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "vllm",
               "tensorboard", "torch.utils.tensorboard"],
     noarchive=False,

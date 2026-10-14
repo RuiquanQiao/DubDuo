@@ -28,6 +28,8 @@ class Take:
     perf_ref: str = ""
     similarity: float = 0.0   # voiceprint similarity to the character (0–1)
     speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)
+    heard: str = ""           # what an English ASR heard in this take (qc.py)
+    wer: float = -1.0         # word error rate of `heard` vs `text`; -1 = not checked
     created: float = field(default_factory=time.time)
 
 
@@ -48,7 +50,8 @@ class Segment:
     speed: float = 1.0        # applied time-stretch
     offset: float = 0.0       # manual nudge of dub start (s)
     fit: dict = field(default_factory=dict)  # last timing-fit report
-    offscreen: bool = False   # speaker's mouth not visible → timing can borrow up to 1.5 s
+    offscreen: Optional[bool] = None  # user's choice: True/False; None = use auto_offscreen
+    auto_offscreen: bool = False      # no face on screen during the line (mouth.py) → may run longer
     ref: str = ""             # reference subtitle text overlapping this line (official subs etc.)
     speaker_confirmed: bool = False  # the user set/approved this line's speaker
     locked: bool = False      # locked lines are never overwritten by batch re-runs
@@ -58,6 +61,10 @@ class Segment:
     @property
     def dur(self):
         return self.end - self.start
+
+    @property
+    def is_offscreen(self):
+        return self.auto_offscreen if self.offscreen is None else self.offscreen
 
 
 @dataclass
@@ -92,6 +99,8 @@ class Project:
     purpose: str = "private"   # private | own | licensed — what the user declared at creation (kept as a record)
     edited_at: float = 0.0     # last change that affects the dub track
     mixed_at: float = 0.0      # last time dub.m4a was rebuilt
+    usage: dict = field(default_factory=dict)   # LLM tokens spent on this project {prompt_tokens, completion_tokens, calls}
+    vocab: list = field(default_factory=list)   # learning mode: [{en, zh, seg, note}]
 
     # ---------- helpers ----------
     @property
@@ -113,6 +122,10 @@ class Project:
     def to_json(self):
         return asdict(self)
 
+    def add_usage(self, u):
+        for k, v in (u or {}).items():
+            self.usage[k] = self.usage.get(k, 0) + v
+
     def save(self):
         with _lock:
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -128,6 +141,8 @@ class Project:
         for s in d.get("segments", []):
             s = dict(s)
             s["takes"] = [Take(**t) for t in s.get("takes", [])]
+            if s.get("offscreen") is False and "auto_offscreen" not in s:
+                s["offscreen"] = None  # projects before auto detection: False was just the default
             segs.append(Segment(**s))
         d["segments"] = segs
         return cls(**d)

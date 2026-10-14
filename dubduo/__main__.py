@@ -1,19 +1,79 @@
+"""Command line.
+
+  python -m dubduo serve [--host 0.0.0.0] [--port 7860]   web UI for servers / Docker (desktop users run DubDuo.exe)
+  python -m dubduo dub VIDEO [--start 12:30] [--duration 4:00] [--sub-ja FILE] [--format mkv|mp4|all]
+                                                          whole pipeline without any UI, prints progress, exports
+"""
 import argparse
-import webbrowser
-
-import uvicorn
+import sys
 
 
-def main():
-    ap = argparse.ArgumentParser(prog="dubduo")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=7860)
-    ap.add_argument("--no-browser", action="store_true")
-    a = ap.parse_args()
-    if not a.no_browser:
+def _secs(s):
+    if not s:
+        return 0.0
+    out = 0.0
+    for part in str(s).split(":"):
+        out = out * 60 + float(part)
+    return out
+
+
+def serve(a):
+    import uvicorn
+    if a.browser:
         import threading
+        import webbrowser
         threading.Timer(2.0, lambda: webbrowser.open(f"http://{a.host}:{a.port}")).start()
     uvicorn.run("dubduo.server:app", host=a.host, port=a.port, log_level="warning")
+
+
+def dub(a):
+    from . import pipeline
+    from .project import Project
+    p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, a.sub_ja or "", a.sub_ref or "", None)
+    p.honorifics, p.context = a.honorifics, a.context or ""
+    p.save()
+
+    class Job:
+        last = ""
+
+        def say(self, msg, progress=None):
+            line = (f"[{progress * 100:5.1f}%] " if progress is not None else "         ") + msg
+            if line != self.last:
+                print(line, flush=True)
+                self.last = line
+
+    job = Job()
+    pipeline.stage_all(Project.load(p.id), job)
+    pipeline.stage_render(Project.load(p.id), job, kind=a.format)
+    print(f"项目 {p.id}：可以用 DubDuo 打开继续逐句精修。")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="dubduo")
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("serve", help="web UI (servers, Docker)")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=7860)
+    s.add_argument("--browser", action="store_true", help="open a browser tab")
+    d = sub.add_parser("dub", help="dub a video end to end without UI")
+    d.add_argument("video")
+    d.add_argument("--name")
+    d.add_argument("--start", help="mm:ss")
+    d.add_argument("--duration", help="mm:ss (default: to the end)")
+    d.add_argument("--audio-stream", type=int, default=0)
+    d.add_argument("--sub-ja", help="Japanese subtitle file (skips speech recognition)")
+    d.add_argument("--sub-ref", help="reference translation subtitles (official English subs)")
+    d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="keep")
+    d.add_argument("--context", help="series / scene notes for the translator")
+    d.add_argument("--format", choices=["mkv", "mp4", "all"], default="mkv")
+    a = ap.parse_args(argv)
+    if a.cmd == "dub":
+        dub(a)
+    elif a.cmd == "serve":
+        serve(a)
+    else:
+        ap.print_help()
+        sys.exit(1)
 
 
 if __name__ == "__main__":

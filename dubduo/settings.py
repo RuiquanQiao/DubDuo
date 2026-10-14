@@ -27,7 +27,26 @@ DEFAULTS = {
     "tts": {"backend": "local", "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
     "separator": {"model": "model_bs_roformer_ep_317_sdr_12.9755.ckpt", "overlap": 2},
     "watermark": True,
+    "llm_ok": None,   # result of the last "测试连接"
+    "hf_endpoint": "",  # model download mirror; "" = huggingface.co (takes effect after restart)
 }
+
+
+def recommend(gpu):
+    """Model choice by hardware. Peak VRAM measured on an RTX 4050 6 GB: separation ~3 GB,
+    anime-whisper ~2 GB, Qwen3-TTS 1.7B 4.2 GB / 0.6B 2.3 GB; only one is loaded at a time."""
+    if not gpu.get("cuda"):
+        return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "cpu",
+                "text": "没有 NVIDIA 显卡：本地配音会非常慢（一句一两分钟）。翻译建议用 API；配音可以先用 0.6B 小模型试一小段。"}
+    total = gpu.get("total_gb", 0)
+    if total >= 5.5:
+        return {"tts": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "level": "good",
+                "text": f"{gpu.get('name', '显卡')} {total}GB：全部模型都能在本地跑，推荐 1.7B 配音模型（音质更好）。"}
+    if total >= 3.5:
+        return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "ok",
+                "text": f"{total}GB 显存：1.7B 放不下，推荐 0.6B 配音模型。"}
+    return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "low",
+            "text": f"只有 {total}GB 显存：分离人声和配音可能显存不够，建议先试一小段。"}
 
 
 def _merge(base, over):
