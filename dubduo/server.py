@@ -128,6 +128,11 @@ def get_project(pid: str):
             "history": history.labels(pid)}
 
 
+@app.get("/api/projects/{pid}/history")
+def get_history(pid: str):
+    return history.labels(pid)
+
+
 @app.post("/api/projects/{pid}/undo")
 def undo(pid: str):
     p, label = history.undo(pid)
@@ -599,7 +604,17 @@ def delete_library(vid: str):
 
 # ------------------------------------------------------------------ static
 
-app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")
+class _UI(StaticFiles):
+    """UI files must never be served from the WebView cache: after the exe is updated in place
+    (post-commit fast sync) a cached app.js would keep running the old version."""
+
+    def file_response(self, *args, **kwargs):
+        r = super().file_response(*args, **kwargs)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
+app.mount("/", _UI(directory=str(WEB), html=True), name="web")
 
 
 @app.exception_handler(KeyError)

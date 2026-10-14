@@ -399,7 +399,7 @@ function Editor({ pid }) {
     } catch (e) { toast(e.message, true); }
   };
   // result of an edit request: show it and enable undo (labels are refreshed on the next load)
-  const markEdited = () => setHist((h) => ({ undo: h.undo || "修改", redo: "" }));
+  const markEdited = () => api.get(`${base}/history`).then(setHist).catch(() => {});
   const edited = (proj) => { setP(proj); markEdited(); };
   const [multi, setMulti] = useState([]); // shift-click range selection
   const bulkSpeaker = async (cid) => {
@@ -782,7 +782,7 @@ function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump 
   useEffect(() => { api.get("/api/library").then(setLib); }, []);
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
   const patchChar = async (cid, data) => { try { await api.patch(`${base}/characters/${cid}`, data); load(); } catch (e) { toast(e.message, true); } };
-  const issues = p.segments.filter((s) => s.flags.length);
+  const issues = p.segments.filter((s) => s.flags.some((f) => f !== "short"));
   const stale = p.segments.filter((s) => takeStale(s));
   const guesses = p.segments.filter((s) => s.flags.includes("speaker_guess"));
   const st = (k) => p.segments.filter((s) => s.fit && s.fit.status === k).length;
