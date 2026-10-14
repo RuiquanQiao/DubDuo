@@ -42,7 +42,9 @@ import os, glob
 _torch_lib = os.path.join(os.path.dirname(__import__("torch").__file__), "lib")
 _RUNTIME = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll",
             "msvcp140_atomic_wait.dll", "concrt140.dll"}
-a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() not in _RUNTIME]
+# Only the top-level copies: packages like sklearn ship a private msvcp140.dll in their own folder and
+# load it by full path (sklearn/.libs), so those must stay.
+a.binaries = [b for b in a.binaries if not (os.path.basename(b[0]).lower() in _RUNTIME and os.path.dirname(b[0]) in ("", "."))]
 for f in glob.glob(os.path.join(_torch_lib, "*.dll")):
     if os.path.basename(f).lower() in _RUNTIME:
         a.binaries.append((os.path.basename(f), f, "BINARY"))
