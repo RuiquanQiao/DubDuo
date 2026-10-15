@@ -1,11 +1,19 @@
 // Right-hand inspector for the selected line(s).
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
 import { toast, html } from "./ui.js";
 
 export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
   const [src, setSrc] = useState(seg.src);
   const [tgt, setTgt] = useState(seg.tgt);
+  // The line can change underneath while it is open (translation arriving, script reading, undo).
+  // Untouched fields follow it; only what the user actually typed counts as an edit to save.
+  const seen = useRef({ src: seg.src, tgt: seg.tgt });
+  useEffect(() => {
+    if (src === seen.current.src) setSrc(seg.src);
+    if (tgt === seen.current.tgt) setTgt(seg.tgt);
+    seen.current = { src: seg.src, tgt: seg.tgt };
+  }, [seg.src, seg.tgt]);
   const [instr, setInstr] = useState("");
   const [opts, setOpts] = useState(seg.candidates || []);
   const [thinking, setThinking] = useState(false);
@@ -18,8 +26,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
 
   const saveText = async () => {
     const changed = {};
-    if (src !== seg.src) changed.src = src;
-    if (tgt !== seg.tgt) changed.tgt = tgt;
+    if (src !== seg.src && src !== seen.current.src) changed.src = src;
+    if (tgt !== seg.tgt && tgt !== seen.current.tgt) changed.tgt = tgt;
     if (Object.keys(changed).length) await patchSeg(seg.id, changed);
     return changed;
   };

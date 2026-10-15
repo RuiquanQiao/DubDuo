@@ -295,6 +295,23 @@ def check_ui(base, fx):
             if want not in text:
                 raise AssertionError(f"progress bar lacks 「{want}」: {text[:120]!r}")
 
+    def inspector_follows(b):  # a line open in the inspector while a job writes to it: no stale text saved back
+        editor("whole_episode_s2")(b)
+        b.js("document.querySelectorAll('.line')[2].click()")
+        b.until("document.querySelector('.inspector textarea')")
+        b.js("document.querySelector('.inspector textarea').focus()")
+        new = "Updated by a background job."
+        seg = b.js("fetch('/api/projects/whole_episode_s2').then(r => r.json()).then(d => d.project.segments.sort((a, b) => a.start - b.start)[2].id)")
+        b.js(f"fetch('/api/projects/whole_episode_s2/segments/{seg}', {{method: 'PATCH', headers: {{'Content-Type': 'application/json'}}, "
+             f"body: JSON.stringify({{tgt: {json.dumps(new)}}})}})")
+        b.wait(2.5)  # the editor polls every 1.5 s while a job runs
+        shown = b.js("document.querySelector('.inspector textarea').value")
+        b.js("document.querySelector('.inspector textarea').blur()")
+        b.wait(0.8)
+        saved = b.js(f"fetch('/api/projects/whole_episode_s2').then(r => r.json()).then(d => d.project.segments.find(s => s.id === '{seg}').tgt)")
+        if shown != new or saved != new:
+            raise AssertionError(f"inspector kept stale text: field shows {shown!r}, saved {saved!r}, expected {new!r}")
+
     def home_jobs(b):
         home(b)
         text = b.js("document.querySelector('.home').innerText")
@@ -339,15 +356,19 @@ def check_ui(base, fx):
             b.wait(0.4)
         return f
 
-    views = {"home": home_jobs, "job_running": job_running,
+    views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_to_existing": new_project_to_existing, "add_episode": add_episode, "series_panel": series_panel,
              "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open}
+    # --only view1,view2: just those views, at one size (quick re-check while fixing)
+    only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
+    if only:
+        views = {k: v for k, v in views.items() if k in only}
     b = Browser()
     try:
-        for w, h in SIZES:
+        for w, h in (SIZES[2:3] if only else SIZES):
             b.size(w, h)
             for name, fn in views.items():
                 try:
