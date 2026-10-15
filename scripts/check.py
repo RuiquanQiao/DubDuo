@@ -305,7 +305,7 @@ def main():
     say("2/4 fixture")
     sys.path.insert(0, str(ROOT / "tests"))
     fx = subprocess.run([PY, str(ROOT / "tests" / "fixture.py"), str(OUT / "home")], cwd=ROOT, capture_output=True, text=True,
-                        env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                        encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     if fx.returncode:
         fail("fixture", fx.stderr[-800:])
         return finish(t0)
