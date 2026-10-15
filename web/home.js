@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, STAGES, native, useNow, jobTiming, html } from "./ui.js";
+import { toast, STAGES, native, useNow, jobTiming, html, Wait } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -116,9 +116,9 @@ export function SeriesPanel({ sid, onClose }) {
       <div class="body">
         <div class="row">
           <label class="field grow">项目名称<input type="text" value=${s.name} onInput=${(e) => upd("name", e.target.value)}/></label>
-          <label class="field" title="新添加的集默认采用此设置">日语敬称
+          <label class="field" title="新添加的集默认采用此设置。译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：英文中保留 -san、-kun 等后缀。">日语敬称
             <select value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
-              <option value="keep">保留</option><option value="adapt">意译</option><option value="drop">省略</option></select></label>
+              <option value="adapt">译为英文称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option></select></label>
         </div>
         <label class="field">背景说明
           <textarea rows="3" value=${s.context} onInput=${(e) => upd("context", e.target.value)} placeholder="例：咒术回战第二季。怀玉篇为五条、夏油的高专时期回忆。"></textarea></label>
@@ -138,6 +138,7 @@ export function SeriesPanel({ sid, onClose }) {
           <button class="btn sm" disabled=${!!busy} onClick=${suggestCast}>${busy === "cast" ? "生成中…" : "由 AI 列出主要角色"}</button>
           <span class="hint">导出一集时，已命名的角色会自动加入此表。</span>
         </div>
+        ${busy === "cast" && html`<${Wait} kind="cast" label="正在列出主要角色"/>`}
 
         <div class="section-title">声音库</div>
         <div class="field-help">从各集收集的角色原声片段。配音时可跨集选用参考音频。</div>
@@ -220,7 +221,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
   const [src, setSrc] = useState("");
   const [info, setInfo] = useState(null);
   // two jobs, never mixed: "新建项目" = a new show with its first episode; "添加一集" = one more episode of the show `series_id`
-  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", sub_ref: "", sub_ref_stream: null, honorifics: "keep", context: "", purpose: "private",
+  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", sub_ref: "", sub_ref_stream: null, honorifics: "adapt", context: "", purpose: "private",
     series_id: preset.series_id || "", new_series: "", episode: "" });
   const [range, setRange] = useState(null); // {start, end, skip}
   const [busy, setBusy] = useState(false);
@@ -308,8 +309,8 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="row">
             ${!inSeries && html`<label class="field">日语敬称
               <select value=${f.honorifics} onChange=${set("honorifics")}>
-                <option value="keep">保留（Megumi-kun、Gojo-sensei）</option>
-                <option value="adapt">意译为英文语气</option>
+                <option value="adapt">译为英文称呼（Miss Kuroi）</option>
+                <option value="keep">保留日语敬称（Kuroi-san）</option>
                 <option value="drop">省略</option>
               </select></label>`}
             <label class="field grow">${inSeries ? "本集备注" : "背景说明"}

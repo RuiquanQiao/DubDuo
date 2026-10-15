@@ -145,3 +145,67 @@ def nearest_character(emb, centroids: dict):
         if s > best_sim:
             best, best_sim = cid, s
     return best, best_sim
+
+
+# ---------------------------------------------------------------- two speakers in one line
+# Speech detection cuts lines at pauses, so a quick exchange ("…fewer sorcerer clans." / "Be a bit
+# more serious, Satoru.") can end up as one line with one speaker. The dub then gives both halves one
+# voice. Each pause inside a line is tried as a cut: the two sides are embedded separately and the
+# line is split only when they sound like two different, well-known characters. On JJK S2E03 this
+# found the mixed lines checked by hand. Two different characters can sound fairly alike as a whole
+# (Gojo vs Geto 0.49–0.53), so only near-identical voices are ruled out. When clustering split one
+# person in two (calm vs sobbing) a line of theirs may be split too; each half then still gets that
+# person's voice, which costs nothing audible.
+
+SPLIT_SIDE_SIM = 0.35      # the two halves must sound this different …
+SPLIT_FIT = 0.55           # … each half clearly like its character …
+SPLIT_CHARS_APART = 0.6    # … and the two characters not near-identical voices
+SPLIT_MIN_SIDE = 0.6       # seconds on each side of the cut
+
+
+def pauses(x, min_len=0.12):
+    """Times (s, from the start of x) of the middle of quiet stretches inside a line."""
+    hop = SR // 100
+    env = np.array([np.sqrt(np.mean(x[i:i + hop] ** 2)) for i in range(0, len(x) - hop, hop)])
+    if not len(env):
+        return []
+    low = env < max(env.max() * 0.12, 1e-4)
+    out, i = [], 0
+    while i < len(low):
+        if not low[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(low) and low[j]:
+            j += 1
+        if (j - i) / 100 >= min_len:
+            out.append((i + j) / 2 / 100)
+        i = j
+    return out
+
+
+def find_splits(vocals, segments, centroids: dict):
+    """centroids: {char_id: emb} of the episode's characters. Returns [(seg_id, cut time, left char, right char)]."""
+    C = {k: v / (np.linalg.norm(v) + 1e-9) for k, v in centroids.items()}
+    out = []
+    for s in segments:
+        if s.dur < 2 * SPLIT_MIN_SIDE + 0.2:
+            continue
+        x = vocals[int(s.start * SR):int(s.end * SR)]
+        best = None
+        for c in pauses(x):
+            if c < SPLIT_MIN_SIDE or s.dur - c < SPLIT_MIN_SIDE:
+                continue
+            a, b = voiceprint.embed(x[:int(c * SR)], SR), voiceprint.embed(x[int(c * SR):], SR)
+            sim = float(a @ b)
+            if sim >= SPLIT_SIDE_SIM:
+                continue
+            ca = max(C, key=lambda k: C[k] @ a)
+            cb = max(C, key=lambda k: C[k] @ b)
+            if ca == cb or C[ca] @ a < SPLIT_FIT or C[cb] @ b < SPLIT_FIT or C[ca] @ C[cb] >= SPLIT_CHARS_APART:
+                continue
+            if best is None or sim < best[0]:
+                best = (sim, c, ca, cb)
+        if best:
+            out.append((s.id, round(s.start + best[1], 3), best[2], best[3]))
+    return out

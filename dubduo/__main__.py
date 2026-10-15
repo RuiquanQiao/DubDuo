@@ -77,7 +77,7 @@ def main(argv=None):
     d.add_argument("--audio-stream", type=int, default=0)
     d.add_argument("--sub-ja", help="Japanese subtitle file (skips speech recognition)")
     d.add_argument("--sub-ref", help="reference translation subtitles (official English subs)")
-    d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="keep")
+    d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="adapt")
     d.add_argument("--context", help="series / scene notes for the translator")
     d.add_argument("--format", choices=["mkv", "mp4", "all"], default="mkv")
     d.add_argument("--series", help="project (the show) this episode belongs to; created if new. Default: from the file name. "

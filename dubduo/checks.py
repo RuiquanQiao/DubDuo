@@ -29,6 +29,14 @@ def glossary(project):
         s.flags = [f for f in s.flags if f != "glossary"] + (["glossary"] if bad else [])
 
 
+def japanese_left(project):
+    """Flag English lines that still contain Japanese (script, or honorific suffixes the episode does not keep)."""
+    from .translate import leftover
+    for s in project.segments:
+        bad = bool(s.tgt) and bool(leftover(s.tgt, project.honorifics))
+        s.flags = [f for f in s.flags if f != "ja_left"] + (["ja_left"] if bad else [])
+
+
 def affected_by_glossary(project, old, new):
     """Lines whose Japanese contains a term that was added or whose translation changed."""
     before = {g["src"]: g["tgt"] for g in old if g.get("src")}

@@ -209,6 +209,8 @@ details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .job-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-eta { flex: none; color: var(--text); }
 .card .progress { width: 100%; margin-top: 2px; }
+.wait { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--dim); margin: 6px 0; }
+.wait .progress { width: 140px; height: 5px; }
 .progress > i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .empty-state { padding: 40px; text-align: center; color: var(--dim); line-height: 1.8; }
 .chars { display: flex; flex-direction: column; gap: 8px; }

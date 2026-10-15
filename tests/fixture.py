@@ -105,6 +105,18 @@ def build(home):
                 seg.fit = {"start": seg.start, "window": step, "speed": 1.31 if i % 3 == 0 else 1.0, "overflow": 0.4 if i % 3 == 0 else 0,
                            "status": "overflow" if i % 3 == 0 else "ok", "take_dur": step, "orig_dur": seg.end - seg.start}
             p.segments.append(seg)
+        if rich:  # line states from the line checks: lyrics, Japanese left in English, recovered, split, edited after voicing
+            singer = Character(id="c_song", name="歌曲", color=PALETTE[3], dub=False, name_source="song")
+            p.characters.append(singer)
+            for i, s in enumerate(p.segments):
+                if i in (4, 10):
+                    s.flags, s.mode, s.speaker = ["song"], "original", singer.id
+                elif i == 5:
+                    s.tgt, s.flags = "Trade Riko for Kuroi-san.", s.flags + ["ja_left"]  # also differs from its take: needs re-voicing
+                elif i == 7:
+                    s.flags = s.flags + ["recovered", "speaker_guess"]
+                elif i == 8:
+                    s.flags = s.flags + ["split"]
         (p.dir / "takes").mkdir(exist_ok=True)
         tone = p.dir / "takes" / "_tone.wav"
         ff("-f", "lavfi", "-i", "sine=frequency=440:duration=0.5:sample_rate=44100", str(tone))
@@ -123,7 +135,9 @@ def build(home):
         return p
 
     project("long_names_s1", LONG_FILE + "（全角括号）超长项目名测试", SECONDS, 60, 19, s.id, "S02E16")
-    project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
+    ep = project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
+    ep.checked = {"recover": "0.3.0", "songs": "0.3.0", "split": "0.3.0"}  # went through the line checks
+    ep.save()
     project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
     for i in range(5):
         project(f"more_{i}", LONG_FILE.replace("16", str(20 + i)), SECONDS, 2, 1, s.id, f"S02E{20 + i}", rich=False)

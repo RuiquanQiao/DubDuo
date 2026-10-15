@@ -24,11 +24,56 @@ def _vad(vocals_16k):
     )
 
 
+HOP = 0.02  # loudness frames
+
+
+def loudness(x, sr=ASR_SR):
+    """Frame loudness (dB) of the separated dialogue stem and the level above which it is a voice."""
+    import librosa
+    db = 20 * np.log10(librosa.feature.rms(y=x, frame_length=int(2 * HOP * sr), hop_length=int(HOP * sr), center=False)[0] + 1e-9)
+    loud = db[db > -70]
+    ref = float(np.percentile(loud, 95)) if len(loud) else -20.0
+    return db, max(ref - 26.0, -50.0)
+
+
+def voiced_regions(db, thr, min_len=0.35, bridge=0.24):
+    """Stretches where the dialogue stem is clearly audible. The speech detector (VAD) misses loud,
+    excited speech over music (shouting, laughing on a beach with music: JJK S2E03 lost a 6 s line), but
+    after separation the stem only holds voices, so its loudness is a reliable second opinion."""
+    on = db > thr
+    out, i, n, k = [], 0, len(on), int(bridge / HOP)
+    while i < n:
+        if not on[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and (on[j] or on[j:j + k].any()):
+            j += 1
+        if (j - i) * HOP >= min_len:
+            out.append((i * HOP, j * HOP))
+        i = j
+    return out
+
+
+def _union(a, b):
+    out = []
+    for s, e in sorted(a + b):
+        if out and s <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
 def find_lines(vocals, max_len=9.0, min_gap=0.28):
-    """Speech regions → dialogue lines. Splits long regions at their quietest point."""
+    """Speech regions → dialogue lines. Splits long regions at their quietest point.
+    VAD regions are joined with the stem's loud regions: that catches speech the VAD misses and keeps
+    each line until the voice actually stops (VAD often ends a line 0.2–0.6 s early; the rest of the
+    Japanese then stays audible after the English line ends)."""
     import librosa
     v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
-    regions = [(r["start"], r["end"]) for r in _vad(v16)]
+    db, thr = loudness(v16)
+    regions = _union([(r["start"], r["end"]) for r in _vad(v16)], voiced_regions(db, thr))
     lines = []
     for a, b in regions:
         if lines and a - lines[-1][1] < min_gap and b - lines[-1][0] <= max_len:
@@ -89,6 +134,38 @@ def transcribe(vocals, spans, model_id="litagin/anime-whisper", batch=8, progres
         if progress:
             progress(min(i + batch, len(spans)) / len(spans))
     return out
+
+
+def uncovered(vocals, segments, min_len=0.5):
+    """Audible voice outside every line: [(start, end)] of runs at least min_len long."""
+    db, thr = loudness(vocals, SR)
+    cov = np.zeros(len(db) + 1, bool)
+    for s in segments:
+        cov[int(s.start / HOP):int(np.ceil(s.end / HOP))] = True
+    out = []
+    for a, b in voiced_regions(db, thr):
+        i, j = int(a / HOP), int(b / HOP)
+        free = ~cov[i:j]
+        k = 0
+        while k < len(free):  # each contiguous uncovered run
+            if not free[k]:
+                k += 1
+                continue
+            m = k
+            while m < len(free) and free[m]:
+                m += 1
+            if (m - k) * HOP >= min_len:
+                out.append(((i + k) * HOP, (i + m) * HOP))
+            k = m
+    return out
+
+
+def tail(db, thr, t, limit):
+    """Where the voice that is audible at time t actually stops (≤ limit): the end of a line's audio."""
+    i, n = int(t / HOP), min(int(limit / HOP), len(db))
+    while i < n and db[max(i - 2, 0):i + 3].max() > thr:
+        i += 1
+    return i * HOP
 
 
 def tighten(vocals, start, end, pad=0.05):

@@ -1,7 +1,7 @@
 // Settings window.
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api.js";
-import { toast, html } from "./ui.js";
+import { toast, html, Wait } from "./ui.js";
 
 // ======================================================================= Settings
 
@@ -52,7 +52,7 @@ export function Settings({ onClose }) {
           <label class="field grow" title="仅保存在本机 workspace/settings.json">API Key<input type="password" value=${s.llm.api_key} placeholder=${s.llm.provider === "ollama" ? "本地 Ollama 无需填写" : "sk-…"} onInput=${(e) => upd("llm.api_key", e.target.value)}/></label>
           <button class="btn" style="align-self:flex-end" onClick=${runTest}>测试连接</button>
         </div>
-        ${test && html`<div class="path" style="white-space:pre-wrap">${test}</div>`}
+        ${test === "…" ? html`<${Wait} kind="test_llm" label="正在测试连接"/>` : test && html`<div class="path" style="white-space:pre-wrap">${test}</div>`}
         <div class="section-title">配音模型</div>
         <label class="field">声音克隆模型
           <select value=${s.tts.model} onChange=${(e) => upd("tts.model", e.target.value)}>

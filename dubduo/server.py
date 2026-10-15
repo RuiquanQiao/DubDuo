@@ -2,13 +2,15 @@
 import json
 import os
 import string
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, translate, versions, voicelib
+from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, songs, translate, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -57,6 +59,20 @@ def job_json(j):
     return j.to_json()
 
 
+@contextmanager
+def timed(kind):
+    """Learn how long a single action takes here, for the progress bar the UI shows while it waits."""
+    t0 = time.time()
+    yield
+    eta.learn_action(kind, time.time() - t0)
+
+
+@app.get("/api/timing")
+def timing():
+    """Expected seconds of each single action on this machine (the UI's progress bars)."""
+    return eta.actions()
+
+
 # ------------------------------------------------------------------ system
 
 @app.get("/api/system")
@@ -89,8 +105,9 @@ def put_settings(data: dict = Body(...)):
 def test_llm():
     from . import llm
     try:
-        r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}], timeout=60,
-                     retries=0)  # the user is waiting on this answer: report the first failure as it is
+        with timed("test_llm"):
+                r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}],
+                         timeout=60, retries=0)  # the user is waiting on this answer: report the first failure as it is
         settings.save({"llm_ok": True})
         return {"ok": True, "reply": r}
     except Exception as e:
@@ -196,13 +213,13 @@ def create_project(data: dict = Body(...)):
     new = not series_mod.load(sid)
     if new:  # the project's notes belong to the project, not to its first episode
         sid = series_mod.create(data.get("new_series") or series_mod.title_from(data.get("name") or Path(data["source"]).stem),
-                                honorifics=data.get("honorifics", "keep"), context=data.get("context", "")).id
+                                honorifics=data.get("honorifics", "adapt"), context=data.get("context", "")).id
     skip = [(float(a), float(b)) for a, b in data.get("skip") or [] if float(b) > float(a)]
     p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
                         int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"),
                         skip=skip, series_id=sid, episode=data.get("episode", ""))
     if "honorifics" in data:
-        p.honorifics = data.get("honorifics", "keep")
+        p.honorifics = data.get("honorifics", "adapt")
     p.purpose = data.get("purpose", "private")
     p.context = "" if new else data.get("context", "")
     p.save()
@@ -283,6 +300,9 @@ def patch_project(pid: str, data: dict = Body(...)):
             if k in allowed:
                 setattr(p, k, v)
         checks.glossary(p)
+        checks.japanese_left(p)
+        if "honorifics" in data:  # lines that now break the rule (Kuroi-san after switching to English forms of address)
+            affected.extend(s.id for s in p.segments if "ja_left" in s.flags and not s.locked)
     p = update(pid, fn)
     if "series_id" in data and series_mod.adopt_loose():  # moved out of every project: it becomes its own
         p = P(pid)
@@ -305,7 +325,7 @@ def list_series():
 
 @app.post("/api/series")
 def create_series(data: dict = Body(...)):
-    return _series_json(series_mod.create(data.get("name", ""), context=data.get("context", ""), honorifics=data.get("honorifics", "keep")))
+    return _series_json(series_mod.create(data.get("name", ""), context=data.get("context", ""), honorifics=data.get("honorifics", "adapt")))
 
 
 @app.get("/api/series/{sid}")
@@ -362,7 +382,8 @@ def suggest_cast(sid: str):
             "series_notes": s.context,
             "reply_format": {"cast": [{"name": "Gojo", "ja": "五条悟", "notes": "自称「僕」，轻佻自信，爱开玩笑"}]}}
     try:
-        res = llm.chat([{"role": "user", "content": _json.dumps(user, ensure_ascii=False)}], temperature=0.2)
+        with timed("cast"):
+            res = llm.chat([{"role": "user", "content": _json.dumps(user, ensure_ascii=False)}], temperature=0.2)
     except llm.LLMError as e:
         raise HTTPException(502, str(e))
     cast = res.get("cast", []) if isinstance(res, dict) else res
@@ -375,7 +396,8 @@ def suggest_cast(sid: str):
 def library_sync(pid: str):
     """Store every named character of this episode in the voice library (the series' if it has one)."""
     p = P(pid)
-    n = pipeline.sync_library(p)
+    with timed("library"):
+        n = pipeline.sync_library(p)
     return {"saved": n, "project": P(pid).to_json()}
 
 
@@ -383,7 +405,8 @@ def library_sync(pid: str):
 def glossary_suggest(pid: str):
     from .llm import LLMError
     try:
-        terms = translate.suggest_glossary(P(pid))
+        with timed("glossary"):
+            terms = translate.suggest_glossary(P(pid))
     except LLMError as e:
         raise HTTPException(502, str(e))
     spent = translate.take_usage()
@@ -396,7 +419,8 @@ def make_vocab(pid: str, data: dict = Body(default={})):
     """Learning mode: let the LLM pick expressions worth learning from the English script."""
     from .llm import LLMError
     try:
-        items = translate.vocab(P(pid), data.get("level", "intermediate"))
+        with timed("vocab"):
+            items = translate.vocab(P(pid), data.get("level", "intermediate"))
     except LLMError as e:
         raise HTTPException(502, str(e))
     spent = translate.take_usage()
@@ -465,6 +489,7 @@ STAGES = {
     "qc": pipeline.stage_qc,
     "render": pipeline.stage_render,
     "all": pipeline.stage_all,
+    "review": pipeline.stage_review,
 }
 
 
@@ -474,7 +499,7 @@ def run_stage(pid: str, stage: str, data: dict = Body(default={})):
         raise HTTPException(400, "未知的处理步骤。")
     p = P(pid)
     fn = STAGES[stage]
-    kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text", "names")}
+    kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text", "names", "fix")}
     plan, learn = _plan(p, stage, kwargs)
     job = pipeline.submit(pid, stage, lambda j: fn(Project.load(pid), j, **kwargs), plan=plan, learn=learn)
     return job.to_json()
@@ -536,6 +561,15 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
             s.speaker_confirmed = True
             if data.get("propagate", True):
                 moved.extend(pipeline.propagate_speaker(p, sid))
+        if "song" in data and data["song"] != songs.is_song(s):
+            if data["song"]:
+                s.flags = [f for f in s.flags if f != "not_song"]
+                songs.mark(p, {sid})
+            else:
+                # the speaker is whoever sounds closest; unknown (no voiceprints) rather than the not-dubbed 歌曲
+                songs.unmark(s, songs.nearest_speaker(p, s, pipeline._embeddings(p)))
+                if p.char(s.speaker) and p.char(s.speaker).name_source == "song":
+                    s.speaker = ""
         if data.get("confirm_speaker"):
             s.speaker_confirmed = True
             s.flags = [f for f in s.flags if f != "speaker_guess"]
@@ -554,7 +588,8 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
 def _seg_label(data):
     for k, label in (("speaker", "修改说话人"), ("confirm_speaker", "确认说话人"), ("src", "修改日文原文"), ("tgt", "修改英文台词"), ("take_id", "切换配音版本"),
                      ("locked", "锁定或解锁"), ("start", "调整起点"), ("end", "调整终点"), ("offset", "调整配音位置"), ("speed", "调整语速"),
-                     ("mode", "修改配音方式"), ("offscreen", "修改口型可见性"), ("direction", "修改表演标注")):
+                     ("mode", "修改配音方式"), ("offscreen", "修改口型可见性"), ("direction", "修改表演标注"),
+                     ("song", "修改歌词标记")):
         if k in data:
             return label
     return "修改台词"
@@ -632,8 +667,9 @@ def retranslate(pid: str, sid: str, data: dict = Body(default={})):
     p = P(pid)
     s = p.seg(sid)
     try:
-        opts = translate.retranslate(p, s, data.get("instruction", ""), n=int(data.get("n", 3)), rate=pipeline.calibrated_rate(p),
-                                     target_syllables=data.get("target_syllables"))
+        with timed("retranslate"):
+            opts = translate.retranslate(p, s, data.get("instruction", ""), n=int(data.get("n", 3)), rate=pipeline.calibrated_rate(p),
+                                         target_syllables=data.get("target_syllables"))
     except LLMError as e:
         raise HTTPException(502, str(e))
 
@@ -665,7 +701,8 @@ def refit(pid: str, sid: str):
     else:
         target, longer = translate.budget(s, rate), False
     try:
-        opts = translate.refit(p, s, target, longer=longer)
+        with timed("refit"):
+            opts = translate.refit(p, s, target, longer=longer)
     except LLMError as e:
         raise HTTPException(502, str(e))
 
@@ -685,11 +722,25 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
     if data.get("mode"):
         kwargs["mode"] = data["mode"]
     n = int(data.get("n", 1))
+    model_id = settings.load()["tts"]["model"]
+    cold = models.gpu_info().get("loaded") != f"tts:{model_id}"
+    plan = ([("voice_load", eta.action("voice_load"))] if cold else []) + [("voice_line", eta.action("voice_line") * n)]
 
     def run(j):
+        if cold:
+            j.step, j.step_started = 0, time.time()
+            j.say("正在加载配音模型…", 0.0)
+            t0 = time.time()
+            from . import tts
+            tts.model(model_id)
+            eta.learn_action("voice_load", time.time() - t0)
+        j.step, j.step_started = len(plan) - 1, time.time()
+        base = plan[0][1] / sum(e for _, e in plan) if cold else 0.0
         for i in range(n):
-            pipeline.stage_voice(Project.load(pid), j, **kwargs)
-    job = pipeline.submit(pid, "voice-line", run)
+            t0 = time.time()
+            pipeline.stage_voice(Project.load(pid), pipeline._SubJob(j, base + (1 - base) * i / n, (1 - base) / n), **kwargs)
+            eta.learn_action("voice_line", time.time() - t0)
+    job = pipeline.submit(pid, "voice-line", run, plan=plan)
     return job.to_json()
 
 
@@ -786,9 +837,10 @@ def bulk_speaker(pid: str, data: dict = Body(...)):
 
 @app.get("/api/projects/{pid}/stale-voices")
 def stale_voices(pid: str):
-    """Lines whose selected take was generated for a different character than the current one."""
+    """Lines whose selected take no longer matches: voiced for another character, or the English line changed since."""
     p = P(pid)
-    return {"ids": [s.id for s in p.segments if p.take(s) and getattr(p.take(s), "speaker", "") not in ("", s.speaker)]}
+    return {"ids": [s.id for s in p.segments if p.take(s) and (getattr(p.take(s), "speaker", "") not in ("", s.speaker)
+                                                               or (s.tgt and p.take(s).text.strip() != s.tgt.strip()))]}
 
 
 @app.post("/api/projects/{pid}/characters/{cid}/save-to-library")
@@ -800,7 +852,8 @@ def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
         raise HTTPException(404, "该角色不存在，可能已被合并或删除。")
     vocals, _ = pipeline.stems(p)
     try:
-        item = voicelib.save_character(p, c, vocals, p.series_id)
+        with timed("save_char"):
+            item = voicelib.save_character(p, c, vocals, p.series_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if p.series_id:

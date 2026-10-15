@@ -30,7 +30,7 @@ class Series:
     context: str = ""                             # series notes for the translator / script reader
     glossary: list = field(default_factory=list)  # [{src, tgt, note}]
     cast: list = field(default_factory=list)      # [{name, ja, notes}]  ja = how the name is written in Japanese
-    honorifics: str = "keep"
+    honorifics: str = "adapt"
     created: float = field(default_factory=time.time)
 
     def save(self):

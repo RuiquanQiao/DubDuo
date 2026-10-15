@@ -90,9 +90,8 @@ def _pick(lines, embs, centroid, n):
 
 def save_character(project, char, vocals, series=""):
     """Add (or refresh) this episode's contribution for one character. Returns the library entry."""
-    lines = [s for s in project.segments if s.speaker == char.id and s.dur >= 0.8 and "speaker_guess" not in s.flags]
-    if not lines:
-        lines = [s for s in project.segments if s.speaker == char.id and s.dur >= 0.8]
+    own = [s for s in project.segments if s.speaker == char.id and s.dur >= 0.8 and "song" not in s.flags]  # singing is not their voice
+    lines = [s for s in own if "speaker_guess" not in s.flags] or own
     if not lines:
         raise ValueError(f"「{char.name}」的台词不足")
     from . import diarize

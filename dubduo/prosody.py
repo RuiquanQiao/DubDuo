@@ -9,6 +9,9 @@ and brighter than that character's calm lines. Comparing each line to its charac
     range    F0 spread (p90 − p10), semitones; flat = monotone, wide = animated
     bright   median spectral centroid, octaves above 500 Hz; shouting / tension pushes it up
     loud     RMS of the voiced part, dB (only meaningful within one recording)
+    steady   share of voiced frames whose pitch holds within a quarter semitone of the previous one;
+             singing holds notes, speech glides. JJK S2E03: sung lines p10 0.72, speech p90 0.63
+    notes    held notes (≥ 160 ms at one pitch) per second; sung p10 1.3, speech p90 1.0
 """
 import numpy as np
 
@@ -25,6 +28,7 @@ def features(wav, sr=SR):
     if len(x) < FS * 0.25 or np.max(np.abs(x)) < 1e-4:
         return None
     f0, voiced, _ = librosa.pyin(x, fmin=65, fmax=900, sr=FS, frame_length=1024, hop_length=320)
+    steady, notes = _steadiness(f0, len(x) / FS)
     f0 = f0[voiced & np.isfinite(f0)]
     cen = librosa.feature.spectral_centroid(y=x, sr=FS, n_fft=1024, hop_length=320)[0]
     rms = librosa.feature.rms(y=x, frame_length=1024, hop_length=320)[0]
@@ -37,7 +41,21 @@ def features(wav, sr=SR):
         "range": round(float(np.percentile(st, 90) - np.percentile(st, 10)), 2),
         "bright": round(float(np.log2(np.median(cen[on]) / 500.0)), 3),
         "loud": round(float(20 * np.log10(np.sqrt(np.mean(rms[on] ** 2)) + 1e-9)), 2),
+        "steady": steady, "notes": notes,
     }
+
+
+def _steadiness(f0, seconds):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        d = np.abs(np.diff(12 * np.log2(f0 / 100.0)))
+    ok = np.isfinite(d)
+    if ok.sum() < 6:
+        return 0.0, 0.0
+    held, run, notes = (d < 0.35) & ok, 0, 0
+    for h in held:
+        run = run + 1 if h else 0
+        notes += run == 8  # 8 frames × 20 ms
+    return round(float((d[ok] < 0.25).mean()), 3), round(notes / max(seconds, 0.1), 2)
 
 
 KEYS = ("pitch", "range", "bright")

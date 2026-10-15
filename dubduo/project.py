@@ -99,7 +99,7 @@ class Project:
     src_lang: str = "Japanese"
     tgt_lang: str = "English"
     stage: str = "created"    # created → separated → transcribed → diarized → translated → voiced → rendered
-    honorifics: str = "keep"  # keep | adapt | drop
+    honorifics: str = "adapt"  # keep | adapt | drop
     default_mode: str = "performance"
     glossary: list = field(default_factory=list)   # [{src, tgt, note}]
     context: str = ""          # series / scene notes for the translator
@@ -117,6 +117,7 @@ class Project:
     created_with: str = ""     # DubDuo version that created the project ("" = 0.1.0)
     runs: list = field(default_factory=list)    # [{stage, ver, at}] every finished stage run
     scene: str = ""            # script reading: short summary of what happens (context for translation)
+    checked: dict = field(default_factory=dict)  # {"recover"|"songs"|"split": version}: line checks this episode went through
 
     # ---------- helpers ----------
     @property

@@ -68,6 +68,33 @@ def overlap_name(lines, start, end):
     return best
 
 
+MERGE_GAP = 0.3   # two lines this close …
+MERGE_SHORT = 1.6  # … each this short, by different speakers: one subtitle with a dash per speaker
+MERGE_SPAN = 4.0
+
+
+def events(project, which):
+    """[(start, end, text, name)]: one per line, except quick exchanges, which read better as one two-line
+    subtitle ("- Huh?" / "- Get down!") than as two subtitles flashing by. The dub still voices each line
+    with its own speaker; only the display is combined."""
+    rows = []
+    for s in sorted(project.segments, key=lambda s: s.start):
+        text = s.tgt if which == "tgt" else s.src
+        if which == "tgt" and "song" in s.flags:
+            continue  # lyrics keep the original singing; the English track has no lyrics
+        if text and (which != "tgt" or re.search("[A-Za-z0-9]", text)):  # a bare "..." for a breath is no subtitle
+            rows.append([s.start, s.end, text, s.speaker])
+    out = []
+    for r in rows:
+        last = out[-1] if out else None
+        if (last and last[4] == 1 and r[3] != last[3] and r[0] - last[1] < MERGE_GAP and r[1] - r[0] < MERGE_SHORT
+                and last[1] - last[0] < MERGE_SHORT and r[1] - last[0] <= MERGE_SPAN):
+            last[1], last[2], last[4] = r[1], "- " + last[2] + "\\N- " + r[2], 2
+            continue
+        out.append(r + [1])
+    return [(a, b, text, sp) for a, b, text, sp, _ in out]
+
+
 def export(project, path: Path, which="tgt", offset=0.0):
     subs = pysubs2.SSAFile()
     subs.info["PlayResX"], subs.info["PlayResY"] = "1920", "1080"
@@ -76,12 +103,11 @@ def export(project, path: Path, which="tgt", offset=0.0):
     jp = st.copy()
     jp.fontname, jp.fontsize, jp.marginv = "Yu Gothic", 44, 20
     subs.styles["JA"] = jp
-    for s in sorted(project.segments, key=lambda s: s.start):
-        name = project.char(s.speaker).name if project.char(s.speaker) else ""
-        t0, t1 = int((s.start - offset) * 1000), int((s.end - offset) * 1000)
-        if which in ("tgt", "both") and s.tgt:
-            subs.append(pysubs2.SSAEvent(start=t0, end=t1, text=s.tgt, name=name))
-        if which in ("src", "both") and s.src:
-            subs.append(pysubs2.SSAEvent(start=t0, end=t1, text=s.src, name=name, style="JA" if which == "both" else "Default"))
+    name = lambda sp: project.char(sp).name if project.char(sp) else ""
+    for kind in (["tgt", "src"] if which == "both" else [which]):
+        for a, b, text, sp in events(project, kind):
+            subs.append(pysubs2.SSAEvent(start=int((a - offset) * 1000), end=int((b - offset) * 1000), text=text, name=name(sp),
+                                         style="JA" if which == "both" and kind == "src" else "Default"))
+    subs.sort()
     subs.save(str(path))
     return path

@@ -2,7 +2,7 @@
 import { h } from "preact";
 import htm from "htm";
 import { useEffect, useState } from "preact/hooks";
-import { fmtSpan, fmtClock } from "./api.js";
+import { api, fmtSpan, fmtClock } from "./api.js";
 
 export const html = htm.bind(h);
 
@@ -47,7 +47,10 @@ export function useNow(on) {
 // what the user needs while a job runs: how far, which step, how long it has taken, how long it will still take
 export function jobTiming(job, now) {
   const age = (now - (job._at || now)) / 1000; // seconds since this snapshot arrived
-  const pct = Math.round(job.progress * 100);
+  const elapsed0 = (job.elapsed || 0) + age, rest0 = job.eta == null ? null : Math.max(0, job.eta - age);
+  // a step that reports no progress of its own (voicing one line) still moves: time spent / time expected
+  const byTime = job.status === "running" && rest0 != null ? elapsed0 / (elapsed0 + rest0) : 0;
+  const pct = Math.min(99, Math.round(Math.max(job.progress, byTime) * 100));
   const steps = job.steps || [];
   const step = steps.length > 1 ? `步骤 ${Math.min(job.step + 1, steps.length)}/${steps.length}：${steps[job.step]?.label || ""}` : "";
   if (job.status === "queued") {
@@ -58,6 +61,32 @@ export function jobTiming(job, now) {
   const rest = job.eta == null ? null : Math.max(0, job.eta - age);
   return { pct, step, elapsed, rest,
     text: rest == null ? "正在估算剩余时间…" : rest < 5 ? "即将完成" : `剩余约 ${fmtSpan(rest)}，预计 ${fmtClock(rest)} 完成` };
+}
+
+// the same, inside a panel (one line being voiced): bar, step, time left
+export function JobLine({ job }) {
+  const now = useNow(true);
+  const t = jobTiming(job, now);
+  return html`<div class="wait">
+    <div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
+    <span>${job.status === "queued" ? t.text : `${t.step ? t.step + "，" : ""}${t.text}`}</span>
+  </div>`;
+}
+
+// Waiting on one request (a translation suggestion, the voice library …): the server says how long such a
+// request usually takes on this machine, and the bar fills over that time, so a 15 s wait never looks stuck.
+export function Wait({ kind, label, n = 1 }) {
+  const [since] = useState(Date.now());
+  const [expect, setExpect] = useState(null);
+  useEffect(() => { api.get("/api/timing").then((t) => setExpect((t[kind] || 10) * n)).catch(() => setExpect(10 * n)); }, [kind, n]);
+  const now = useNow(true);
+  const el = (now - since) / 1000;
+  const e = expect || 10 * n;
+  const pct = el < e ? 90 * el / e : 90 + 9 * (1 - Math.exp(-(el - e) / e));
+  return html`<div class="wait">
+    <div class="progress"><i style=${{ width: pct + "%" }}></i></div>
+    <span>${label}：${el < e ? `通常需要约 ${fmtSpan(e)}，剩余约 ${fmtSpan(Math.max(1, e - el))}` : "比平时稍久，仍在处理…"}</span>
+  </div>`;
 }
 
 export function JobBar({ job }) {
@@ -74,5 +103,8 @@ export function JobBar({ job }) {
   </div>`;
 }
 
-// the take was voiced as a different character than the line now has
-export const takeStale = (s) => { const t = s.takes.find((t) => t.id === s.take_id); return t && t.speaker && t.speaker !== s.speaker; };
+// the take no longer matches the line: voiced as another character, or the English line changed since
+export const takeStale = (s) => {
+  const t = s.takes.find((t) => t.id === s.take_id);
+  return !!t && ((t.speaker && t.speaker !== s.speaker) || (!!s.tgt && t.text.trim() !== s.tgt.trim()));
+};

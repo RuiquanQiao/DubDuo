@@ -1,6 +1,6 @@
 // Episode editor: layout, line list, playback, timeline, stage bar.
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
-import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName } from "./api.js";
+import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue } from "./api.js";
 import { Timeline } from "./timeline.js";
 import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale } from "./ui.js";
 import { Inspector } from "./inspector.js";
@@ -196,11 +196,11 @@ export function Editor({ pid }) {
   const stageIdx = ORDER.indexOf(p.stage);
   const counts = {
     all: segs.length,
-    issues: segs.filter((s) => s.flags.some((f) => f !== "short")).length,
+    issues: segs.filter(hasIssue).length,
     untranslated: segs.filter((s) => !s.tgt).length,
   };
   const oldIds = new Set(versions ? [...versions.old_voice, ...versions.old_text] : []);
-  const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? s.flags.some((f) => f !== "short") : filter === "untranslated" ? !s.tgt
+  const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? hasIssue(s) : filter === "untranslated" ? !s.tgt
     : filter === "old" ? oldIds.has(s.id) : s.speaker === filter));
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
@@ -340,12 +340,12 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
     <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ color: c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
     <div>
       <div class="src">${s.src || html`<span class="faint">无识别结果</span>`}</div>
-      <div class=${"tgt" + (s.tgt ? "" : " empty")}>${kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
+      <div class=${"tgt" + (s.tgt ? "" : " empty")}>${s.flags.includes("song") ? html`<span class="faint">歌词 · 保留原唱</span>` : kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
       <div class="meta">
         ${issues[0] && html`<span class="pill ${issues[0][1]}">${issues[0][0]}</span>`}
         ${issues.length > 1 && html`<span class="pill" title=${issues.map((i) => i[0]).join("\n")}>另有 ${issues.length - 1} 项</span>`}
-        <${EmoTag} d=${s.direction}/>
-        ${extra.length > 0 && html`<span class="faint line-extra" title=${extra.join("\n")}>${[s.takes.length > 1 && `${s.takes.length} 版`, s.note && "译注"].filter(Boolean).join(" · ")}</span>`}
+        ${!s.flags.includes("song") && html`<${EmoTag} d=${s.direction}/>`}
+        ${extra.length > 0 && !s.flags.includes("song") && html`<span class="faint line-extra" title=${extra.join("\n")}>${[s.takes.length > 1 && `${s.takes.length} 版`, s.note && "译注"].filter(Boolean).join(" · ")}</span>`}
       </div>
     </div>
   </div>`;

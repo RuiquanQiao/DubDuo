@@ -29,7 +29,8 @@ export const fmt = (t) => {
 // a span of time for people: "48 秒", "12 分钟", "1 小时 5 分" (rounded so a countdown doesn't look falsely precise)
 export const fmtSpan = (sec) => {
   if (sec == null || isNaN(sec)) return "";
-  if (sec < 60) return `${Math.max(1, Math.round(sec / 10) * 10)} 秒`;
+  if (sec < 15) return `${Math.max(1, Math.round(sec))} 秒`;
+  if (sec < 60) return `${Math.round(sec / 5) * 5} 秒`;
   const m = sec < 600 ? Math.round(sec / 60) : Math.round(sec / 300) * 5;
   if (m < 60) return `${m} 分钟`;
   const h = Math.floor(m / 60), r = m % 60;
@@ -63,7 +64,12 @@ export const FLAG_LABEL = {
   glossary: ["未使用术语表译名", "warn"],
   misread: ["疑似误读", "bad"],
   emo_flat: ["情绪不足", "warn"],
+  ja_left: ["译文含日语", "bad"],
+  recovered: ["补充识别", "blue"],
 };
+// flags that describe a line rather than a problem with it
+const INFO_FLAGS = new Set(["short", "song", "not_song", "split", "recovered"]);
+export const hasIssue = (s) => s.flags.some((f) => !INFO_FLAGS.has(f));
 
 // script reading (dubduo/script.py)
 export const EMOTION = {

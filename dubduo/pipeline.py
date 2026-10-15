@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, eta, fit, media, mix, models, settings, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, eta, fit, media, mix, models, settings, songs, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
@@ -305,8 +305,18 @@ def stage_transcribe(p: Project, job: Job):
         if checks.is_nonverbal(s.src):
             s.mode = "original"  # gasps / laughs keep the actor's own breath; switchable per line
     p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
+    find_songs(p, job, vocals, 0.96)
+    p.checked = {k: versions.stamp() for k in ("recover", "songs")}
+    p.add_usage(translate.take_usage())
     p.stage = "transcribed"
     p.save()
+
+
+def find_songs(p, job, vocals, at=0.0):
+    """Mark sung lines on p (in memory). Returns how many lines became songs."""
+    job.say("正在识别歌曲（片头曲、片尾曲、插曲）…", at)
+    songs.measure(p, vocals)
+    return songs.mark(p, songs.detect(p, log=job.say))
 
 
 def _merge_dupes(segs):
@@ -326,7 +336,7 @@ def _overlaps(a, b):
 def stage_diarize(p: Project, job: Job):
     vocals, _ = stems(p)
     job.say("正在提取声纹…", 0.05)
-    todo = [s for s in p.segments if not s.locked]
+    todo = [s for s in p.segments if not s.locked and not songs.is_song(s)]
     embs = diarize.embed_segments(vocals, todo)
     refs = _ref_lines(p)
     named = {s.id: subtitles.overlap_name(refs, s.start, s.end) for s in todo} if refs else {}
@@ -413,6 +423,137 @@ def stage_diarize(p: Project, job: Job):
         fresh.characters = [c for c in fresh.characters if any(s.speaker == c.id for s in fresh.segments)]
         fresh.stage = "diarized"
     update(p.id, commit)
+    job.say("正在检查一句中是否有两人说话…", 0.8)
+    split_mixed(Project.load(p.id), job, vocals, embs)
+
+
+def _char_centroids(p: Project, emb):
+    cents = {}
+    for c in p.characters:
+        if c.name_source == "song":
+            continue
+        e = [emb[s.id] for s in p.segments if s.speaker == c.id and s.id in emb and s.dur >= 1.0 and not songs.is_song(s)]
+        if len(e) >= 2:
+            cents[c.id] = np.mean(e, axis=0)
+    return cents
+
+
+def split_mixed(p: Project, job, vocals, emb=None):
+    """Split lines in which two characters speak (see diarize.find_splits). Each half is transcribed
+    again, gets its own speaker and has to be translated and voiced anew. Returns the new line ids."""
+    emb = emb if emb is not None else _embeddings(p)
+    todo = [s for s in p.segments if not s.locked and not songs.is_song(s) and s.mode != "original"]
+    cuts = diarize.find_splits(vocals, todo, _char_centroids(p, emb))
+    if not cuts:
+        _checked(p.id, "split")
+        return []
+    job.say(f"发现 {len(cuts)} 句含两人台词，正在拆分并重新识别…")
+    halves = []
+    for sid, at, _, _ in cuts:
+        s = p.seg(sid)
+        halves += [(s.start, at), (at, s.end)]
+    texts = asr.transcribe(vocals, halves, settings.load()["asr"]["model"])
+    models.release()
+    new = {}
+    for n, (sid, at, ca, cb) in enumerate(cuts):
+        (ta, qa), (tb, qb) = texts[2 * n], texts[2 * n + 1]
+        if not ta or not tb:
+            continue
+        new[sid] = [Segment(id=new_id("s"), start=p.seg(sid).start, end=at, src=ta, asr_conf=round(qa, 3), speaker=ca, flags=["split"]),
+                    Segment(id=new_id("s"), start=at, end=p.seg(sid).end, src=tb, asr_conf=round(qb, 3), speaker=cb, flags=["split"])]
+    for parts in new.values():
+        emb.update(diarize.embed_segments(vocals, parts))
+    np.savez(p.dir / "embeddings.npz", ids=np.array(list(emb)), X=np.array(list(emb.values())))
+
+    def commit(fresh):
+        out = []
+        for old in list(fresh.segments):
+            if old.id in new and not old.locked:
+                fresh.segments.remove(old)
+                for s in new[old.id]:
+                    s.ref = old.ref
+                    fresh.segments.append(s)
+                    out.append(s.id)
+        fresh.segments.sort(key=lambda s: s.start)
+        fresh.checked = {**fresh.checked, "split": versions.stamp()}
+        return out
+    return update(p.id, commit)
+
+
+def recover_missed(p: Project, job, vocals):
+    """Voice outside every line (speech the detector missed, e.g. shouting over music): transcribe it and
+    add the real words as new lines with the nearest character by voice. Returns the new line ids."""
+    runs = [(max(a - 0.1, 0), b + 0.1) for a, b in asr.uncovered(vocals, p.segments)]
+    if not runs:
+        _checked(p.id, "recover")
+        return []
+    job.say(f"正在识别 {len(runs)} 处未被识别的人声…")
+    texts = asr.transcribe(vocals, runs, settings.load()["asr"]["model"])
+    models.release()
+    found = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=tx, asr_conf=round(q, 3), flags=["recovered"])
+             for (a, b), (tx, q) in zip(runs, texts) if tx and not checks.is_nonverbal(tx) and q >= 0.35]
+    emb = _embeddings(p)
+    if found:
+        emb.update(diarize.embed_segments(vocals, found))
+        np.savez(p.dir / "embeddings.npz", ids=np.array(list(emb)), X=np.array(list(emb.values())))
+    cents = _char_centroids(p, emb)
+    for s in found:
+        if s.id in emb and cents:
+            s.speaker = diarize.nearest_character(emb[s.id], cents)[0]
+            s.flags.append("speaker_guess")
+
+    def commit(fresh):
+        have = [(x.start, x.end) for x in fresh.segments]
+        add = [s for s in found if all(min(e, s.end) - max(a, s.start) < 0.3 * s.dur for a, e in have)]
+        for s in add:
+            if not fresh.char(s.speaker):
+                s.speaker = ""
+        fresh.segments = sorted(fresh.segments + add, key=lambda s: s.start)
+        fresh.checked = {**fresh.checked, "recover": versions.stamp()}
+        return [s.id for s in add]
+    return update(p.id, commit)
+
+
+def _checked(pid, what):
+    update(pid, lambda fresh: setattr(fresh, "checked", {**fresh.checked, what: versions.stamp()}))
+
+
+def stage_review(p: Project, job: Job):
+    """For episodes processed before these checks existed (or to check again): find missed lines, song
+    lyrics and lines with two speakers, then translate and voice what changed and rebuild the track."""
+    vocals, _ = stems(p)
+    job.say("正在查找未被识别的台词…", 0.02)
+    added = recover_missed(p, job, vocals)
+    p = Project.load(p.id)
+    job.say("正在识别歌曲…", 0.2)
+    find_songs(p, job, vocals, 0.2)
+    sung = [s.id for s in p.segments if songs.is_song(s)]
+    usage = translate.take_usage()
+    prosody_of = {s.id: s.prosody for s in p.segments}
+
+    def commit(fresh):
+        fresh.add_usage(usage)
+        for s in fresh.segments:
+            if prosody_of.get(s.id) and "steady" not in (s.prosody or {}):
+                s.prosody = prosody_of[s.id]
+        n = songs.mark(fresh, set(sung))
+        # a voice group that only held the singing (e.g. "Singer") is now empty; user-named ones stay
+        fresh.characters = [c for c in fresh.characters if c.name_source not in ("", "ai") or any(s.speaker == c.id for s in fresh.segments)]
+        fresh.checked = {**fresh.checked, "songs": versions.stamp()}
+        return n
+    n_song = update(p.id, commit)
+    job.say("正在检查一句中是否有两人说话…", 0.45)
+    split = split_mixed(Project.load(p.id), job, vocals)
+    p = Project.load(p.id)
+    new = [i for i in added + split if p.find(i)]
+    if new and stage_index(p.stage) >= stage_index("translated"):
+        stage_translate(p, _SubJob(job, 0.55, 0.1), only=set(new))
+        p = Project.load(p.id)
+    if new and stage_index(p.stage) >= stage_index("voiced"):
+        stage_voice(p, _SubJob(job, 0.65, 0.3), only=[i for i in new if p.find(i) and p.find(i).tgt])
+    if p.mixed_at or n_song or new:
+        stage_mix(Project.load(p.id), _SubJob(job, 0.95, 0.05))
+    job.say(f"复查完成：补充 {len(added)} 句遗漏台词，{n_song} 句识别为歌词并保留原唱，拆分 {len(split) // 2} 句两人台词")
 
 
 def _embeddings(p: Project):
@@ -429,8 +570,10 @@ def propagate_speaker(p: Project, sid: str):
     emb = _embeddings(p)
     if sid not in emb:
         return []
-    segs = [s for s in p.segments if s.id in emb and s.speaker]
+    segs = [s for s in p.segments if s.id in emb and s.speaker and not songs.is_song(s)]
     idx = {s.id: n for n, s in enumerate(segs)}
+    if sid not in idx:  # a song line, or one without a speaker: nothing to learn from
+        return []
     X = np.array([emb[s.id] for s in segs])
     labels = np.array([s.speaker for s in segs], dtype=object)
     anchors = {idx[s.id]: s.speaker for s in segs if s.locked or s.speaker_confirmed or s.id == sid}
@@ -456,7 +599,7 @@ def merge_suggestions(p: Project, threshold=0.45):
     cents = {}
     for c in p.characters:
         e = [emb[s.id] for s in p.segments if s.speaker == c.id and s.id in emb and s.dur >= 1.0]
-        if e:
+        if e and c.name_source != "song":
             m = np.mean(e, axis=0)
             cents[c.id] = m / np.linalg.norm(m)
     out = []
@@ -494,7 +637,7 @@ def stage_script(p: Project, job: Job, names=True):
         renamed, suggested = update(p.id, commit_names)
         job.say(f"已识别 {renamed} 个角色" + (f"，另有 {suggested} 个给出建议名称" if suggested else ""), 0.3)
         p = Project.load(p.id)
-    todo = [s for s in p.segments if s.src and not s.locked and (s.direction or {}).get("by") != "user"]
+    todo = [s for s in p.segments if s.src and not s.locked and (s.direction or {}).get("by") != "user" and not songs.is_song(s)]
     job.say(f"正在标注情绪与表达方式，共 {len(todo)} 句…", 0.32)
     res, summary = script.direct(p, todo, progress=lambda f: job.say(f"正在进行剧本分析… {int(f * 100)}%", 0.32 + 0.66 * f))
     stamp = versions.stamp()
@@ -504,8 +647,8 @@ def stage_script(p: Project, job: Job, names=True):
         for s in fresh.segments:
             if s.id in res and not s.locked and (s.direction or {}).get("by") != "user":
                 s.direction = res[s.id] | {"ver": stamp}
-                if res[s.id].get("sung") and not s.takes:
-                    s.mode = "original"  # song lyrics keep the original singing (switchable per line)
+        # a second opinion on songs: the director thought it sung and it sounds melodic
+        songs.mark(fresh, {s.id for s in fresh.segments if res.get(s.id, {}).get("sung") and (songs.melodic(s) or 0) >= 0.5})
         fresh.scene = summary
         if stage_index(fresh.stage) < stage_index("scripted"):
             fresh.stage = "scripted"
@@ -519,15 +662,33 @@ def stage_index(stage):
     return STAGE_ORDER.index(stage) if stage in STAGE_ORDER else 0
 
 
-def stage_translate(p: Project, job: Job, only=None):
-    todo = [s for s in p.segments if not s.locked and s.src and (only is None or s.id in only)]
+def stage_translate(p: Project, job: Job, only=None, fix=False):
+    """fix: the lines only need their leftover Japanese removed (the honorific setting changed): each
+    current English line is edited minimally instead of translated again from the Japanese."""
+    todo = [s for s in p.segments if not s.locked and s.src and (only is None or s.id in only) and not songs.is_song(s)]
     if only is None:
         todo = [s for s in todo if not s.tgt]
     if not todo:
         return
     rate = calibrated_rate(p)
     job.say(f"正在翻译，共 {len(todo)} 句…", 0.05)
-    res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.9 * f))
+    if fix:
+        prev = {s.id: s.tgt for s in todo if s.tgt and translate.leftover(s.tgt, p.honorifics)}
+        res = {s.id: {"en": s.tgt, "note": s.note} for s in todo if s.tgt and s.id not in prev}
+        job.say(f"正在修改 {len(prev)} 句译文中的日语称谓…", 0.1)
+        todo_fix = [s for s in todo if s.id in prev]
+        res.update(translate.translate_batch(p, todo_fix, rate=rate, fix=prev) if todo_fix else {})
+    else:
+        res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.85 * f))
+    # lines that kept Japanese ("Kuroi-san", kana) get one more try with the problem pointed out
+    left = {s.id: res[s.id]["en"] for s in todo if s.id in res and translate.leftover(res[s.id]["en"], p.honorifics)}
+    if left:
+        job.say(f"{len(left)} 句译文仍含日语称谓或日文，正在重新翻译…", 0.92)
+        try:
+            again = translate.translate_batch(p, [s for s in todo if s.id in left], rate=rate, fix=left)
+            res.update({k: v for k, v in again.items() if v.get("en") and not translate.leftover(v["en"], p.honorifics)})
+        except Exception:  # the first version stays; the line is flagged below
+            pass
     ids = {s.id for s in todo}
 
     spent = translate.take_usage()
@@ -550,6 +711,7 @@ def stage_translate(p: Project, job: Job, only=None):
             s.tgt, s.note, s.tgt_ver = r["en"], r["note"], stamp
             s.flags = [f for f in s.flags if f != "untranslated"]
         checks.glossary(fresh)
+        checks.japanese_left(fresh)
         if only is None and stage_index(fresh.stage) < stage_index("translated"):
             fresh.stage = "translated"
         return missing
@@ -741,7 +903,7 @@ def sync_library(p: Project, job=None):
     vocals, _ = stems(p)
     done = {}
     for c in p.characters:
-        if is_placeholder(c.name) or not any(s.speaker == c.id for s in p.segments):
+        if is_placeholder(c.name) or c.name_source == "song" or not any(s.speaker == c.id for s in p.segments):
             continue
         try:
             item = voicelib.save_character(p, c, vocals, p.series_id)

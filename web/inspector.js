@@ -1,7 +1,7 @@
 // Right-hand inspector for the selected line(s).
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
-import { toast, html } from "./ui.js";
+import { toast, html, Wait, JobLine } from "./ui.js";
 
 export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
   const [src, setSrc] = useState(seg.src);
@@ -16,8 +16,9 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   }, [seg.src, seg.tgt]);
   const [instr, setInstr] = useState("");
   const [opts, setOpts] = useState(seg.candidates || []);
-  const [thinking, setThinking] = useState(false);
+  const [thinking, setThinking] = useState("");   // "" | "retranslate" | "refit": which request is running
   const [voicing, setVoicing] = useState(false);
+  const [vjob, setVjob] = useState(null);         // the voicing job, polled: its progress is shown in the panel
   const dirty = src !== seg.src || tgt !== seg.tgt;
   const budget = Math.max(1, Math.round((seg.end - seg.start) * rate));
   const syl = syllables(tgt);
@@ -32,28 +33,29 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     return changed;
   };
   const askAI = async (instruction) => {
-    setThinking(true);
+    setThinking("retranslate");
     try {
       await saveText();
       const r = await api.post(`${base}/segments/${seg.id}/retranslate`, { instruction: instruction ?? instr, n: 3 });
       setOpts(r.options);
     } catch (e) { toast(e.message, true); }
-    setThinking(false);
+    setThinking("");
   };
   const refit = async () => {
-    setThinking(true);
+    setThinking("refit");
     try { const r = await api.post(`${base}/segments/${seg.id}/refit`); setOpts(r.options); toast(`已按约 ${r.target} 个音节${r.longer ? "扩写" : "缩写"}`); } catch (e) { toast(e.message, true); }
-    setThinking(false);
+    setThinking("");
   };
   const revoice = async (mode, n = 1) => {
     setVoicing(true);
     try {
       await saveText();
       const j = await api.post(`${base}/segments/${seg.id}/voice`, { mode, n });
-      // poll job
+      setVjob({ ...j, _at: Date.now() });
       for (;;) {
         await new Promise((r) => setTimeout(r, 1000));
         const s = await api.get(`/api/jobs/${j.id}`);
+        setVjob({ ...s, _at: Date.now() });
         if (s.status === "done") break;
         if (s.status === "error") { toast(s.error, true); break; }
       }
@@ -62,6 +64,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       if (fresh) playLine(fresh, false);
     } catch (e) { toast(e.message, true); }
     setVoicing(false);
+    setVjob(null);
   };
   const useOpt = async (o) => { setTgt(o.en); await patchSeg(seg.id, { tgt: o.en, note: o.note || seg.note }); };
   const fitInfo = seg.fit && seg.fit.status ? STATUS_LABEL[seg.fit.status] : null;
@@ -109,14 +112,15 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     <${Direction} p=${p} seg=${seg} patchSeg=${patchSeg} arousal=${arousal[seg.id]}/>
 
     <div class="box">
-      <h4>重新翻译 ${thinking && html`<span class="faint">正在生成…</span>`}</h4>
+      <h4>重新翻译</h4>
+      ${thinking && html`<${Wait} kind=${thinking} label=${thinking === "refit" ? "正在按时长改写" : "正在生成译文"}/>`}
       <div class="row">
         <input type="text" class="grow" placeholder="修改要求，例：语气更冷淡；此处为双关语；「領域展開」译为 Domain Expansion"
           value=${instr} onInput=${(e) => setInstr(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && askAI()}/>
-        <button class="btn primary" disabled=${thinking} onClick=${() => askAI()}>生成译文</button>
+        <button class="btn primary" disabled=${!!thinking} onClick=${() => askAI()}>生成译文</button>
       </div>
-      <div class="chips">${QUICK.map((q) => html`<button class="btn sm" disabled=${thinking} onClick=${() => { setInstr(q); askAI(q); }}>${q}</button>`)}
-        ${take && html`<button class="btn sm" disabled=${thinking} onClick=${refit} title="根据实际配音时长改写译文，使其恰好容纳在原句时长内">按时长改写</button>`}</div>
+      <div class="chips">${QUICK.map((q) => html`<button class="btn sm" disabled=${!!thinking} onClick=${() => { setInstr(q); askAI(q); }}>${q}</button>`)}
+        ${take && html`<button class="btn sm" disabled=${!!thinking} onClick=${refit} title="根据实际配音时长改写译文，使其恰好容纳在原句时长内">按时长改写</button>`}</div>
       ${opts.length > 0 && html`<div class="col">
         ${opts.map((o) => html`<div class="opt" onClick=${() => useOpt(o)}>
           <div class="grow"><div>${o.en}</div>${o.note && html`<div class="note">${o.note}</div>`}</div>
@@ -127,8 +131,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     </div>
 
     <div class="box">
-      <h4>配音 ${voicing && html`<span class="faint">正在生成，每句约 5–15 秒…</span>`}</h4>
-      ${c && !c.dub ? html`<div class="hint">「${c.name}」设置为保留日文原声。</div>` : html`
+      <h4>配音</h4>
+      ${vjob && vjob.status !== "done" && html`<${JobLine} job=${vjob}/>`}
+      ${seg.flags.includes("song") ? html`<div class="row"><div class="hint grow">此句识别为歌词，保留原唱，不翻译也不配音。</div>
+          <button class="btn sm" onClick=${() => patchSeg(seg.id, { song: false })} title="改为普通台词，按声音自动指定说话人">不是歌词，改为台词</button></div>`
+      : c && !c.dub ? html`<div class="hint">「${c.name}」设置为保留日文原声。</div>` : html`
       <div class="row">
         <div class="seg-toggle">
           ${[["performance", "音色与情绪"], ["timbre", "仅音色"], ["original", "保留原声"]].map(([m, l]) => html`
@@ -189,6 +196,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         const at = prompt("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2));
         if (at) { try { const r = await api.post(`${base}/segments/${seg.id}/split`, { at: Number(at) }); setP(r.project); } catch (e) { toast(e.message, true); } }
       }}>拆分</button>
+      ${!seg.flags.includes("song") && html`<button class="btn sm ghost" onClick=${() => patchSeg(seg.id, { song: true })} title="歌词保留原唱，不翻译也不配音">标记为歌词</button>`}
       <button class="btn sm ghost" onClick=${async () => { if (confirm("删除此句台词？原声将保留。")) { const r = await api.del(`${base}/segments/${seg.id}`); setP(r.project); } }}>删除</button>
     </div>`;
 }

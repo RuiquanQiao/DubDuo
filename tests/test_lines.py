@@ -1,0 +1,97 @@
+"""Line-level checks on simulated inputs: missed speech, voice tails, song lyrics, two speakers in one
+line, leftover Japanese in English, and quick exchanges in subtitles. Run: python tests/test_lines.py"""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dubduo import asr, mix, songs, subtitles, translate  # noqa: E402
+from dubduo.media import SR  # noqa: E402
+from dubduo.project import Character, Project, Segment, Take  # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+def tone(sec, f=220.0, amp=0.3):
+    t = np.arange(int(sec * SR)) / SR
+    return (amp * np.sin(2 * np.pi * f * t)).astype(np.float32)
+
+
+def stem(parts):
+    """[(start, end)] of voice in a 12 s dialogue stem, silence elsewhere."""
+    x = np.zeros(12 * SR, dtype=np.float32)
+    for a, b in parts:
+        x[int(a * SR):int(b * SR)] = tone(b - a)[: int(b * SR) - int(a * SR)]
+    return x
+
+
+# ---- voice outside every line is found (the VAD missed a shout), covered voice is not
+v = stem([(1.0, 2.0), (5.0, 7.5)])
+seg = Segment(id="a", start=1.0, end=2.0, src="x")
+runs = asr.uncovered(v, [seg])
+check(len(runs) == 1 and abs(runs[0][0] - 5.0) < 0.1 and abs(runs[0][1] - 7.5) < 0.1, f"uncovered voice found: {runs}")
+check(asr.uncovered(v, [seg, Segment(id="b", start=4.9, end=7.6, src="y")]) == [], "covered voice is not reported")
+check(asr._union([(0, 1), (3, 4)], [(0.8, 1.5), (5, 6)]) == [(0, 1.5), (3, 4), (5, 6)], "speech regions are joined")
+
+# ---- a dubbed line is muted until the voice stops; never into a line that keeps its original audio
+p = Project(id="t", name="t", source="")
+p.characters = [Character(id="c", name="A", color="#fff")]
+take = Take(id="t1", file="x.wav", text="Hi", duration=1.0, mode="performance")
+line = Segment(id="l", start=1.0, end=1.6, speaker="c", src="x", tgt="Hi", takes=[take], take_id="t1")
+p.segments = [line]
+v = stem([(1.0, 2.2)])  # the voice runs 0.6 s past the line's end
+span = mix.mute_spans(p, v)["l"]
+check(abs(span[1] - 2.2) < 0.1, f"tail of the voice is muted with the line: {span}")
+p.segments = [line, Segment(id="k", start=1.9, end=2.5, speaker="c", src="…", mode="original")]
+span = mix.mute_spans(p, v)["l"]
+check(span[1] <= 1.9 + 1e-6, f"muting stops where a kept-original line starts: {span}")
+
+# ---- song lyrics: gaps inside a song are filled, clearly spoken lines are vetoed, sound-only fallback
+def sung_line(i, start, steady=0.8, notes=1.8, dur=4.0):
+    return Segment(id=f"s{i}", start=start, end=start + dur, src="歌", prosody={"steady": steady, "notes": notes})
+
+
+p = Project(id="t", name="t", source="")
+p.segments = [sung_line(i, 60 + 5 * i) for i in range(6)] + [Segment(id="talk", start=100, end=103, src="話", prosody={"steady": 0.4, "notes": 0.3})]
+check(songs.by_sound(sorted(p.segments, key=lambda s: s.start)) == {f"s{i}" for i in range(6)}, "a run of melodic lines is a song without a language model")
+check(songs._spoken(p.find("talk")) and not songs._spoken(p.find("s1")), "steadiness separates speech from singing")
+orig = songs.ask
+songs.ask = lambda project, segs: {"s0", "s1", "s3", "s4", "s5", "talk"}  # the model skipped s2 and wrongly took the speech
+got = songs.detect(p)
+songs.ask = orig
+check("s2" in got and "talk" not in got, f"song gap filled, spoken line vetoed: {sorted(got)}")
+p.segments[0].flags.append("not_song")
+n = songs.mark(p, got)
+c = songs.character(p)
+check(n == 5 and not c.dub and p.find("s0").mode != "original" and p.find("s1").mode == "original" and p.find("s1").speaker == c.id,
+      "song lines keep the original singing; the user's 'not a song' is respected")
+songs.unmark(p.find("s1"), "c")
+check(not songs.is_song(p.find("s1")) and p.find("s1").mode == "" and "not_song" in p.find("s1").flags, "a song line can be turned back into dialogue")
+
+# ---- Japanese left in English
+for text, mode, want in [("Trade Riko for Kuroi-san.", "adapt", "Kuroi-san"), ("Gojo-sensei!", "adapt", "Gojo-sensei"),
+                         ("Thanks, senpai.", "drop", "senpai"), ("Gojo-sensei!", "keep", ""), ("Miss Kuroi", "adapt", ""),
+                         ("sensational", "adapt", ""), ("黒井さん", "keep", "黒")]:
+    check(translate.leftover(text, mode) == want, f"leftover({text!r}, {mode}) = {translate.leftover(text, mode)!r}")
+
+# ---- quick exchanges between two speakers share one subtitle; the dub still has two lines
+p = Project(id="t", name="t", source="")
+p.characters = [Character(id="a", name="A", color="#fff"), Character(id="b", name="B", color="#fff")]
+p.segments = [Segment(id="1", start=1.0, end=2.0, speaker="a", tgt="Huh?"), Segment(id="2", start=2.1, end=3.0, speaker="b", tgt="Get down!"),
+              Segment(id="3", start=8.0, end=12.0, speaker="a", tgt="A long line on its own."),
+              Segment(id="4", start=13.0, end=14.0, speaker="b", tgt="...", mode="original"),
+              Segment(id="5", start=20.0, end=24.0, speaker="b", tgt="Lyrics", flags=["song"])]
+ev = subtitles.events(p, "tgt")
+check(len(ev) == 2 and ev[0][2] == "- Huh?\\N- Get down!" and ev[1][2] == "A long line on its own.",
+      f"exchange merged, breaths and lyrics left out of the English subtitles: {[e[2] for e in ev]}")
+
+print(f"\n{len(fails)} failed" if fails else "\nall passed")
+sys.exit(1 if fails else 0)

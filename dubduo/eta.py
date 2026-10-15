@@ -21,17 +21,36 @@ FILE = WORKSPACE / "timing.json"
 # 1080p 10-bit HEVC source, RTX 4050 6 GB laptop, cloud LLM, 2026-10-16): 2 h 17 min end to end.
 DEFAULTS = {
     "prepare": 85,     # separation (GPU) in parallel with preview video + face check (CPU); was 117 run serially
-    "transcribe": 5,
-    "diarize": 4,
-    "script": 6,       # language model
+    "transcribe": 8,   # incl. the song check (pitch measurement + one language-model call)
+    "diarize": 10,     # incl. looking for two speakers in one line (voiceprints of both sides of each pause)
+    "script": 4,       # language model
     "translate": 4,    # language model
     "voice": 200,      # voice cloning, ~11 lines/min of video, retries for hard lines
     "qc": 2,
     "mix": 7,
     "render": 15,
+    "review": 12,      # 复查台词: missed lines + song check + two-speaker lines, before translating/voicing what changed
 }
 LABELS = {"prepare": "分离人声", "transcribe": "日语识别", "diarize": "区分角色", "script": "剧本分析", "translate": "翻译",
-          "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出"}
+          "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出", "review": "复查台词",
+          "voice_load": "加载配音模型", "voice_line": "生成配音"}
+
+# Single actions (one line, one request): seconds per action, refined from every run on this machine.
+# The UI fills a progress bar over this time so a 15 s wait never looks like a hang.
+ACTIONS = {
+    "voice_line": 14,     # one take of one line (model already loaded)
+    "voice_load": 20,     # loading the voice model when it is not in memory
+    "retranslate": 12,
+    "refit": 12,
+    "glossary": 30,
+    "vocab": 40,
+    "cast": 30,
+    "library": 25,        # saving the episode's characters to the voice library
+    "save_char": 10,
+    "sample": 3,
+    "test_llm": 6,
+    "probe": 3,
+}
 _lock = threading.Lock()
 
 
@@ -55,7 +74,7 @@ def expect(step, minutes, share=1.0):
 def learn(step, seconds, minutes):
     """Remember how long a whole-episode run of `step` took. Short or odd runs are ignored."""
     if minutes < 0.5 or seconds <= 0:
-        return
+        return  # (actions are learned with minutes = 1)
     r = seconds / minutes
     with _lock:
         d = _load()
@@ -68,6 +87,22 @@ def learn(step, seconds, minutes):
         tmp = FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
         tmp.replace(FILE)
+
+
+def action(kind):
+    """Expected seconds of one action on this machine."""
+    r = _load().get("action:" + kind)
+    return r["rate"] if r else ACTIONS.get(kind, 10)
+
+
+def learn_action(kind, seconds):
+    if seconds <= 0:
+        return
+    learn("action:" + kind, seconds, 1.0)
+
+
+def actions():
+    return {k: round(action(k), 1) for k in ACTIONS}
 
 
 def episode(minutes, steps=("prepare", "transcribe", "diarize", "script", "translate", "voice", "qc", "mix")):
@@ -107,8 +142,8 @@ class Clock:
 
     def _overall(self, p, elapsed):
         observed = elapsed * (1 - p) / p if p > 0.02 and elapsed > self.MIN_ELAPSED else None
-        if observed is None:
-            return self.plan * (1 - p) if self.plan else None
+        if observed is None:  # no progress reported yet (one line being voiced): count the plan down by the clock
+            return max(self.plan - elapsed, 0.08 * self.plan) if self.plan else None
         if not self.plan:
             return observed
         # the plan only covers the first stretch; by 15 % done this machine's real speed decides
@@ -129,7 +164,9 @@ class Clock:
         k = spent / planned_done if planned_done > 0 and spent > self.MIN_ELAPSED else 1.0
         k = 1.0 + (min(max(k, 0.25), 4.0) - 1.0) * 0.5 * min(1.0, planned_done / (0.5 * total))
         planned_cur = steps[i] * (1 - f) * k
-        if f > 0.05 and in_step > self.MIN_ELAPSED:
+        if f <= 0.05:  # a step that reports no progress of its own (loading a model): count it down by the clock
+            cur = max(steps[i] * k - in_step, 0.08 * steps[i] * k)
+        elif in_step > self.MIN_ELAPSED:
             w = min(1.0, f / 0.3)
             cur = planned_cur * (1 - w) + in_step * (1 - f) / f * w
         else:

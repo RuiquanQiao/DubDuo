@@ -30,9 +30,32 @@ DEFAULT_RATE = 4.3  # English syllables per second for natural dubbed speech; re
 
 HONORIFIC_RULES = {
     "keep": "Keep Japanese honorifics as suffixes (Megumi-kun, Gojo-sensei, senpai). Keep name order as in the original.",
-    "adapt": "Do not keep honorific suffixes; convey the politeness/closeness through English word choice instead.",
-    "drop": "Drop honorifics entirely and use plain names.",
+    # what professional English dubs do: the relationship is kept, the Japanese word is not
+    "adapt": "Localize honorifics the way a professional English dub does: NEVER leave Japanese suffixes or titles (-san, -kun, "
+             "-chan, -sama, -dono, senpai, sensei) in the English. Keep the person's NAME; only the suffix becomes English. Carry the same "
+             "relationship in English: a polite -san to an adult "
+             "or a servant → 'Miss Kuroi' / 'Mr. Nanami', or just the name between equals; -sama → 'Lady …' / 'Lord …' / 'Master' "
+             "/ 'my lady'; -chan and -kun → the plain name or an affectionate nickname; senpai → the name; sensei → 'Mr. …' / "
+             "'Ms. …', 'Teach', or the name. E.g. Kuroi-san → Miss Kuroi, Tengen-sama → Master Tengen, Riko-chan → Riko. A change in how someone refers to themselves or others (ore → boku, dropping a "
+             "title) becomes a change in register and word choice, not a Japanese word.",
+    "drop": "Drop honorifics entirely and use plain names, never Japanese suffixes or titles.",
 }
+
+# Japanese left in an English line: kana/kanji, or honorific suffixes when they are not meant to be kept
+_JA_SCRIPT = re.compile(r"[぀-ヿ㐀-鿿]")
+_SUFFIX = re.compile(r"\b[A-Za-z]+-(?:san|kun|chan|sama|dono|senpai|sensei|nee|nii)\b|\b(?:senpai|sensei)\b", re.I)
+
+
+def leftover(text, honorifics):
+    """The Japanese bit an English line should not contain, or ''."""
+    m = _JA_SCRIPT.search(text or "")
+    if m:
+        return m.group()
+    if honorifics != "keep":
+        m = _SUFFIX.search(text or "")
+        if m:
+            return m.group()
+    return ""
 
 _VOWELS = re.compile(r"[aeiouy]+")
 
@@ -64,7 +87,10 @@ Write natural spoken English that an actor can perform, matching each line's mea
 Hard rules:
 - Each line has a syllable budget (≈ how long the original line is). Stay within ±15% of it. Fit by rewording, never by cramming.
 - Keep the speaker's personality and register (rough, cold, polite, childish …). Keep interjections short ("Huh?", "Tch.", "Wait—").
-- Names and terms must follow the glossary exactly.
+- Keep how each character addresses others: a given name stays the given name (Geto says 悟 → "Satoru", never "Gojo"),
+  a family name stays the family name; that choice shows how close they are.
+- Names and terms must follow the glossary exactly. Keep Japanese names as names (Gojo, Riko); do not leave other Japanese
+  words in romaji (no "nani", "baka", "itadakimasu") unless the glossary keeps them as a term.
 - {HONORIFIC_RULES.get(project.honorifics, HONORIFIC_RULES['keep'])}
 - If a line is only a gasp/scream/laugh with no words, output it as a short English equivalent like "Ngh!" or "Ha!".
 - The Japanese comes from speech recognition and may contain homophone mistakes (e.g. 樹齢 heard instead of 呪霊 in a sorcery anime). Translate what the speaker most plausibly SAID given the context, and mention the correction in "note".
@@ -111,7 +137,7 @@ def _line_block(project, segs, rate):
     return rows
 
 
-def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25):
+def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25, fix=None):
     """Translate many lines with scene context. Returns {seg_id: {"en":…, "note":…}}."""
     import json
     out, failed = {}, None
@@ -124,6 +150,13 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
             "lines": _line_block(project, part, rate),
             "reply_format": {"lines": [{"id": "…", "en": "English line", "note": "optional short note"}]},
         }
+        if fix:  # a second pass for lines that came back with Japanese left in them
+            for r in user["lines"]:
+                if fix.get(r["id"]):
+                    r["previous_attempt"] = fix[r["id"]]
+            user["about_previous_attempt"] = ("previous_attempt left Japanese in the English (an honorific suffix or Japanese script). "
+                                              "Make the SMALLEST change that fixes only that, following the honorific rule. Keep "
+                                              "everything else exactly: meaning, names, wording, length. Do not re-interpret the Japanese.")
         if any("reference_translation" in r for r in user["lines"]):
             user["about_reference_translation"] = ("These are official subtitles. Use them to understand meaning and terminology, "
                                                   "but rewrite for speaking and for the syllable budget; subtitles are condensed for reading.")

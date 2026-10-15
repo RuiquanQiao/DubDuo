@@ -156,9 +156,10 @@ def apply_names(project, guesses):
             continue
         c.name_evidence = g["evidence"]
         if g.get("song"):
-            # theme songs: the cluster keeps the original singing (character set to 保留原声); the user can switch it back
-            c.name, c.name_source, c.ai_name, c.dub = "歌曲", "ai", "", False
-            renamed += 1
+            # a voice group that sings: its melodic lines become song lines; the rest (groups can be impure) stays dialogue
+            from . import songs
+            songs.mark(project, {s.id for s in project.segments if s.speaker == c.id and (songs.melodic(s) or 0) >= 0.5})
+            c.name_evidence = ""
             continue
         # only "high" renames: on the JJK test clip "medium" was right 2 times out of 3, and a wrong name
         # that looks official is worse than a suggestion one click away
