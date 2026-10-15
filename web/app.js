@@ -1,7 +1,7 @@
 import { h, render } from "preact";
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
 import htm from "htm";
-import { api, fmt, syllables, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
+import { api, fmt, fmtSpan, fmtClock, syllables, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
 import { Timeline } from "./timeline.js";
 import { ClipPicker } from "./clip.js";
 
@@ -94,8 +94,16 @@ function Home({ openSettings }) {
   const [ver, setVer] = useState(null);
   const [creating, setCreating] = useState(null); // null | {series_id}
   const [managing, setManaging] = useState(null); // series id
-  const load = () => { api.get("/api/projects").then(setList); api.get("/api/series").then(setSeries); };
+  const loadList = () => api.get("/api/projects").then((l) => setList(l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p))));
+  const load = () => { loadList(); api.get("/api/series").then(setSeries); };
   useEffect(() => { load(); api.get("/api/version").then(setVer); }, []);
+  const busy = (list || []).some((p) => p.job);
+  useEffect(() => { // episodes being processed: keep their progress current
+    if (!busy) return;
+    const id = setInterval(() => loadList().catch(() => {}), 3000);
+    return () => clearInterval(id);
+  }, [busy]);
+  const now = useNow(busy);
   const stageName = (st) => (STAGES.find((s) => s[0] === st) || [, "已创建"])[1];
   const card = (p) => {
     const vers = [p.created_with, ...(p.voice_versions || [])].filter((v) => v !== undefined);
@@ -103,8 +111,14 @@ function Home({ openSettings }) {
     return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
       <div class="title">${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
       <div class="dim mono">${fmt(p.duration)}　${p.lines} 句台词</div>
-      <div class="row"><span class="pill ${p.stage === "rendered" ? "ok" : "blue"}">${stageName(p.stage)}</span>
-        ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>
+      ${p.job ? (() => {
+        const t = jobTiming(p.job, now);
+        return html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
+          <div class="dim" title=${p.job.message}>${p.job.status === "queued"
+            ? `排队中${p.job.wait != null ? `，约 ${fmtSpan(Math.max(0, p.job.wait - (now - p.job._at) / 1000))}后开始` : ""}`
+            : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>`;
+      })() : html`<div class="row"><span class="pill ${p.stage === "rendered" ? "ok" : "blue"}">${stageName(p.stage)}</span>
+        ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
     </div>`;
   };
   return html`<div class="home">
@@ -305,6 +319,12 @@ function NewProject({ onClose, preset = {}, series = [] }) {
     } catch (e) { toast(e.message, true); setBusy(false); }
   };
   const minutes = range ? (range.end - range.start - range.skip.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, range.end) - Math.max(a, range.start)), 0)) / 60 : 0;
+  const [est, setEst] = useState(null); // {seconds, measured}: expected processing time on this machine
+  useEffect(() => {
+    if (!minutes) return;
+    const id = setTimeout(() => api.get(`/api/estimate?minutes=${minutes.toFixed(2)}`).then(setEst).catch(() => {}), 250);
+    return () => clearTimeout(id);
+  }, [minutes.toFixed(1)]);
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal" style="width:min(940px,96vw)">
       <header>${inSeries ? "添加一集" : "新建项目"}${inSeries && html`<span class="faint" style="font-weight:400">${inSeries.name}</span>`}<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
@@ -329,7 +349,7 @@ function NewProject({ onClose, preset = {}, series = [] }) {
           ${inSeries && !preset.series_id && html`<div class="row"><button class="btn sm ghost" onClick=${() => setF({ ...f, series_id: "" })}>改为新建项目</button></div>`}
           <div class="section-title">配音范围</div>
           <${ClipPicker} path=${src} info=${info} stream=${f.audio_stream} value=${range} onChange=${setRange}/>
-          <div class="field-help">配音时长约 ${minutes.toFixed(0)} 分钟。在 6 GB 显卡上，处理耗时约为片长的 4–5 倍，整集约 1.5–2 小时；处理在后台进行，台词识别完成后即可开始编辑。</div>
+          <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${est && !est.measured ? "（按 6 GB 显卡估算，处理过一集后按本机实际速度估算）" : "（按本机此前的处理速度估算）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
           <div class="row">
             <label class="field grow">原声音轨
               <select value=${f.audio_stream} onChange=${(e) => setF({ ...f, audio_stream: Number(e.target.value) })}>
@@ -463,7 +483,7 @@ function useProject(pid) {
   const [extra, setExtra] = useState({ versions: null, series: null, arousal: {} });
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
-    setP(r.project); setJobs(r.jobs); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
+    setP(r.project); setJobs(r.jobs.map((j) => ({ ...j, _at: Date.now() }))); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
     setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {} });
     return r;
   }, [pid]);
@@ -475,6 +495,47 @@ function useProject(pid) {
     return () => clearInterval(id);
   }, [active && active.id, load]);
   return { p, setP, jobs, active, load, rate, merge, hist, setHist, report, ...extra };
+}
+
+// ticks once a second between polls, so the clock and the countdown move smoothly
+function useNow(on) {
+  const [, setT] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const id = setInterval(() => setT((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [on]);
+  return Date.now();
+}
+
+// what the user needs while a job runs: how far, which step, how long it has taken, how long it will still take
+function jobTiming(job, now) {
+  const age = (now - (job._at || now)) / 1000; // seconds since this snapshot arrived
+  const pct = Math.round(job.progress * 100);
+  const steps = job.steps || [];
+  const step = steps.length > 1 ? `步骤 ${Math.min(job.step + 1, steps.length)}/${steps.length}：${steps[job.step]?.label || ""}` : "";
+  if (job.status === "queued") {
+    const wait = job.wait != null ? `，预计等待约 ${fmtSpan(Math.max(0, job.wait - age))}` : "";
+    return { pct, step, text: `排队中：前面还有 ${job.ahead || 0} 个任务${wait}`, rest: job.eta };
+  }
+  const elapsed = (job.elapsed || 0) + age;
+  const rest = job.eta == null ? null : Math.max(0, job.eta - age);
+  return { pct, step, elapsed, rest,
+    text: rest == null ? "正在估算剩余时间…" : rest < 5 ? "即将完成" : `剩余约 ${fmtSpan(rest)}，预计 ${fmtClock(rest)} 完成` };
+}
+
+function JobBar({ job }) {
+  const now = useNow(true);
+  const t = jobTiming(job, now);
+  const plan = (job.steps || []).map((s, i) => `${i < job.step ? "✓" : i === job.step ? "▸" : "　"} ${s.label}　约 ${fmtSpan(s.expect)}`).join("\n");
+  return html`<div class="jobbar" title=${"处理期间可编辑已完成的台词。" + (plan ? "\n\n各步骤预计耗时（按本机此前的处理速度）：\n" + plan : "")}>
+    <div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
+    <span class="mono" style="flex:none">${t.pct}%</span>
+    ${t.step && html`<b class="job-step">${t.step}</b>`}
+    <span class="job-msg">${job.message}</span>
+    ${t.elapsed != null && html`<span class="faint" style="flex:none">已用 ${fmtSpan(t.elapsed)}</span>`}
+    <span class="job-eta">${t.text}</span>
+  </div>`;
 }
 
 function Editor({ pid }) {
@@ -667,8 +728,7 @@ function Editor({ pid }) {
       <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load} series=${series}/>
       <button class="btn" disabled=${!!active || !hasDub} onClick=${() => run("render", { kind: "all" })}>导出视频</button>
     </div>
-    ${active && html`<div class="jobbar"><div class="progress"><i style=${{ width: (active.progress * 100).toFixed(0) + "%" }}></i></div>
-      <span>${active.message}</span><span class="faint">处理期间可编辑已完成的台词</span></div>`}
+    ${active && html`<${JobBar} job=${active}/>`}
     ${!active && jobs.at(-1)?.status === "error" && html`<div class="jobbar" style="color:var(--bad)">处理未完成：${jobs.at(-1).error}</div>`}
     ${versions && (versions.old_voice.length > 0 || versions.old_text.length > 0) && html`<div class="banner">
       <span>本集有${versions.old_voice.length ? ` ${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? ` ${versions.old_text.length} 句翻译` : ""}由 ${versions.used.filter((v) => verOld(v, versions.current)).map(verName).join("、")} 生成，当前版本为 ${verName(versions.current)}。</span>

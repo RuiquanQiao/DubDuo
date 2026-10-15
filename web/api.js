@@ -26,6 +26,22 @@ export const fmt = (t) => {
   return `${String(m).padStart(2, "0")}:${s.toFixed(1).padStart(4, "0")}`;
 };
 
+// a span of time for people: "48 秒", "12 分钟", "1 小时 5 分" (rounded so a countdown doesn't look falsely precise)
+export const fmtSpan = (sec) => {
+  if (sec == null || isNaN(sec)) return "";
+  if (sec < 60) return `${Math.max(1, Math.round(sec / 10) * 10)} 秒`;
+  const m = sec < 600 ? Math.round(sec / 60) : Math.round(sec / 300) * 5;
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? `${h} 小时 ${r} 分` : `${h} 小时`;
+};
+// a clock time for the finish: "02:35", or "明天 09:10"
+export const fmtClock = (sec) => {
+  const d = new Date(Date.now() + sec * 1000), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === now.toDateString() ? hm : `明天 ${hm}`;
+};
+
 export const syllables = (text) => {
   let n = 0;
   for (const w of (text || "").toLowerCase().match(/[a-z']+/g) || []) {

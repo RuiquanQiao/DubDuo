@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, fit, media, mix, models, settings, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, eta, fit, media, mix, models, settings, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
@@ -28,6 +28,13 @@ class Job:
         self.status, self.progress, self.message, self.error = "queued", 0.0, "等待处理…", ""
         self.log = []
         self.started = self.finished = None
+        self.created = time.time()
+        self.steps, self.step = [], 0   # [(name, expected seconds)] for the step list in the UI
+        self.clock = eta.Clock()
+
+    def plan(self, steps):
+        self.steps = list(steps)
+        self.clock.plan = sum(e for _, e in self.steps)
 
     def say(self, msg, progress=None):
         self.message = msg
@@ -36,11 +43,31 @@ class Job:
             self.progress = progress
 
     def to_json(self):
-        return {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished")} | {"log": self.log[-30:]}
+        out = {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished")}
+        out["log"] = self.log[-30:]
+        out["steps"] = [{"key": n, "label": eta.LABELS.get(n, n), "expect": round(e)} for n, e in self.steps]
+        out["step"] = self.step
+        if self.status == "running":
+            out["elapsed"] = round(time.time() - self.started)
+            rem = self.clock.remaining(self.started, self.progress)
+            out["eta"] = None if rem is None else round(rem)
+        elif self.status == "queued":
+            ahead = [j for j in _jobs.values() if j.status in ("running", "queued") and j.created < self.created]
+            out["ahead"] = len(ahead)
+            # the wait is what the jobs in front still need, as far as they know
+            waits = [j.clock.remaining(j.started, j.progress) if j.started else j.clock.plan for j in ahead]
+            out["wait"] = round(sum(w for w in waits if w)) if all(waits) else None
+            out["eta"] = round(self.clock.plan) if self.clock.plan else None
+        return out
 
 
-def submit(pid, kind, fn):
+def submit(pid, kind, fn, plan=None, learn=None):
+    """Run fn(job) in the background, one GPU job at a time.
+    plan: [(step, expected seconds)] for the remaining-time estimate (stage_all sets its own);
+    learn: (step, video minutes) to refine this machine's speed when a whole-episode run succeeds."""
     job = Job(pid, kind, fn)
+    if plan:
+        job.plan(plan)
     _jobs[job.id] = job
 
     def runner():
@@ -50,6 +77,8 @@ def submit(pid, kind, fn):
                 fn(job)
                 job.status, job.progress = "done", 1.0
                 job.say("完成")
+                if learn:
+                    eta.learn(learn[0], time.time() - job.started, learn[1])
                 _record_run(pid, kind)
             except Exception as e:  # surface every failure to the UI
                 job.status, job.error = "error", f"{type(e).__name__}: {e}"
@@ -68,6 +97,26 @@ def _record_run(pid, kind):
         update(pid, fn)
     except FileNotFoundError:
         pass  # project deleted while the job ran
+
+
+def demo_jobs(spec):
+    """For scripts/check.py only: jobs frozen in each state (no thread runs them), so the progress UI
+    is laid out and audited like everything else. spec: 'pid:running,pid:queued'."""
+    for item in filter(None, spec.split(",")):
+        pid, state = item.split(":")
+        job = Job(pid, "auto", None)
+        job.plan([(n, eta.expect(n, 24)) for n, _ in AUTO_STEPS])
+        if state == "running":
+            job.status, job.started, job.step, job.progress = "running", time.time() - 3725, 5, 0.47
+            job.message = "正在为「Satoru Gojo the Strongest Sorcerer」生成配音（第 173 / 400 句，含 3 个候选版本）…"
+        _jobs[job.id] = job
+
+
+def active_for(pid):
+    """The episode's running job, else its first queued one (for the progress on the home page)."""
+    live = [j for j in _jobs.values() if j.pid == pid and j.status in ("running", "queued")]
+    live.sort(key=lambda j: (j.status != "running", j.created))
+    return live[0].to_json() if live else None
 
 
 def jobs_for(pid):
@@ -629,17 +678,31 @@ def sync_library(p: Project, job=None):
     return len(done)
 
 
+AUTO_STEPS = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("diarize", stage_diarize), ("script", stage_script),
+              ("translate", stage_translate), ("voice", stage_voice), ("qc", stage_qc), ("mix", stage_mix)]
+
+
+def auto_plan(p: Project):
+    """The steps a full run still has to do, with their expected seconds on this machine."""
+    minutes = (p.duration or p.clip_dur) / 60
+    return [(name, fn, eta.expect(name, minutes)) for i, (name, fn) in enumerate(AUTO_STEPS)
+            if name in ("qc", "mix") or stage_index(p.stage) <= i]
+
+
 def stage_all(p: Project, job: Job):
-    steps = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("diarize", stage_diarize), ("script", stage_script),
-             ("translate", stage_translate), ("voice", stage_voice)]
-    for i, (name, fn) in enumerate(steps):
-        if stage_index(p.stage) > i:
-            continue
-        sub = _SubJob(job, i / len(steps), 1 / len(steps))
-        fn(p, sub)
-        p = Project.load(p.id)
-    stage_qc(p, _SubJob(job, 0.97, 0.02))
-    stage_mix(Project.load(p.id), job)
+    """Every remaining step. Each step gets a share of the progress bar equal to its share of the
+    expected time, so the bar moves at an even pace and the remaining-time estimate holds."""
+    plan = auto_plan(p)
+    total = sum(e for _, _, e in plan) or 1.0
+    job.plan([(name, e) for name, _, e in plan])
+    done = 0.0
+    minutes = (p.duration or p.clip_dur) / 60
+    for i, (name, fn, e) in enumerate(plan):
+        job.step = i
+        t0 = time.time()
+        fn(Project.load(p.id), _SubJob(job, done / total, e / total))
+        eta.learn(name, time.time() - t0, minutes)
+        done += e
 
 
 class _SubJob:

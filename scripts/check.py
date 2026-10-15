@@ -68,6 +68,10 @@ def check_syntax():
                         "sys.exit(0 if sys.platform != 'win32' or seen[-1] & 0x08000000 else 1)"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
+    # remaining-time estimate converges and does not jump (simulated jobs)
+    r = subprocess.run([PY, str(ROOT / "tests" / "test_eta.py")], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        fail("dubduo/eta.py", "remaining-time estimate is off: " + r.stdout.strip().splitlines()[-1][:200])
     if "winproc import install" not in (ROOT / "dubduo" / "app.py").read_text(encoding="utf-8"):
         fail("dubduo/app.py", "the exe must call winproc.install() so ffmpeg runs without a console window")
 
@@ -113,7 +117,8 @@ def start_server(home):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(OUT / "cache"), PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(OUT / "cache"), PYTHONIOENCODING="utf-8",
+               DUBDUO_CHECK_JOBS="whole_episode_s2:running,standalone_s3:queued")
     log = open(OUT / "server.log", "w", encoding="utf-8")
     proc = subprocess.Popen([PY, "-m", "dubduo", "serve", "--port", str(port)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
@@ -264,6 +269,22 @@ def check_ui(base, fx):
             b.wait(1.0)
         return f
 
+    def job_running(b):  # an episode being processed: the user must see step, progress, time used and time left
+        editor("whole_episode_s2")(b)
+        b.until("document.querySelector('.jobbar')")
+        b.wait(1.2)
+        text = b.js("document.querySelector('.jobbar').innerText")
+        for want in ("47%", "步骤 6/8：配音", "已用", "剩余约", "完成"):
+            if want not in text:
+                raise AssertionError(f"progress bar lacks 「{want}」: {text[:120]!r}")
+
+    def home_jobs(b):
+        home(b)
+        text = b.js("document.querySelector('.home').innerText")
+        for want in ("排队中", "47%", "剩余约"):
+            if want not in text:
+                raise AssertionError(f"home page lacks 「{want}」 for episodes being processed")
+
     def editor_line(n):
         def f(b):
             editor("long_names_s1")(b)
@@ -301,7 +322,7 @@ def check_ui(base, fx):
             b.wait(0.4)
         return f
 
-    views = {"home": home,
+    views = {"home": home_jobs, "job_running": job_running,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_to_existing": new_project_to_existing, "add_episode": add_episode, "series_panel": series_panel,
              "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),

@@ -8,12 +8,14 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, fit, history, media, mix, models, pipeline, settings, translate, versions, voicelib
+from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, translate, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
+if os.environ.get("DUBDUO_CHECK_JOBS"):  # scripts/check.py: progress UI in every state
+    pipeline.demo_jobs(os.environ["DUBDUO_CHECK_JOBS"])
 
 
 def P(pid) -> Project:
@@ -107,6 +109,13 @@ def probe(path: str):
                    "title_guess": series_mod.title_from(p.stem)}
 
 
+@app.get("/api/estimate")
+def estimate(minutes: float):
+    """Expected processing time of a new episode of this length on this machine."""
+    secs, measured = eta.episode(minutes)
+    return {"seconds": round(secs), "measured": measured}
+
+
 def _source(path):
     p = Path(path)
     if not p.is_file():
@@ -144,7 +153,11 @@ def list_export(pid: str):
 @app.get("/api/projects")
 def projects():
     series_mod.adopt_loose()
-    return list_projects()
+    out = list_projects()
+    for x in out:
+        j = pipeline.active_for(x["id"])
+        x["job"] = j and {k: j.get(k) for k in ("status", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
+    return out
 
 
 @app.post("/api/projects")
@@ -164,7 +177,8 @@ def create_project(data: dict = Body(...)):
     p.purpose = data.get("purpose", "private")
     p.context = "" if new else data.get("context", "")
     p.save()
-    job = pipeline.submit(p.id, "auto", lambda j: pipeline.stage_all(Project.load(p.id), j)) if data.get("auto", True) else None
+    job = pipeline.submit(p.id, "auto", lambda j: pipeline.stage_all(Project.load(p.id), j),
+                          plan=[(n, e) for n, _, e in pipeline.auto_plan(p)]) if data.get("auto", True) else None
     return {"project": p.to_json(), "job": job.to_json() if job else None}
 
 
@@ -429,11 +443,32 @@ STAGES = {
 def run_stage(pid: str, stage: str, data: dict = Body(default={})):
     if stage not in STAGES:
         raise HTTPException(400, "unknown stage")
-    P(pid)
+    p = P(pid)
     fn = STAGES[stage]
     kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text", "names")}
-    job = pipeline.submit(pid, stage, lambda j: fn(Project.load(pid), j, **kwargs))
+    plan, learn = _plan(p, stage, kwargs)
+    job = pipeline.submit(pid, stage, lambda j: fn(Project.load(pid), j, **kwargs), plan=plan, learn=learn)
     return job.to_json()
+
+
+def _plan(p, stage, kw):
+    """Expected time of a stage run (for the remaining-time estimate) and, when it covers the whole
+    episode, what to learn from it. Line-based stages scale with the lines they will actually touch."""
+    minutes = (p.duration or p.clip_dur) / 60
+    if stage == "all":
+        return [(n, e) for n, _, e in pipeline.auto_plan(p)], None
+    lines = [s for s in p.segments if s.src]
+    only = set(kw.get("only") or [])
+    todo = None
+    if only:
+        todo = [s for s in lines if s.id in only]
+    elif stage == "translate":
+        todo = [s for s in lines if not s.tgt and not s.locked]
+    elif stage == "voice":
+        todo = [s for s in lines if not s.locked and s.mode != "original" and (kw.get("regenerate") or not p.take(s))]
+    share = len(todo) / len(lines) if todo is not None and lines else 1.0
+    whole = not only and share > 0.9
+    return [(stage, eta.expect(stage, minutes, share))], ((stage, minutes) if whole else None)
 
 
 @app.get("/api/jobs/{jid}")
