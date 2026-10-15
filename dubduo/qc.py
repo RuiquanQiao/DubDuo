@@ -57,7 +57,8 @@ def wer(ref, hyp, names=()):
 
 
 def names_of(project):
-    return [c.name for c in project.characters] + [g["tgt"] for g in project.glossary if g.get("tgt")]
+    from . import series
+    return [c.name for c in project.characters] + [g["tgt"] for g in series.glossary(project) if g.get("tgt")]
 
 
 def checkable(text):
@@ -116,4 +117,6 @@ def report(project):
         "checked": len(heard),
         "misread": sum("misread" in s.flags for s in dubbed),
         "mean_wer": round(float(np.mean([project.take(s).wer for s in heard])), 3) if heard else None,
+        "emo_checked": sum(1 for s in dubbed if project.take(s).prosody),
+        "emo_flat": sum("emo_flat" in s.flags for s in dubbed),
     }

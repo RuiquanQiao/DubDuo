@@ -5,30 +5,40 @@ import { api, fmt } from "./api.js";
 
 const html = htm.bind(h);
 
-// Waveform drawn on a canvas from server-side peaks.
+// Waveform drawn from server-side peaks, in tiles: a single canvas wider than ~32k px stops
+// rendering, and a whole episode at a close zoom is far wider than that.
+const TILE = 4000;
+
 function Wave({ base, name, pxPerSec, width, color, version }) {
-  const ref = useRef();
   const [peaks, setPeaks] = useState(null);
   useEffect(() => { api.get(`${base}/peaks/${name}?v=${version || 0}`).then(setPeaks).catch(() => setPeaks(null)); }, [base, name, version]);
+  const n = Math.ceil(width / TILE);
+  return html`${Array.from({ length: n }, (_, k) => html`<${WaveTile} key=${k} x0=${k * TILE} w=${Math.min(TILE, width - k * TILE)}
+    peaks=${peaks} pxPerSec=${pxPerSec} color=${color}/>`)}`;
+}
+
+function WaveTile({ x0, w, peaks, pxPerSec, color }) {
+  const ref = useRef();
   useEffect(() => {
     const c = ref.current;
     if (!c || !peaks) return;
     const H = 28;
-    c.width = Math.min(width, 32000);
+    c.width = w;
     c.height = H;
     const g = c.getContext("2d");
-    g.clearRect(0, 0, c.width, H);
+    g.clearRect(0, 0, w, H);
     g.fillStyle = color;
     const per = peaks.per_sec;
-    for (let x = 0; x < c.width; x++) {
+    for (let px = 0; px < w; px++) {
+      const x = x0 + px;
       const i0 = Math.floor((x / pxPerSec) * per), i1 = Math.max(i0 + 1, Math.floor(((x + 1) / pxPerSec) * per));
       let m = 0;
       for (let i = i0; i < i1 && i < peaks.peaks.length; i++) m = Math.max(m, peaks.peaks[i]);
       const hgt = (m / 255) * (H - 2);
-      g.fillRect(x, (H - hgt) / 2, 1, Math.max(hgt, 0.5));
+      g.fillRect(px, (H - hgt) / 2, 1, Math.max(hgt, 0.5));
     }
-  }, [peaks, pxPerSec, width]);
-  return html`<canvas ref=${ref} class="wave" style=${{ width: Math.min(width, 32000) + "px", height: "28px" }}></canvas>`;
+  }, [peaks, pxPerSec, w, x0]);
+  return html`<canvas ref=${ref} class="wave" style=${{ left: x0 + "px", width: w + "px", height: "28px" }}></canvas>`;
 }
 
 export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, patchSeg }) {

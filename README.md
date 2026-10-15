@@ -11,6 +11,11 @@ DubDuo 把视频的对白翻译成另一种语言（目前主打 日语 → 英�
 - **看画面**：自动判断哪些台词说的时候画面里没有人（画外音），这些句子的配音允许多拖一点；看得到嘴的句子严格卡时间。
 - **回听检查**：配完用英语语音识别把每句听一遍，漏词、念错、被截断的句子会被标出来。
 - **自动区分角色**：按声纹聚类说话人；角色可以存进**跨集声音库**，下一集自动认出来。
+- **作品（多集）**：同一部动漫的各集放进一个作品，共用角色表、术语表和声音库。某个角色这集只说了两句，配音时会借用其他集里他的原声做参考。
+- **读剧本**：AI 通读整集台词，像配音导演一样给角色认名字（附理由，不确定的只给建议），并标出每句的情绪、强度、语气（喊 / 耳语 / 哭腔…）和对谁说。翻译按它措辞，你可以逐句改。
+- **情绪检查**：测量每句原声和配音的音高、起伏和明亮度，原句很激动、配音却明显平淡的句子会被标出来；多次生成时会挑语气最接近原句的版本。
+- **版本记录**：每句配音、每次翻译都记下是哪个版本的 DubDuo 做的，旧版本做的内容会单独提示，可以只看、只重配这些。
+- **选片段**：新建项目默认整集；也可以在胶片条上看画面、听声音，拖把手选范围，标出要跳过的段落（片头曲、下集预告）。
 - **保留背景音乐和音效**：先把对白和 BGM/音效分离，只替换对白。
 - **本地模型 / 自己的 API Key / 官方托管服务 三者并存**：每个环节可以单独选后端。
 - **导出**：MKV（英配 + 日语原声双音轨 + 英/日/双语字幕，播放器里随时切换），或者烧录双语字幕的 MP4。
@@ -46,7 +51,8 @@ docker run --gpus all -p 7860:7860 -v dubduo-data:/data -v /path/to/videos:/vide
 **命令行，不开界面**：
 
 ```bash
-python -m dubduo dub "video.mkv" --start 12:30 --duration 4:00 --format mkv
+python -m dubduo dub "video.mkv" --series 咒术回战 --format mkv          # 整集
+python -m dubduo dub "video.mkv" --start 12:30 --duration 4:00            # 只配一段
 ```
 
 ## 翻译用的大模型
@@ -67,7 +73,8 @@ python -m dubduo dub "video.mkv" --start 12:30 --duration 4:00 --format mkv
 | 分离对白 / 背景音 | BS-RoFormer（audio-separator） | MIT |
 | 日语识别 | [litagin/anime-whisper](https://huggingface.co/litagin/anime-whisper)（动漫/游戏台词专用） | MIT |
 | 说话人声纹 | WeSpeaker ResNet293 | CC-BY-4.0 |
-| 翻译 | 任意 OpenAI 兼容 LLM | — |
+| 读剧本（认角色名、标情绪） / 翻译 | 任意 OpenAI 兼容 LLM | — |
+| 语气测量（音高、起伏、明亮度） | librosa pYIN | ISC |
 | 声音克隆配音 | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) 1.7B / 0.6B | Apache-2.0 |
 | 变速不变调 | WSOLA（audiotsm） | MIT |
 | 画外音判断 | [deepghs 动漫人脸 / 头部检测](https://huggingface.co/deepghs/anime_face_detection) | MIT |

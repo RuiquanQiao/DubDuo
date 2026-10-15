@@ -11,8 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, fit, media, mix, models, settings, subtitles, translate, tts
-from .project import PALETTE, Character, Project, Segment, new_id, slug, update
+from . import asr, checks, diarize, fit, media, mix, models, settings, subtitles, translate, tts, versions, voicelib
+from . import series as series_mod
+from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
 # ---------------------------------------------------------------- jobs
 
@@ -49,6 +50,7 @@ def submit(pid, kind, fn):
                 fn(job)
                 job.status, job.progress = "done", 1.0
                 job.say("完成")
+                _record_run(pid, kind)
             except Exception as e:  # surface every failure to the UI
                 job.status, job.error = "error", f"{type(e).__name__}: {e}"
                 job.say("出错：" + job.error)
@@ -57,6 +59,15 @@ def submit(pid, kind, fn):
 
     threading.Thread(target=runner, daemon=True).start()
     return job
+
+
+def _record_run(pid, kind):
+    def fn(p):
+        p.runs = (p.runs + [{"stage": kind, "ver": versions.stamp(), "at": round(time.time())}])[-60:]
+    try:
+        update(pid, fn)
+    except FileNotFoundError:
+        pass  # project deleted while the job ran
 
 
 def jobs_for(pid):
@@ -82,17 +93,24 @@ def stems(p: Project):
 
 # ---------------------------------------------------------------- create
 
-def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None):
+def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None, skip=(), series_id="", episode=""):
+    """dur 0 = to the end. skip: [(a, b)] in source time; lines there are left in the original language."""
     src = Path(source)
     if not src.exists():
         raise FileNotFoundError(source)
     info = media.probe(src)
     full = info["duration"]
     dur = min(dur or full, full - start)
-    p = Project(id=f"{slug(name or src.stem)}_{new_id()}", name=name or src.stem, source=str(src), clip_start=start, clip_dur=dur, duration=dur)
+    p = Project(id=f"{slug(name or src.stem)}_{new_id()}", name=name or src.stem, source=str(src), clip_start=start, clip_dur=dur, duration=dur,
+                series_id=series_id, episode=episode or series_mod.guess_episode(src), created_with=versions.stamp())
+    s = series_mod.load(series_id)
+    if s:
+        p.honorifics = s.honorifics
+    skip = [(max(a - start, 0.0), min(b - start, dur)) for a, b in skip if b > start and a < start + dur]
     p.dir.mkdir(parents=True, exist_ok=True)
     (p.dir / "input.json").write_text(
-        __import__("json").dumps({"audio_stream": audio_stream, "sub_ja": sub_ja, "sub_ref": sub_ref, "sub_ref_stream": sub_ref_stream}, ensure_ascii=False),
+        __import__("json").dumps({"audio_stream": audio_stream, "sub_ja": sub_ja, "sub_ref": sub_ref, "sub_ref_stream": sub_ref_stream,
+                                  "skip": [[round(a, 2), round(b, 2)] for a, b in skip if b - a > 0.5]}, ensure_ascii=False),
         encoding="utf-8")
     p.save()
     return p
@@ -154,10 +172,16 @@ def stage_transcribe(p: Project, job: Job):
     vocals, _ = stems(p)
     cfg = settings.load()
     keep = {s.id: s for s in p.segments if s.locked}
+    skip = inp.get("skip") or []
+
+    def skipped(a, b):  # ranges the user excluded in the clip picker stay untouched (original audio)
+        m = (a + b) / 2
+        return any(x <= m <= y for x, y in skip)
     if inp.get("sub_ja"):
         job.say("从日语字幕导入台词…", 0.05)
         lines = subtitles.dialogue_only(subtitles.load(inp["sub_ja"]), "ja")
-        lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur]
+        lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur
+                 and not skipped(l["start"] - p.clip_start, l["end"] - p.clip_start)]
         segs = []
         for l in lines:
             a, b = asr.tighten(vocals, l["start"] - p.clip_start, l["end"] - p.clip_start)
@@ -165,7 +189,7 @@ def stage_transcribe(p: Project, job: Job):
         segs = _merge_dupes(segs)
     else:
         job.say("检测台词位置…", 0.05)
-        spans = asr.find_lines(vocals)
+        spans = [(a, b) for a, b in asr.find_lines(vocals) if not skipped(a, b)]
         job.say(f"识别日语（{len(spans)} 句）…", 0.1)
         res = asr.transcribe(vocals, spans, cfg["asr"]["model"], progress=lambda f: job.say(f"识别日语… {int(f * 100)}%", 0.1 + 0.85 * f))
         segs = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=t, asr_conf=round(c, 3)) for (a, b), (t, c) in zip(spans, res) if t]
@@ -197,21 +221,21 @@ def _overlaps(a, b):
     return min(a.end, b.end) - max(a.start, b.start) > 0.3 * min(a.dur, b.dur)
 
 
-def stage_diarize(p: Project, job: Job, series=""):
+def stage_diarize(p: Project, job: Job):
     vocals, _ = stems(p)
     job.say("提取每句的声纹…", 0.05)
     todo = [s for s in p.segments if not s.locked]
     embs = diarize.embed_segments(vocals, todo)
     refs = _ref_lines(p)
     named = {s.id: subtitles.overlap_name(refs, s.start, s.end) for s in todo} if refs else {}
-    # drop auto-named characters from a previous run; user-renamed ones stay
+    # drop auto-named characters from a previous run; user-named ones stay
     locked_chars = {s.speaker for s in p.segments if s.locked}
-    p.characters = [c for c in p.characters if not c.name.startswith("角色 ") or c.id in locked_chars]
+    p.characters = [c for c in p.characters if c.name_source not in ("", "ai") or c.id in locked_chars]
     existing = {c.name: c for c in p.characters}
 
-    def char_named(name, color_idx):
+    def char_named(name, source=""):
         if name not in existing:
-            c = Character(id=new_id("c"), name=name, color=PALETTE[len(existing) % len(PALETTE)])
+            c = Character(id=new_id("c"), name=name, color=PALETTE[len(existing) % len(PALETTE)], name_source=source)
             existing[name] = c
             p.characters.append(c)
         return existing[name]
@@ -220,7 +244,7 @@ def stage_diarize(p: Project, job: Job, series=""):
         job.say("使用参考字幕里的角色名…", 0.5)
         for s in todo:
             if named.get(s.id):
-                s.speaker = char_named(named[s.id], 0).id
+                s.speaker = char_named(named[s.id], "subs").id
         # lines without a name: nearest named character by voice
         cents = {}
         for c in p.characters:
@@ -251,12 +275,12 @@ def stage_diarize(p: Project, job: Job, series=""):
                 if sim >= diarize.MATCH_THRESHOLD:
                     cluster_char[k] = p.char(cid)
                     continue
-            item, sim = diarize.match_library(cen, series)
+            item, sim = voicelib.match(cen, p.series_id)
             if item:
-                c = char_named(item["name"], k)
+                c = char_named(item["name"], "library")
                 c.library_id = item["id"]
             else:
-                c = char_named(f"角色 {chr(65 + letter)}" if letter < 26 else f"角色 {letter + 1}", k)
+                c = char_named(f"角色 {chr(65 + letter)}" if letter < 26 else f"角色 {letter + 1}")
                 letter += 1
             cluster_char[k] = c
         lab_of = {i: (int(l), float(m)) for i, l, m in zip(ids, labels, conf)}
@@ -332,6 +356,49 @@ def merge_suggestions(p: Project, threshold=0.45):
     return sorted(out, key=lambda x: -x["sim"])[:6]
 
 
+def stage_script(p: Project, job: Job, names=True):
+    """Read the script: measure delivery, name the characters, direct every line (see script.py)."""
+    from . import script
+    vocals, _ = stems(p)
+    job.say("听每句原声的语气（音高、音量、明亮度）…", 0.03)
+    script.measure(p, vocals)
+    measured = {s.id: s.prosody for s in p.segments}
+    update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
+    p = Project.load(p.id)
+    if names and any(is_placeholder(c.name) or c.name_source in ("", "ai") for c in p.characters):
+        job.say("通读整集台词，给角色认名字…", 0.15)
+        guesses = script.name_characters(p)
+
+        def commit_names(fresh):
+            r = script.apply_names(fresh, guesses)
+            fresh.add_usage(translate.take_usage())
+            return r
+        renamed, suggested = update(p.id, commit_names)
+        job.say(f"认出 {renamed} 个角色" + (f"，{suggested} 个只给了猜测" if suggested else ""), 0.3)
+        p = Project.load(p.id)
+    todo = [s for s in p.segments if s.src and not s.locked and (s.direction or {}).get("by") != "user"]
+    job.say(f"像配音导演一样读剧本：每句的情绪、语气、对谁说（{len(todo)} 句）…", 0.32)
+    res, summary = script.direct(p, todo, progress=lambda f: job.say(f"读剧本… {int(f * 100)}%", 0.32 + 0.66 * f))
+    stamp = versions.stamp()
+
+    def commit(fresh):
+        fresh.add_usage(translate.take_usage())
+        for s in fresh.segments:
+            if s.id in res and not s.locked and (s.direction or {}).get("by") != "user":
+                s.direction = res[s.id] | {"ver": stamp}
+        fresh.scene = summary
+        if stage_index(fresh.stage) < stage_index("scripted"):
+            fresh.stage = "scripted"
+    update(p.id, commit)
+
+
+STAGE_ORDER = ["created", "separated", "transcribed", "diarized", "scripted", "translated", "voiced", "rendered"]
+
+
+def stage_index(stage):
+    return STAGE_ORDER.index(stage) if stage in STAGE_ORDER else 0
+
+
 def stage_translate(p: Project, job: Job, only=None):
     todo = [s for s in p.segments if not s.locked and s.src and (only is None or s.id in only)]
     if only is None:
@@ -344,6 +411,7 @@ def stage_translate(p: Project, job: Job, only=None):
     ids = {s.id for s in todo}
 
     spent = translate.take_usage()
+    stamp = versions.stamp()
 
     def commit(fresh):
         fresh.add_usage(spent)
@@ -357,10 +425,10 @@ def stage_translate(p: Project, job: Job, only=None):
                 if "untranslated" not in s.flags:
                     s.flags.append("untranslated")
                 continue
-            s.tgt, s.note = r["en"], r["note"]
+            s.tgt, s.note, s.tgt_ver = r["en"], r["note"], stamp
             s.flags = [f for f in s.flags if f != "untranslated"]
         checks.glossary(fresh)
-        if only is None:
+        if only is None and stage_index(fresh.stage) < stage_index("translated"):
             fresh.stage = "translated"
         return missing
     missing = update(p.id, commit)
@@ -380,6 +448,11 @@ def calibrated_rate(p):
 def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mode=None):
     cfg = settings.load()
     vocals, _ = stems(p)
+    if only is None:
+        from . import script
+        if script.measure(p, vocals):  # projects from before script reading: measure the originals once
+            measured = {s.id: s.prosody for s in p.segments}
+            update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
     bank = tts.VoiceBank(p, vocals)
     if only is not None:
         todo = [p.seg(i) for i in only]
@@ -399,15 +472,34 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
         def commit(fresh, s=s):
             f = fresh.seg(s.id)
             f.takes, f.take_id = s.takes, s.take_id
+            if s.prosody and not f.prosody:
+                f.prosody = s.prosody
             fit.apply(fresh)
             mark_misread(fresh)
+            mark_emotion(fresh)
         update(p.id, commit)
 
     def finish(fresh):
         fit.apply(fresh)
-        if only is None:
+        mark_emotion(fresh)
+        if only is None and stage_index(fresh.stage) < stage_index("voiced"):
             fresh.stage = "voiced"
     update(p.id, finish)
+
+
+FLAT = 1.0   # original this worked up (arousal) …
+FLAT_GAP = 1.2  # … and the take this much calmer → "情绪不够"
+
+
+def mark_emotion(p: Project):
+    """Flag takes that came out clearly calmer than an emotional original line."""
+    from . import script
+    bases = script.baselines(p)
+    for s in p.segments:
+        t = p.take(s)
+        a = script.line_arousal(s, bases) if s.prosody else None
+        flat = bool(t) and t.arousal is not None and a is not None and a >= FLAT and t.arousal <= a - FLAT_GAP and s.mode != "original"
+        s.flags = [f for f in s.flags if f != "emo_flat"] + (["emo_flat"] if flat else [])
 
 
 def stage_qc(p: Project, job: Job):
@@ -428,6 +520,49 @@ def stage_qc(p: Project, job: Job):
                         t.heard, t.wer = heard, w
             mark_misread(fresh)
         update(p.id, commit)
+    measure_takes(Project.load(p.id), job)
+
+
+def measure_takes(p: Project, job=None):
+    """Takes made before delivery checking existed: measure them so old episodes get the same
+    "情绪不够" check (cheap, CPU)."""
+    from . import prosody, script
+    todo = [s for s in p.segments if p.take(s) and not p.take(s).prosody and s.mode != "original"]
+    if not todo:
+        return
+    if job:
+        job.say(f"检查 {len(todo)} 句配音的情绪是否和原句一致…", 0.98)
+    vocals, _ = stems(p)
+    script.measure(p, vocals)
+    feats = {s.id: (p.take(s).id, prosody.features(media.read_mono(p.dir / p.take(s).file))) for s in todo}
+    prosody_of = {s.id: s.prosody for s in p.segments}
+
+    def commit(fresh):
+        for s in fresh.segments:
+            if not s.prosody and prosody_of.get(s.id):
+                s.prosody = prosody_of[s.id]
+            if s.id in feats:
+                t = next((t for t in s.takes if t.id == feats[s.id][0]), None)
+                if t and feats[s.id][1]:
+                    t.prosody = feats[s.id][1]
+        # arousal needs every take of the character measured first (their baseline)
+        bases = script.baselines(fresh)
+        tb = {}
+        for s in fresh.segments:
+            t = fresh.take(s)
+            if t and t.prosody:
+                tb.setdefault(s.speaker, []).append(t.prosody)
+        tb = {c: prosody.baseline(v) for c, v in tb.items()}
+        for s in fresh.segments:
+            t = fresh.take(s)
+            if s.id in feats and t and t.prosody and tb.get(s.speaker):
+                rel_t = prosody.relative(t.prosody, tb[s.speaker])
+                t.arousal = prosody.arousal(rel_t)
+                if s.prosody and "pitch" in s.prosody and bases.get(s.speaker):
+                    d = prosody.distance(prosody.relative(s.prosody, bases[s.speaker]), rel_t)
+                    t.emo_dist = -1.0 if d is None else d
+        mark_emotion(fresh)
+    update(p.id, commit)
 
 
 def mark_misread(p: Project):
@@ -464,14 +599,41 @@ def stage_render(p: Project, job: Job, kind="mkv"):
         media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], out / f"{name}.dubduo.mp4", burn=both)
     update(p.id, lambda fresh: setattr(fresh, "stage", "rendered"))
     job.say(f"已导出到 {out}")
+    if p.series_id:
+        job.say("把这集整理好的角色声音存进作品声音库…", 0.95)
+        n = sync_library(Project.load(p.id), job)
+        job.say(f"已导出到 {out}；{n} 个角色的声音已存入作品声音库")
+
+
+def sync_library(p: Project, job=None):
+    """Store every named character of this episode in the series' voice library. Returns how many."""
+    vocals, _ = stems(p)
+    done = {}
+    for c in p.characters:
+        if is_placeholder(c.name) or not any(s.speaker == c.id for s in p.segments):
+            continue
+        try:
+            item = voicelib.save_character(p, c, vocals, p.series_id)
+            done[c.id] = item["id"]
+        except ValueError as e:
+            if job:
+                job.say(f"跳过：{e}")
+
+    def fn(fresh):
+        for cid, vid in done.items():
+            if fresh.char(cid):
+                fresh.char(cid).library_id = vid
+    update(p.id, fn)
+    if p.series_id:
+        series_mod.add_to_cast(p.series_id, [c.name for c in p.characters if c.id in done])
+    return len(done)
 
 
 def stage_all(p: Project, job: Job):
-    steps = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("diarize", stage_diarize),
+    steps = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("diarize", stage_diarize), ("script", stage_script),
              ("translate", stage_translate), ("voice", stage_voice)]
-    order = ["created", "separated", "transcribed", "diarized", "translated", "voiced", "rendered"]
     for i, (name, fn) in enumerate(steps):
-        if order.index(p.stage) > i:
+        if stage_index(p.stage) > i:
             continue
         sub = _SubJob(job, i / len(steps), 1 / len(steps))
         fn(p, sub)

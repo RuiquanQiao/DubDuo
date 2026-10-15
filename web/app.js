@@ -1,8 +1,9 @@
 import { h, render } from "preact";
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
 import htm from "htm";
-import { api, fmt, syllables, FLAG_LABEL, STATUS_LABEL } from "./api.js";
+import { api, fmt, syllables, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
 import { Timeline } from "./timeline.js";
+import { ClipPicker } from "./clip.js";
 
 const html = htm.bind(h);
 
@@ -22,6 +23,7 @@ const STAGES = [
   ["separated", "分离人声", "prepare"],
   ["transcribed", "日语识别", "transcribe"],
   ["diarized", "区分角色", "diarize"],
+  ["scripted", "读剧本", "script"],
   ["translated", "翻译", "translate"],
   ["voiced", "配音", "voice"],
   ["rendered", "导出", "render"],
@@ -82,25 +84,140 @@ function SetupCheck({ openSettings }) {
 
 function Home({ openSettings }) {
   const [list, setList] = useState(null);
-  const [creating, setCreating] = useState(false);
-  const load = () => api.get("/api/projects").then(setList);
-  useEffect(() => { load(); }, []);
+  const [series, setSeries] = useState([]);
+  const [ver, setVer] = useState(null);
+  const [creating, setCreating] = useState(null); // null | {series_id}
+  const [managing, setManaging] = useState(null); // series id
+  const load = () => { api.get("/api/projects").then(setList); api.get("/api/series").then(setSeries); };
+  useEffect(() => { load(); api.get("/api/version").then(setVer); }, []);
   const stageName = (st) => (STAGES.find((s) => s[0] === st) || [, "新建"])[1];
+  const card = (p) => {
+    const vers = [p.created_with, ...(p.voice_versions || [])].filter((v) => v !== undefined);
+    const old = ver && vers.some((v) => verOld(v, ver.version));
+    return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
+      <b>${p.episode ? html`<span class="faint">${p.episode} · </span>` : ""}${p.name}</b>
+      <div class="dim">${fmt(p.duration)} · ${p.lines} 句</div>
+      <div class="row"><span class="pill ${p.stage === "rendered" ? "ok" : "blue"}">${stageName(p.stage)}</span>
+        ${old && html`<span class="pill warn" title="有部分内容是旧版本做的；打开后可以看哪些、以及之后改进了什么">${verName(p.voice_versions?.[0] || p.created_with)} 做的</span>`}</div>
+    </div>`;
+  };
+  const loose = (list || []).filter((p) => !p.series_id || !series.find((s) => s.id === p.series_id));
   return html`<div class="home">
-    <h1>你的配音项目</h1>
-    <div class="dim">选一个视频，DubDuo 会把对白翻成英文，并尽量保留原配音演员的声线和表演。每一句都能单独改。</div>
+    <div class="row"><h1 class="grow">你的配音项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}</div>
+    <div class="dim">选一个视频，DubDuo 会把对白翻成英文，并尽量保留原配音演员的声线和表演。每一句都能单独改。同一部动漫的各集放进一个「作品」，角色声音、名字、术语会跨集共用。</div>
     <${SetupCheck} openSettings=${openSettings}/>
     <div class="cards">
-      <div class="card new" onClick=${() => setCreating(true)}><div style="font-size:26px">＋</div>新建项目</div>
-      ${(list || []).map((p) => html`
-        <div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
-          <b>${p.name}</b>
-          <div class="dim">${fmt(p.duration)} · ${p.lines} 句</div>
-          <div><span class="pill ${p.stage === "rendered" ? "ok" : "blue"}">${stageName(p.stage)}</span></div>
-        </div>`)}
+      <div class="card new" onClick=${() => setCreating({})}><div style="font-size:26px">＋</div>新建项目</div>
     </div>
-    ${creating && html`<${NewProject} onClose=${() => setCreating(false)}/>`}
+    ${series.map((s) => html`<div class="series">
+      <div class="series-head">
+        <h2>${s.name}</h2>
+        <span class="faint">${s.episodes.length} 集 · 声音库 ${s.voices.length} 个角色${s.cast.length ? ` · 角色表 ${s.cast.length} 人` : ""}</span>
+        <div class="grow"></div>
+        <button class="btn sm" onClick=${() => setManaging(s.id)}>作品设定 / 角色 / 声音库</button>
+      </div>
+      <div class="cards" style="margin-top:10px">
+        ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
+        <div class="card new" onClick=${() => setCreating({ series_id: s.id })}><div style="font-size:20px">＋</div>加一集</div>
+      </div>
+    </div>`)}
+    ${loose.length > 0 && html`<div class="series">
+      <div class="series-head"><h2>${series.length ? "未归入作品" : "项目"}</h2>
+        ${series.length === 0 && html`<span class="faint">在新建项目时选「新作品」，同一部动漫的各集就能共用角色声音和术语。</span>`}</div>
+      <div class="cards" style="margin-top:10px">${loose.map(card)}</div>
+    </div>`}
+    ${creating && html`<${NewProject} preset=${creating} series=${series} onClose=${() => setCreating(null)}/>`}
+    ${managing && html`<${SeriesPanel} sid=${managing} onClose=${() => { setManaging(null); load(); }}/>`}
   </div>`;
+}
+
+// ======================================================================= Series (作品)
+
+function SeriesPanel({ sid, onClose }) {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState("");
+  useEffect(() => { api.get(`/api/series/${sid}`).then(setS).catch((e) => toast(e.message, true)); }, [sid]);
+  if (!s) return null;
+  const upd = (k, v) => setS({ ...s, [k]: v });
+  const rowEdit = (k, i, field, v) => { const r = [...s[k]]; r[i] = { ...r[i], [field]: v }; upd(k, r); };
+  const save = async () => {
+    try {
+      await api.patch(`/api/series/${sid}`, { name: s.name, context: s.context, honorifics: s.honorifics,
+        cast: s.cast.filter((c) => c.name), glossary: s.glossary.filter((g) => g.src && g.tgt) });
+      toast("已保存"); onClose();
+    } catch (e) { toast(e.message, true); }
+  };
+  const suggestCast = async () => {
+    setBusy("cast");
+    try { const r = await api.post(`/api/series/${sid}/cast/suggest`); upd("cast", [...s.cast, ...r.cast]); toast(r.cast.length ? `AI 列出 ${r.cast.length} 个角色，检查后保存` : "AI 不认识这部作品，可以手动添加"); }
+    catch (e) { toast(e.message, true); }
+    setBusy("");
+  };
+  const voice = async (v, act) => {
+    if (act === "play") return new Audio(`/api/library/${v.id}/sample?t=${Date.now()}`).play();
+    if (act === "del" && confirm(`从声音库删除「${v.name}」？（已经配好的音不受影响）`)) {
+      await api.del(`/api/library/${v.id}`); setS(await api.get(`/api/series/${sid}`));
+    }
+    if (act === "rename") {
+      const name = prompt("改名为", v.name);
+      if (name) { await api.patch(`/api/library/${v.id}`, { name }); setS(await api.get(`/api/series/${sid}`)); }
+    }
+  };
+  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal" style="width:min(900px,96vw)">
+      <header>作品：${s.name}<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <div class="body">
+        <div class="row">
+          <label class="field grow">作品名<input type="text" value=${s.name} onInput=${(e) => upd("name", e.target.value)}/></label>
+          <label class="field">日语敬称（新加的集默认）
+            <select value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
+              <option value="keep">保留</option><option value="adapt">意译</option><option value="drop">去掉</option></select></label>
+        </div>
+        <label class="field">作品设定（每集翻译、读剧本时都会带上）
+          <textarea rows="3" value=${s.context} onInput=${(e) => upd("context", e.target.value)} placeholder="例：咒术回战第二季。怀玉篇是五条、夏油的高专时期回忆。"></textarea></label>
+
+        <div class="section-title">角色表 · AI 给角色认名字时会从这里挑，并按这里的说话风格翻译</div>
+        <div class="table">
+          ${s.cast.map((c, i) => html`<div class="row">
+            <input type="text" style="width:140px" value=${c.name} placeholder="英文名（显示用）" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
+            <input type="text" style="width:110px" value=${c.ja || ""} placeholder="日文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
+            <input type="text" class="grow" value=${c.notes || ""} placeholder="说话风格：自称、语气、口癖" onInput=${(e) => rowEdit("cast", i, "notes", e.target.value)}/>
+            <button class="btn sm ghost" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}>✕</button></div>`)}
+        </div>
+        <div class="row">
+          <button class="btn sm" onClick=${() => upd("cast", [...s.cast, { name: "", ja: "", notes: "" }])}>＋ 添加角色</button>
+          <button class="btn sm" disabled=${!!busy} onClick=${suggestCast}>${busy === "cast" ? "AI 回忆中…" : "✨ 让 AI 列出这部作品的主要角色"}</button>
+          <span class="hint">每集导出时，认好名字的角色会自动加进来。</span>
+        </div>
+
+        <div class="section-title">声音库 · 从各集收集的原声片段，配音时可以跨集挑参考</div>
+        ${s.voices.length === 0 ? html`<div class="hint">还没有。一集整理好角色名字后，导出时会自动存入；也可以在编辑器的角色面板里手动「存入声音库」。</div>`
+          : html`<div class="table">${s.voices.map((v) => html`<div class="row">
+              <button class="btn sm ghost" onClick=${() => voice(v, "play")} title="听几句">▶</button>
+              <b style="width:140px">${v.name}</b>
+              <span class="faint grow">${v.clips} 个片段 · 来自 ${(v.episodes || []).length || 1} 集 · 声纹基于 ${v.n} 句</span>
+              <button class="btn sm ghost" onClick=${() => voice(v, "rename")}>改名</button>
+              <button class="btn sm ghost" onClick=${() => voice(v, "del")}>删除</button></div>`)}</div>`}
+
+        <div class="section-title">术语表（所有集共用；某一集自己的术语表优先）</div>
+        <div class="table">
+          ${s.glossary.map((g, i) => html`<div class="row">
+            <input type="text" value=${g.src} placeholder="日语" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
+            <input type="text" value=${g.tgt} placeholder="英文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
+            <input type="text" class="grow" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}/>
+            <button class="btn sm ghost" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}>✕</button></div>`)}
+        </div>
+        <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>
+
+        <div class="section-title">各集</div>
+        <div class="table">${s.episodes.map((e) => html`<div class="row"><a href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode || "?"} · ${e.name}</a>
+          <span class="faint">${e.lines} 句 · ${verName(e.created_with)}</span></div>`)}</div>
+        <div class="row"><button class="btn sm ghost" onClick=${async () => {
+          if (confirm(`解散作品「${s.name}」？各集会变成独立项目，声音库片段保留。`)) { await api.del(`/api/series/${sid}`); onClose(); }
+        }}>解散这个作品</button></div>
+      </div>
+      <footer><button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
+    </div></div>`;
 }
 
 // ======================================================================= New project
@@ -146,61 +263,73 @@ function WebFileBrowser({ value, onPick, accept = "video" }) {
   </div>`;
 }
 
-const parseTime = (s) => {
-  if (!s) return 0;
-  const p = String(s).split(":").map(Number);
-  return p.reduce((a, b) => a * 60 + b, 0);
-};
-
-function NewProject({ onClose }) {
+function NewProject({ onClose, preset = {}, series = [] }) {
   const [src, setSrc] = useState("");
   const [info, setInfo] = useState(null);
-  const [f, setF] = useState({ name: "", start: "", duration: "05:00", audio_stream: 0, sub_ja: "", sub_ref: "", sub_ref_stream: null, honorifics: "keep", context: "", purpose: "private" });
+  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", sub_ref: "", sub_ref_stream: null, honorifics: "keep", context: "", purpose: "private",
+    series_id: preset.series_id || "", new_series: "", episode: "" });
+  const [range, setRange] = useState(null); // {start, end, skip}
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target ? e.target.value : e });
+  const inSeries = series.find((s) => s.id === f.series_id);
   useEffect(() => {
     if (!src) return;
-    setInfo(null);
+    setInfo(null); setRange(null);
     api.get("/api/probe?path=" + encodeURIComponent(src)).then((i) => {
       setInfo(i);
+      setRange({ start: 0, end: i.duration, skip: [] });
       const en = i.subtitles.find((s) => s.lang === "eng");
       const ja = i.sidecars.find((x) => /\.(ass|srt)$/i.test(x));
       setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, "").slice(0, 60), sub_ref_stream: en ? en.index : null,
-        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja && !en ? ja : "" }));
+        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja && !en ? ja : "",
+        series_id: f.series_id || i.series_guess || "", episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));
   }, [src]);
   const go = async () => {
     setBusy(true);
     try {
-      const r = await api.post("/api/projects", { ...f, source: src, start: parseTime(f.start), duration: parseTime(f.duration), sub_ref_stream: f.sub_ref_stream === "" ? null : f.sub_ref_stream });
+      const whole = range.start <= 0.05 && range.end >= info.duration - 0.05;
+      const body = { ...f, source: src, start: range.start, duration: whole ? 0 : range.end - range.start, skip: range.skip,
+        sub_ref_stream: f.sub_ref_stream === "" ? null : f.sub_ref_stream, series_id: f.series_id === "__new__" ? "" : f.series_id,
+        new_series: f.series_id === "__new__" ? f.new_series || f.name : "" };
+      if (inSeries) delete body.honorifics; // the series decides
+      const r = await api.post("/api/projects", body);
       location.hash = "p/" + encodeURIComponent(r.project.id);
       onClose();
     } catch (e) { toast(e.message, true); setBusy(false); }
   };
+  const minutes = range ? (range.end - range.start - range.skip.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, range.end) - Math.max(a, range.start)), 0)) / 60 : 0;
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal">
-      <header>新建配音项目<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+    <div class="modal" style="width:min(940px,96vw)">
+      <header>新建配音项目${inSeries ? html`<span class="faint">　· ${inSeries.name}</span>` : ""}<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
       <div class="body">
         <div class="section-title">1 · 选择视频</div>
         <${FileBrowser} value=${src} onPick=${setSrc}/>
         ${src && !info && html`<div class="dim">读取视频信息…</div>`}
         ${info && html`
-          <div class="section-title">2 · 范围与轨道</div>
+          <div class="section-title">2 · 属于哪部作品</div>
           <div class="row">
+            <label class="field" style="width:240px">作品（同一部动漫的各集共用角色声音和术语）
+              <select value=${f.series_id} onChange=${set("series_id")}>
+                <option value="">不归入作品（单独一个视频）</option>
+                ${series.map((s) => html`<option value=${s.id}>${s.name}（已有 ${s.episodes.length} 集）</option>`)}
+                <option value="__new__">＋ 新作品…</option>
+              </select></label>
+            ${f.series_id === "__new__" && html`<label class="field grow">新作品名<input type="text" placeholder="例：咒术回战" value=${f.new_series} onInput=${set("new_series")}/></label>`}
+            <label class="field" style="width:110px">第几集<input type="text" placeholder="S02E01" value=${f.episode} onInput=${set("episode")}/></label>
             <label class="field grow">项目名<input type="text" value=${f.name} onInput=${set("name")}/></label>
           </div>
-          <div class="row">
-            <label class="field">从（分:秒）<input type="text" placeholder="00:00" value=${f.start} onInput=${set("start")} style="width:110px"/></label>
-            <label class="field">时长（分:秒，留空=整集）<input type="text" value=${f.duration} onInput=${set("duration")} style="width:110px"/></label>
-            <span class="hint" style="align-self:flex-end">全片 ${fmt(info.duration)}。先做一小段试效果最快：5 分钟片段在 6GB 显卡上大约 15–25 分钟出完。</span>
-          </div>
+          ${inSeries && html`<div class="hint">「${inSeries.name}」的声音库里有 ${inSeries.voices.length} 个角色：${inSeries.voices.map((v) => v.name).join("、") || "还没有"}。听得出来的会自动认出并命名。</div>`}
+          <div class="section-title">3 · 要配哪一段</div>
+          <${ClipPicker} path=${src} info=${info} stream=${f.audio_stream} value=${range} onChange=${setRange}/>
+          <div class="hint">约 ${minutes.toFixed(0)} 分钟。6GB 显卡大约是片长的 4–5 倍时间（整集 24 分钟约 1.5–2 小时），在后台跑，台词一出来就可以开始改。想先试效果，可以只选一小段。</div>
           <div class="row">
             <label class="field grow">原声音轨
-              <select value=${f.audio_stream} onChange=${set("audio_stream")}>
+              <select value=${f.audio_stream} onChange=${(e) => setF({ ...f, audio_stream: Number(e.target.value) })}>
                 ${info.audio.map((a, i) => html`<option value=${i}>#${i} ${a.codec_name} ${(a.tags || {}).language || ""} ${(a.tags || {}).title || ""}</option>`)}
               </select></label>
           </div>
-          <div class="section-title">3 · 字幕（可选，但很有用）</div>
+          <div class="section-title">4 · 字幕（可选，但很有用）</div>
           <label class="field">参考译文字幕（官方英文字幕等，用来帮 AI 理解意思和统一译名；带角色名的 ASS 还能直接认出谁在说话）
             <select value=${f.sub_ref_stream ?? ""} onChange=${(e) => setF({ ...f, sub_ref_stream: e.target.value === "" ? null : Number(e.target.value) })}>
               <option value="">不用内嵌字幕</option>
@@ -211,16 +340,16 @@ function NewProject({ onClose }) {
               <option value="">没有 · 用语音识别</option>
               ${info.sidecars.map((p) => html`<option value=${p}>${p.split("\\").pop()}</option>`)}
             </select></label>
-          <div class="section-title">4 · 翻译风格</div>
+          <div class="section-title">5 · 翻译风格</div>
           <div class="row">
-            <label class="field">日语敬称
+            ${!inSeries && html`<label class="field">日语敬称
               <select value=${f.honorifics} onChange=${set("honorifics")}>
                 <option value="keep">保留（Megumi-kun、Gojo-sensei）</option>
                 <option value="adapt">意译成英语语气</option>
                 <option value="drop">去掉</option>
-              </select></label>
-            <label class="field grow">作品 / 场景备注（给翻译的提示）
-              <input type="text" placeholder="例：咒术回战第二季，怀玉篇。夏油说话冷静克制。" value=${f.context} onInput=${set("context")}/></label>
+              </select></label>`}
+            <label class="field grow">${inSeries ? "这一集的备注（作品设定已经会带上）" : "作品 / 场景备注（给翻译和读剧本的提示）"}
+              <input type="text" placeholder=${inSeries ? "例：这一集是夏油离开高专的那一集" : "例：咒术回战第二季，怀玉篇。夏油说话冷静克制。"} value=${f.context} onInput=${set("context")}/></label>
           </div>
           <label class="field">用途（只记录在项目里，方便你以后自己查）
             <select value=${f.purpose} onChange=${set("purpose")}>
@@ -231,9 +360,9 @@ function NewProject({ onClose }) {
           <div class="hint">配音里会加一个人耳听不到的 AI 水印（可在设置里关掉）。公开发布 AI 克隆的声音前，请先确认你有权这么做。</div>`}
       </div>
       <footer>
-        <span class="hint grow">创建后会自动跑完：分离人声 → 识别 → 区分角色 → 翻译 → 配音。中途随时可以开始改。</span>
+        <span class="hint grow">创建后会自动跑完：分离人声 → 识别 → 区分角色 → 读剧本（认名字、标情绪）→ 翻译 → 配音。中途随时可以开始改。</span>
         <button class="btn" onClick=${onClose}>取消</button>
-        <button class="btn primary" disabled=${!info || busy} onClick=${go}>${busy ? "创建中…" : "开始"}</button>
+        <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? "创建中…" : "开始"}</button>
       </footer>
     </div></div>`;
 }
@@ -320,9 +449,11 @@ function useProject(pid) {
   const [merge, setMerge] = useState([]);
   const [hist, setHist] = useState({ undo: "", redo: "" });
   const [report, setReport] = useState({});
+  const [extra, setExtra] = useState({ versions: null, series: null, arousal: {} });
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
     setP(r.project); setJobs(r.jobs); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
+    setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {} });
     return r;
   }, [pid]);
   useEffect(() => { load().catch((e) => toast(e.message, true)); }, [load]);
@@ -332,11 +463,12 @@ function useProject(pid) {
     const id = setInterval(() => load().catch(() => {}), 1500);
     return () => clearInterval(id);
   }, [active && active.id, load]);
-  return { p, setP, jobs, active, load, rate, merge, hist, setHist, report };
+  return { p, setP, jobs, active, load, rate, merge, hist, setHist, report, ...extra };
 }
 
 function Editor({ pid }) {
-  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report } = useProject(pid);
+  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal } = useProject(pid);
+  const [showChanges, setShowChanges] = useState(false);
   const [sel, setSel] = useState(null);
   const [listen, setListen] = useState("dub"); // dub | orig
   const [subs, setSubs] = useState(localStorage.subs || "both"); // both | tgt | src | none
@@ -476,7 +608,9 @@ function Editor({ pid }) {
     issues: segs.filter((s) => s.flags.some((f) => f !== "short")).length,
     untranslated: segs.filter((s) => !s.tgt).length,
   };
-  const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? s.flags.some((f) => f !== "short") : filter === "untranslated" ? !s.tgt : s.speaker === filter));
+  const oldIds = new Set(versions ? [...versions.old_voice, ...versions.old_text] : []);
+  const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? s.flags.some((f) => f !== "short") : filter === "untranslated" ? !s.tgt
+    : filter === "old" ? oldIds.has(s.id) : s.speaker === filter));
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
@@ -484,19 +618,31 @@ function Editor({ pid }) {
 
   return html`<div class="editor">
     <div class="stagebar">
-      ${STAGES.map(([st, label, stage], i) => html`
-        <button class=${"stage " + (stageIdx > i ? "done" : stageIdx === i ? "cur" : "")} title="点击单独重跑这一步（锁定的句子不会被覆盖）"
+      ${STAGES.map(([st, label, stage], i) => {
+        // projects from before script reading went straight past it
+        const done = stageIdx > i && (stage !== "script" || p.segments.some((s) => s.direction && s.direction.emotion));
+        return html`<button class=${"stage " + (done ? "done" : stageIdx === i ? "cur" : "")}
+          title=${stage === "script" ? "AI 通读整集台词：给角色认名字，标出每句的情绪、语气和对谁说" : "点击单独重跑这一步（锁定的句子不会被覆盖）"}
           disabled=${!!active} onClick=${() => run(stage, stage === "voice" ? { regenerate: false } : {})}>
-          ${stageIdx > i ? "✓" : i + 1} ${label}</button>`)}
+          ${done ? "✓" : i + 1} ${label}</button>`;
+      })}
       <div class="grow"></div>
       <button class="btn sm ghost" disabled=${!hist.undo} onClick=${() => undoRedo("undo")} title=${hist.undo ? `撤销（Ctrl+Z）：${hist.undo}` : "没有可撤销的操作"}>↶ 撤销</button>
       <button class="btn sm ghost" disabled=${!hist.redo} onClick=${() => undoRedo("redo")} title=${hist.redo ? `重做（Ctrl+Y）：${hist.redo}` : "没有可重做的操作"}>↷ 重做</button>
-      <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load}/>
+      <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load} series=${series}/>
       <button class="btn" disabled=${!!active || !hasDub} onClick=${() => run("render", { kind: "all" })}>⤓ 导出视频</button>
     </div>
     ${active && html`<div class="jobbar"><div class="progress"><i style=${{ width: (active.progress * 100).toFixed(0) + "%" }}></i></div>
       <span>${active.message}</span><span class="faint">（可以一边改已完成的句子）</span></div>`}
     ${!active && jobs.at(-1)?.status === "error" && html`<div class="jobbar" style="color:var(--bad)">上一步出错：${jobs.at(-1).error}</div>`}
+    ${versions && (versions.old_voice.length > 0 || versions.old_text.length > 0) && html`<div class="banner">
+      <span>这集有 ${versions.old_voice.length ? `${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? `${versions.old_text.length} 句翻译` : ""}是旧版本（${versions.used.filter((v) => verOld(v, versions.current)).map(verName).join("、")}）做的，当前是 ${verName(versions.current)}。听到的问题可能新版本已经改进了。</span>
+      <button class="btn sm" onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起" : "之后改进了什么"}</button>
+      <button class="btn sm" onClick=${() => setFilter("old")}>只看这些句子</button>
+      ${versions.old_voice.length > 0 && html`<button class="btn sm" disabled=${!!active} title="锁定的句子不动；旧的配音版本会保留，可以在每句里切回去对比"
+        onClick=${() => confirm(`用 ${verName(versions.current)} 重新配这 ${versions.old_voice.length} 句？（每句都会保留旧版本，可以对比）`) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>用新版本重配</button>`}
+      ${showChanges && html`<div style="flex-basis:100%">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
+    </div>`}
 
     <div class="left">
       <div class="player">
@@ -523,8 +669,10 @@ function Editor({ pid }) {
         <span class="faint" style="font-size:11px"><span class="kbd">↑↓</span> 选句 <span class="kbd">Enter</span> 试听 <span class="kbd">O</span> 原声 <span class="kbd">Tab</span> 切换</span>
       </div>
       <div class="inspector">
-        ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}/>`
-              : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
+        ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}
+                arousal=${arousal} versions=${versions}/>`
+              : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
+                onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
       </div>
     </div>
 
@@ -533,6 +681,7 @@ function Editor({ pid }) {
         <button class="btn sm ${filter === "all" ? "on" : ""}" onClick=${() => setFilter("all")}>全部 ${counts.all}</button>
         <button class="btn sm ${filter === "issues" ? "on" : ""}" onClick=${() => setFilter("issues")}>⚠ 需要看 ${counts.issues}</button>
         ${counts.untranslated > 0 && html`<button class="btn sm ${filter === "untranslated" ? "on" : ""}" onClick=${() => setFilter("untranslated")}>未翻译 ${counts.untranslated}</button>`}
+        ${oldIds.size > 0 && html`<button class="btn sm ${filter === "old" ? "on" : ""}" onClick=${() => setFilter("old")} title="旧版本做的翻译或配音">旧版本 ${oldIds.size}</button>`}
         ${p.characters.map((c) => html`<button class="btn sm ${filter === c.id ? "on" : ""}" onClick=${() => setFilter(c.id)}><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
       </div>
       <div class="list">
@@ -562,6 +711,14 @@ function Editor({ pid }) {
   </div>`;
 }
 
+function EmoTag({ d }) {
+  if (!d || !d.emotion) return null;
+  const [label, color] = EMOTION[d.emotion] || [d.emotion, "#9aa1b1"];
+  const dl = d.delivery && d.delivery !== "normal" ? " · " + (DELIVERY[d.delivery] || d.delivery) : "";
+  return html`<span class="emo" style=${{ color, borderColor: color + "66" }} title=${[d.note, d.to && "对 " + d.to + " 说", d.by === "user" ? "你改过" : "AI 读剧本标的"].filter(Boolean).join(" · ")}>
+    ${label}${"!".repeat(Math.max(0, (d.intensity || 0) - 1))}${dl}</span>`;
+}
+
 const takeStale = (s) => { const t = s.takes.find((t) => t.id === s.take_id); return t && t.speaker && t.speaker !== s.speaker; };
 
 function LineRow({ s, n, c, sel, playing, picked, onClick }) {
@@ -581,6 +738,7 @@ function LineRow({ s, n, c, sel, playing, picked, onClick }) {
         ${s.takes.length > 1 && html`<span class="pill">${s.takes.length} 个版本</span>`}
         ${takeStale(s) && !kept && html`<span class="pill bad" title="改了说话人，现在的配音还是用原来那个角色的声音生成的">换了角色·需重配</span>`}
         ${s.note && html`<span class="pill blue" title=${s.note}>译注</span>`}
+        <${EmoTag} d=${s.direction}/>
       </div>
     </div>
   </div>`;
@@ -598,7 +756,35 @@ const QUICK = [
   "这里有双关/梗，换个英语里也成立的说法",
 ];
 
-function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP }) {
+function Direction({ p, seg, patchSeg, arousal }) {
+  const d = seg.direction || {};
+  const [note, setNote] = useState(d.note || "");
+  const [to, setTo] = useState(d.to || "");
+  const set = (patch) => patchSeg(seg.id, { direction: { emotion: "neutral", intensity: 1, delivery: "normal", to, note, ...d, ...patch } });
+  const loud = arousal == null ? null : arousal >= 1.5 ? "原声明显提高了嗓门" : arousal >= 0.7 ? "原声比平时激动" : arousal <= -0.7 ? "原声比平时轻、低" : "原声是这个角色平时的状态";
+  return html`<div class="box">
+    <h4>表演 <span class="faint">${d.emotion ? (d.by === "user" ? "你改过" : "AI 读剧本标的，可以改") : "还没读剧本"}</span>
+      <div class="grow"></div>${loud && html`<span class="faint" title=${"按音高、音高起伏、明亮度测的，和这个角色自己的其他台词比：" + arousal}>📈 ${loud}</span>`}</h4>
+    <div class="row" style="flex-wrap:wrap">
+      <label class="field">情绪
+        <select value=${d.emotion || ""} onChange=${(e) => set({ emotion: e.target.value })}>
+          ${!d.emotion && html`<option value="">—</option>`}
+          ${Object.entries(EMOTION).map(([k, [l]]) => html`<option value=${k}>${l}</option>`)}</select></label>
+      <label class="field">强度
+        <select value=${d.intensity ?? 1} onChange=${(e) => set({ intensity: Number(e.target.value) })}>
+          ${["0 平", "1 轻", "2 明显", "3 极强"].map((l, i) => html`<option value=${i}>${l}</option>`)}</select></label>
+      <label class="field">怎么说
+        <select value=${d.delivery || "normal"} onChange=${(e) => set({ delivery: e.target.value })}>
+          ${Object.entries(DELIVERY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
+      <label class="field" style="width:110px">对谁说<input type="text" value=${to} onInput=${(e) => setTo(e.target.value)} onBlur=${() => to !== (d.to || "") && set({ to })}/></label>
+      <label class="field grow">表演提示<input type="text" value=${note} placeholder="例：强忍怒气、压低声音" onInput=${(e) => setNote(e.target.value)} onBlur=${() => note !== (d.note || "") && set({ note })}/></label>
+    </div>
+    ${d.speaker_hint && html`<div class="hint" style="color:var(--warn)">读剧本时觉得：从台词内容看，这句可能是「${d.speaker_hint}」说的（只是提示，没有改说话人）。</div>`}
+    <div class="hint">翻译会按这里的情绪和语气措辞、加标点（配音是照着文字念的）。改了以后点「重译」才生效。配音的情绪主要来自这一句的日语原声；想换情绪，可以在下面「情绪参考用哪一句」换一句。</div>
+  </div>`;
+}
+
+function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
   const [src, setSrc] = useState(seg.src);
   const [tgt, setTgt] = useState(seg.tgt);
   const [instr, setInstr] = useState("");
@@ -693,6 +879,8 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
       </div>
     </div>
 
+    <${Direction} p=${p} seg=${seg} patchSeg=${patchSeg} arousal=${arousal[seg.id]}/>
+
     <div class="box">
       <h4>让 AI 改这一句 ${thinking && html`<span class="faint">思考中…</span>`}</h4>
       <div class="row">
@@ -730,6 +918,7 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
           ${p.segments.filter((s) => s.speaker === seg.speaker && s.id !== seg.id).map((s) => html`<option value=${s.id}>${fmt(s.start)} ${s.src.slice(0, 24)}</option>`)}
         </select></label>`}
       ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听听到的是「${take.heard}」，和台词对不上。可以 ×3 多生成几个版本挑，或者把台词改简单一点。</div>`}
+      ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句明显很激动，这个版本听起来平淡得多。可以 ×3 多生成几个（会自动挑情绪最接近的），或者在「情绪参考用哪一句」里换一句同样激动的。</div>`}
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
@@ -737,6 +926,8 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
           <span class="grow" title=${t.text}>${t.text.slice(0, 48)}</span>
           <span class="pill">${t.mode === "performance" ? "带情绪" : "音色"}</span>
           <span class="pill" title="和角色声纹的相似度">像 ${(t.similarity * 100).toFixed(0)}%</span>
+          ${(() => { const c = emoCompare(arousal[seg.id], t.arousal); return c && html`<span class=${"pill " + c[1]} title=${`测出来的语气：原句 ${arousal[seg.id] > 0 ? "+" : ""}${arousal[seg.id]}，这个版本 ${t.arousal > 0 ? "+" : ""}${t.arousal}（越高越激动，0 = 这个角色平时的样子）`}>${c[0]}</span>`; })()}
+          ${versions && verOld(t.ver, versions.current) && html`<span class="pill warn" title="旧版本生成的">${verName(t.ver)}</span>`}
           ${t.wer >= 0 && html`<span class=${"pill " + (t.wer > 0.35 ? "bad" : "ok")} title=${"回听听到的是：" + t.heard}>${t.wer > 0.35 ? "念错?" : "念对"}</span>`}
           <span class="mono faint">${t.duration.toFixed(2)}s</span>
         </div>`)}
@@ -777,7 +968,7 @@ function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, 
 
 // ---------------------------------------------------------------------- Overview (no line selected)
 
-function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump }) {
+function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
   useEffect(() => { api.get("/api/library").then(setLib); }, []);
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
@@ -804,6 +995,8 @@ function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump 
         <div title="英配响起的时间和原声优说话时间的重合度。人类配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
         <div title="用英语识别回听配音，和台词对不上的句子（漏词、念错、被截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句念错" : "还没回听"}</div>
       </div>
+      ${report.emo_checked > 0 && html`<div class="row hint"><span>情绪检查：${report.emo_checked} 句里有 <b style=${{ color: report.emo_flat ? "var(--warn)" : "inherit" }}>${report.emo_flat}</b> 句原句很激动、配音却平淡得多。</span>
+        ${report.emo_flat > 0 && html`<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>去看</a>`}</div>`}
       <div class="row hint">
         ${report.checked < report.lines && html`<button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/qc`); load(); }}>🎧 回听检查剩下的 ${report.lines - report.checked} 句</button>`}
         <span>回听用英语语音识别听一遍每句配音，找出漏词、念错、念到一半被截断的句子。</span>
@@ -812,7 +1005,9 @@ function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump 
       <div class="hint">在右边点任意一句就能单独修改：改原文、让 AI 带着你的意见重译、重新配音、挑版本、调时间。</div>
     </div>
     <div class="box">
-      <h4>角色</h4>
+      <h4>角色 <div class="grow"></div>
+        <button class="btn sm" disabled=${busy} title="AI 通读整集台词：给还叫「角色 A」的角色认名字，并标出每句的情绪和语气"
+          onClick=${() => run("script")}>📜 读剧本：认名字、标情绪</button></h4>
       <div class="hint">
         整理顺序：① 点 ▶ 听听每个角色是谁，改好名字 ② 同一个人被拆成两个就「合并到」 ③ 在右边列表里看「说话人待确认」的句子，选中后按数字键改。
         改一句时，声音几乎一样的其他句子会跟着改。Shift / Ctrl 点击可以多选，再按数字键一起改。
@@ -835,7 +1030,13 @@ function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump 
             <input type="text" value=${c.name} style="width:120px" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
             <span class="faint">${segsOf(c.id).length} 句</span>
             ${c.library_id && html`<span class="pill ok" title="已在跨集声音库中">声音库</span>`}
+            ${c.name_source === "library" && html`<span class="pill ok" title="声音和声音库里的这个角色一致，自动命名">听出来的</span>`}
+            ${c.name_source === "ai" && html`<span class="pill blue" title=${"AI 读剧本认的：" + c.name_evidence}>AI 认的</span>
+              <button class="btn sm ghost" title="没错，确认这个名字" onClick=${() => patchChar(c.id, { confirm_name: true })}>✓</button>`}
           </div>
+          ${c.ai_name && html`<div class="row hint" style="grid-column:2/4">
+            <span title=${c.name_evidence}>AI 猜是「${c.ai_name}」${c.name_evidence ? "：" + c.name_evidence : ""}</span>
+            <button class="btn sm" onClick=${() => patchChar(c.id, { accept_ai_name: true })}>采用</button></div>`}
           <div class="row">
             <label class="row" style="gap:4px;font-size:12px" title="关掉 = 这个角色保留日语原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
             <select class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
@@ -869,10 +1070,55 @@ function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump 
       </div>
       <div class="hint">锁定（🔒）的句子在整体操作中不会被改动。</div>
     </div>
+    <${SeriesBox} p=${p} base=${base} series=${series} load=${load} busy=${busy}/>
+    ${versions && html`<div class="box"><h4>版本</h4>
+      <div class="hint">项目用 ${verName(versions.created_with)} 创建；现在的翻译和配音来自 ${versions.used.map(verName).join("、") || "—"}；当前 DubDuo ${verName(versions.current)}${versions.build ? `（${versions.build}）` : ""}。
+        每句配音、每次翻译都记录了版本，旧版本做的会在列表上方提示。</div>
+      ${versions.runs.length > 0 && html`<details><summary>最近跑过的步骤</summary>
+        ${[...versions.runs].reverse().map((r) => html`<div class="hint mono">${new Date(r.at * 1000).toLocaleString()} · ${r.stage} · ${r.ver}</div>`)}</details>`}
+    </div>`}
     <${VocabBox} p=${p} base=${base} setP=${setP} onJump=${onJump}/>
     ${(p.usage.calls || 0) > 0 && html`<div class="hint">这个项目调用翻译模型 ${p.usage.calls} 次，共 ${((p.usage.prompt_tokens || 0) / 1000).toFixed(1)}k 输入 + ${((p.usage.completion_tokens || 0) / 1000).toFixed(1)}k 输出 token。本地配音、识别不花钱。</div>`}
     ${lib.length > 0 && html`<div class="box"><h4>跨集声音库</h4><div class="chips">${lib.map((v) => html`<span class="pill">${v.name} · ${v.n} 句</span>`)}</div></div>`}
     <${ExportBox} p=${p} base=${base}/>`;
+}
+
+function SeriesBox({ p, base, series, load, busy }) {
+  const [all, setAll] = useState(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api.get("/api/series").then(setAll); }, [p.series_id]);
+  const named = p.characters.filter((c) => !/^角色 /.test(c.name) && c.name !== "新角色");
+  const move = async (sid) => {
+    let id = sid;
+    if (sid === "__new__") {
+      const name = prompt("新作品叫什么？", p.name.replace(/[\[【].*?[\]】]/g, "").slice(0, 30));
+      if (!name) return;
+      id = (await api.post("/api/series", { name })).id;
+    }
+    await api.patch(base, { series_id: id }); load();
+  };
+  const sync = async () => {
+    setSaving(true);
+    try { const r = await api.post(`${base}/library-sync`); toast(`${r.saved} 个角色的声音已存入${series ? "「" + series.name + "」的" : ""}声音库`); load(); }
+    catch (e) { toast(e.message, true); }
+    setSaving(false);
+  };
+  return html`<div class="box"><h4>作品</h4>
+    <div class="row">
+      <select value=${p.series_id || ""} onChange=${(e) => move(e.target.value)}>
+        <option value="">不归入作品</option>
+        ${(all || []).map((s) => html`<option value=${s.id}>${s.name}</option>`)}
+        <option value="__new__">＋ 新作品…</option>
+      </select>
+      ${p.series_id && html`<input type="text" style="width:90px" placeholder="第几集" value=${p.episode} onChange=${async (e) => { await api.patch(base, { episode: e.target.value }); load(); }}/>`}
+      <div class="grow"></div>
+      <button class="btn sm" disabled=${busy || saving || !named.length} onClick=${sync} title="把这集里已经有名字的角色（不是「角色 A」这种）的声纹和最清楚的原声片段存进声音库">
+        ${saving ? "存入中…" : `存入声音库（${named.length} 个角色）`}</button>
+    </div>
+    <div class="hint">${p.series_id
+      ? "同一作品的各集共用角色表、术语表和声音库：下一集能直接听出是谁；某个角色这集台词很少时，会借用其他集的原声做参考。导出时会自动存入。"
+      : "放进作品后，这集整理好的角色名字和声音能用在同一部动漫的其他集上。"}</div>
+  </div>`;
 }
 
 function VocabBox({ p, base, setP, onJump }) {
@@ -904,15 +1150,22 @@ function ExportBox({ p, base }) {
   </div>`;
 }
 
-function GlossaryButton({ p, base, setP, load }) {
+function GlossaryButton({ p, base, setP, load, series }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState(p.glossary);
   const [ctx, setCtx] = useState(p.context);
+  const [shared, setShared] = useState(!!series);
   const [suggesting, setSuggesting] = useState(false);
-  useEffect(() => { setRows(p.glossary); setCtx(p.context); }, [open]);
+  useEffect(() => { setRows(series && shared ? series.glossary : p.glossary); setCtx(p.context); }, [open, shared]);
   const save = async () => {
-    const r = await api.patch(base, { glossary: rows.filter((g) => g.src && g.tgt), context: ctx });
-    setP(r.project); setOpen(false);
+    const good = rows.filter((g) => g.src && g.tgt);
+    let r;
+    if (series && shared) {
+      const sr = await api.patch(`/api/series/${series.id}`, { glossary: good, pid: p.id });
+      r = await api.patch(base, { context: ctx });
+      r.affected = sr.affected || [];
+    } else r = await api.patch(base, { glossary: good, context: ctx });
+    setP(r.project); setOpen(false); load();
     if (r.affected.length && confirm(`术语改了，有 ${r.affected.length} 句用到这些词。现在只重译这 ${r.affected.length} 句吗？（锁定的句子不动）`)) {
       await api.post(`${base}/run/translate`, { only: r.affected });
       toast(`正在重译 ${r.affected.length} 句`);
@@ -925,6 +1178,9 @@ function GlossaryButton({ p, base, setP, load }) {
       <div class="body">
         <label class="field">作品 / 角色设定（翻译时每次都会带上）
           <textarea rows="4" value=${ctx} onInput=${(e) => setCtx(e.target.value)} placeholder="例：夏油杰：说话温和、冷静、略带讽刺，不用粗口。五条悟：轻佻、自信。"></textarea></label>
+        ${series && html`<div class="seg-toggle" style="align-self:flex-start">
+          <button class=${shared ? "on" : ""} onClick=${() => setShared(true)}>「${series.name}」所有集共用（${series.glossary.length}）</button>
+          <button class=${!shared ? "on" : ""} onClick=${() => setShared(false)}>只用于这一集（${p.glossary.length}）</button></div>`}
         <div class="section-title">人名 / 招式 / 专有名词</div>
         ${rows.map((g, i) => html`<div class="row">
           <input type="text" value=${g.src} placeholder="日语" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, src: e.target.value }; setRows(r); }}/>

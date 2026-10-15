@@ -53,8 +53,11 @@ def budget(seg, rate=DEFAULT_RATE):
 
 
 def _system(project):
-    chars = "\n".join(f"- {c.name}" for c in project.characters if c.name) or "- (unknown)"
-    gloss = "\n".join(f"- {g['src']} → {g['tgt']}" + (f" ({g['note']})" if g.get("note") else "") for g in project.glossary) or "- (none)"
+    from . import series
+    notes = {c["name"]: c.get("notes", "") for c in series.cast(project)}
+    chars = "\n".join(f"- {c.name}" + (f": {notes[c.name]}" if notes.get(c.name) else "") for c in project.characters if c.name) or "- (unknown)"
+    gloss = "\n".join(f"- {g['src']} → {g['tgt']}" + (f" ({g['note']})" if g.get("note") else "") for g in series.glossary(project)) or "- (none)"
+    story = f"\nWhat happens in this episode: {project.scene}\n" if project.scene else ""
     return f"""You are the ADR script adapter for an English dub of a Japanese anime.
 Write natural spoken English that an actor can perform, matching each line's meaning, tone, and character voice.
 
@@ -67,6 +70,9 @@ Hard rules:
 - The Japanese comes from speech recognition and may contain homophone mistakes (e.g. 樹齢 heard instead of 呪霊 in a sorcery anime). Translate what the speaker most plausibly SAID given the context, and mention the correction in "note".
 - A line may contain two speakers when someone interrupts; translate it as one line anyway.
 - If you are unsure of the meaning (pun, wordplay), still translate and explain in "note".
+- A line may come with "acting" (emotion, delivery, who it is said to) from the voice director. Word and punctuate it so
+  an actor would naturally deliver it that way: short and clipped when shouting or in pain, trailing off ("…") when
+  hesitant, "!" only when the voice is actually raised. The voice is generated from your text, so punctuation matters.
 
 Characters in this scene:
 {chars}
@@ -74,8 +80,22 @@ Characters in this scene:
 Glossary:
 {gloss}
 
-Series / scene notes: {project.context or '(none)'}
-"""
+Series / scene notes: {series.context(project) or '(none)'}
+{story}"""
+
+
+def _acting(s):
+    d = s.direction or {}
+    if not d.get("emotion"):
+        return None
+    parts = [d["emotion"] + (f" ×{d['intensity']}" if d.get("intensity") else "")]
+    if d.get("delivery") and d["delivery"] != "normal":
+        parts.append(d["delivery"])
+    if d.get("to"):
+        parts.append("to " + d["to"])
+    if d.get("note"):
+        parts.append(d["note"])
+    return ", ".join(parts)
 
 
 def _line_block(project, segs, rate):
@@ -83,6 +103,8 @@ def _line_block(project, segs, rate):
     for s in segs:
         who = project.char(s.speaker).name if project.char(s.speaker) else "?"
         row = {"id": s.id, "speaker": who, "ja": s.src, "seconds": round(s.dur, 2), "syllable_budget": budget(s, rate)}
+        if _acting(s):
+            row["acting"] = _acting(s)
         if s.ref:
             row["reference_translation"] = s.ref
         rows.append(row)
@@ -117,13 +139,14 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
 def suggest_glossary(project, limit=40):
     """Let the LLM pull out names, techniques and recurring terms so the user can fix them once."""
     import json
+    from . import series
     text = "\n".join(s.src for s in sorted(project.segments, key=lambda s: s.start) if s.src)[:12000]
-    have = {g["src"] for g in project.glossary}
+    have = {g["src"] for g in series.glossary(project)}
     user = {
         "task": "From this anime dialogue, list proper nouns that must be translated consistently: character names, "
                 "places, organisations, techniques/abilities, special terms. Give the standard English used by the official "
                 "English release / fandom if you know it. Skip common words.",
-        "series_notes": project.context,
+        "series_notes": series.context(project),
         "dialogue": text,
         "reply_format": {"terms": [{"src": "日本語", "tgt": "English", "note": "name / technique / place …"}]},
     }
@@ -141,7 +164,8 @@ def retranslate(project, seg, instruction="", n=3, rate=DEFAULT_RATE, target_syl
     want = target_syllables or budget(seg, rate)
     user = {
         "context": ctx,
-        "line": {"ja": seg.src, "current_en": seg.tgt, "seconds": round(seg.dur, 2), "syllable_budget": want, **({"reference_translation": seg.ref} if seg.ref else {})},
+        "line": {"ja": seg.src, "current_en": seg.tgt, "seconds": round(seg.dur, 2), "syllable_budget": want,
+                 **({"reference_translation": seg.ref} if seg.ref else {}), **({"acting": _acting(seg)} if _acting(seg) else {})},
         "user_instruction": instruction or "Give better alternatives.",
         "task": f"Write {n} different English versions of THIS line that follow the user instruction and fit the syllable budget. "
                 "Make them genuinely different (wording, tone, length). Put the one you recommend first.",

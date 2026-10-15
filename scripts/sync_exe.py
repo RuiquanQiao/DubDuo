@@ -59,6 +59,8 @@ def main():
     else:
         fast_sync()
     STAMP.write_text(head)
+    # the exe has no .git: tell dubduo/versions.py which commit it is running
+    (INTERNAL / "dubduo" / "_build.txt").write_text(git("rev-parse", "--short", "HEAD"), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Command line.
 
   python -m dubduo serve [--host 0.0.0.0] [--port 7860]   web UI for servers / Docker (desktop users run DubDuo.exe)
-  python -m dubduo dub VIDEO [--start 12:30] [--duration 4:00] [--sub-ja FILE] [--format mkv|mp4|all]
+  python -m dubduo dub VIDEO [--start 12:30] [--duration 4:00] [--sub-ja FILE] [--format mkv|mp4|all] [--series 咒术回战]
                                                           whole pipeline without any UI, prints progress, exports
 """
 import argparse
@@ -27,9 +27,14 @@ def serve(a):
 
 
 def dub(a):
-    from . import pipeline
+    from . import pipeline, series
     from .project import Project
-    p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, a.sub_ja or "", a.sub_ref or "", None)
+    sid = ""
+    if a.series:
+        s = next((x for x in series.all_series() if x.name == a.series), None) or series.create(a.series)
+        sid = s.id
+    p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, a.sub_ja or "", a.sub_ref or "", None,
+                        series_id=sid, episode=a.episode or "")
     p.honorifics, p.context = a.honorifics, a.context or ""
     p.save()
 
@@ -66,6 +71,8 @@ def main(argv=None):
     d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="keep")
     d.add_argument("--context", help="series / scene notes for the translator")
     d.add_argument("--format", choices=["mkv", "mp4", "all"], default="mkv")
+    d.add_argument("--series", help="series (作品) name; created if new. Episodes of one series share voices, names and glossary")
+    d.add_argument("--episode", help="episode label, e.g. S02E05 (guessed from the file name if omitted)")
     a = ap.parse_args(argv)
     if a.cmd == "dub":
         dub(a)

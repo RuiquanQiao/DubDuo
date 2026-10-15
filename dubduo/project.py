@@ -30,6 +30,10 @@ class Take:
     speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)
     heard: str = ""           # what an English ASR heard in this take (qc.py)
     wer: float = -1.0         # word error rate of `heard` vs `text`; -1 = not checked
+    emo_dist: float = -1.0    # how differently it is delivered from the original line (prosody.py); -1 = not measured
+    arousal: Optional[float] = None  # how worked up the take sounds vs the character's other takes (prosody.arousal)
+    prosody: dict = field(default_factory=dict)
+    ver: str = ""             # DubDuo version that generated it ("" = before versions were recorded → 0.1.0)
     created: float = field(default_factory=time.time)
 
 
@@ -57,6 +61,10 @@ class Segment:
     locked: bool = False      # locked lines are never overwritten by batch re-runs
     flags: list = field(default_factory=list)
     asr_conf: float = 1.0
+    # script reading (script.py): {emotion, intensity 0–3, delivery, to, note, speaker_hint, ver, by: "ai"|"user"}
+    direction: dict = field(default_factory=dict)
+    prosody: dict = field(default_factory=dict)  # measured delivery of the original line (prosody.py)
+    tgt_ver: str = ""         # version that wrote the current translation
 
     @property
     def dur(self):
@@ -75,6 +83,9 @@ class Character:
     ref_segments: list = field(default_factory=list)  # segment ids used as voice reference
     library_id: str = ""      # link to cross-project voice library entry
     dub: bool = True          # False = keep original Japanese for this character
+    name_source: str = ""     # where the name came from: "" placeholder | user | ai | library | subs
+    name_evidence: str = ""   # why the AI thinks this is the name (shown to the user)
+    ai_name: str = ""         # AI's guess when it was not confident enough to rename
 
 
 @dataclass
@@ -101,6 +112,11 @@ class Project:
     mixed_at: float = 0.0      # last time dub.m4a was rebuilt
     usage: dict = field(default_factory=dict)   # LLM tokens spent on this project {prompt_tokens, completion_tokens, calls}
     vocab: list = field(default_factory=list)   # learning mode: [{en, zh, seg, note}]
+    series_id: str = ""        # the series (作品) this episode belongs to, see series.py
+    episode: str = ""          # e.g. "S02E01"
+    created_with: str = ""     # DubDuo version that created the project ("" = 0.1.0)
+    runs: list = field(default_factory=list)    # [{stage, ver, at}] every finished stage run
+    scene: str = ""            # script reading: short summary of what happens (context for translation)
 
     # ---------- helpers ----------
     @property
@@ -135,12 +151,17 @@ class Project:
 
     @classmethod
     def from_json(cls, d):
-        d = dict(d)
-        d["characters"] = [Character(**c) for c in d.get("characters", [])]
+        d = _known(cls, d)
+        chars = []
+        for c in d.get("characters", []):
+            if "name_source" not in c:  # before name tracking: anything not "角色 X" was named by the user
+                c = dict(c, name_source="" if is_placeholder(c.get("name", "")) else "user")
+            chars.append(Character(**_known(Character, c)))
+        d["characters"] = chars
         segs = []
         for s in d.get("segments", []):
-            s = dict(s)
-            s["takes"] = [Take(**t) for t in s.get("takes", [])]
+            s = _known(Segment, s)
+            s["takes"] = [Take(**_known(Take, t)) for t in s.get("takes", [])]
             if s.get("offscreen") is False and "auto_offscreen" not in s:
                 s["offscreen"] = None  # projects before auto detection: False was just the default
             segs.append(Segment(**s))
@@ -167,6 +188,16 @@ def update(pid, fn):
         return p if r is None else r
 
 
+def _known(cls, d):
+    """Drop keys this version doesn't know (a project saved by a newer DubDuo still opens)."""
+    names = cls.__dataclass_fields__
+    return {k: v for k, v in d.items() if k in names}
+
+
+def is_placeholder(name):
+    return not name or bool(re.fullmatch(r"角色 \S{1,3}|新角色|\?", name))
+
+
 def new_id(prefix=""):
     return prefix + uuid.uuid4().hex[:8]
 
@@ -181,7 +212,10 @@ def list_projects():
     for p in sorted(PROJECTS.glob("*/project.json"), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
-            out.append({k: d[k] for k in ("id", "name", "stage", "duration", "created")} | {"lines": len(d["segments"])})
+            vers = {t.get("ver", "") for s in d["segments"] for t in s.get("takes", []) if t.get("id") == s.get("take_id")}
+            out.append({k: d[k] for k in ("id", "name", "stage", "duration", "created")} | {
+                "lines": len(d["segments"]), "series_id": d.get("series_id", ""), "episode": d.get("episode", ""), "source": d.get("source", ""),
+                "created_with": d.get("created_with", ""), "voice_versions": sorted(vers)})
         except Exception:
             continue
     return out

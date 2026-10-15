@@ -19,7 +19,7 @@ def _run(args):
 
 def probe(path):
     out = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name:stream_tags=language,title",
-                "-of", "json", str(path)])
+                "-show_chapters", "-of", "json", str(path)])
     d = json.loads(out)
     streams = d.get("streams", [])
     return {
@@ -29,7 +29,59 @@ def probe(path):
             {"index": s["index"], "lang": s.get("tags", {}).get("language", ""), "title": s.get("tags", {}).get("title", ""), "codec": s.get("codec_name")}
             for s in streams if s["codec_type"] == "subtitle"
         ],
+        "chapters": [{"start": float(c.get("start_time", 0)), "end": float(c.get("end_time", 0)), "title": c.get("tags", {}).get("title", "")}
+                     for c in d.get("chapters", [])],
     }
+
+
+# ---------------------------------------------------------------- clip picker (reads the source directly)
+
+def _bytes(args):
+    r = subprocess.run(args, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {r.stderr.decode('utf-8', 'replace')[-500:]}")
+    return r.stdout
+
+
+def _cached(kind, src, *key, ext):
+    import hashlib
+    from .paths import CACHE
+    st = Path(src).stat()
+    h = hashlib.sha1(f"{src}|{st.st_size}|{st.st_mtime}|{key}".encode()).hexdigest()[:20]
+    d = CACHE / "preview" / kind
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{h}.{ext}"
+
+
+def frame(src, t, width=320):
+    """One JPEG frame at t seconds (fast keyframe seek), cached."""
+    f = _cached("frame", src, round(t, 1), width, ext="jpg")
+    if not f.exists():
+        data = _bytes(["ffmpeg", "-v", "error", "-ss", f"{max(t, 0):.2f}", "-i", str(src), "-frames:v", "1",
+                       "-vf", f"scale={width}:-2", "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1"])
+        f.write_bytes(data)
+    return f.read_bytes()
+
+
+def snippet(src, t, dur=6.0, stream=0):
+    """A few seconds of the source's audio as WAV (to listen where a range starts / ends)."""
+    return _bytes(["ffmpeg", "-v", "error", "-ss", f"{max(t, 0):.2f}", "-t", f"{dur:.2f}", "-i", str(src), "-map", f"0:a:{stream}",
+                   "-ac", "1", "-ar", "22050", "-f", "wav", "pipe:1"])
+
+
+def envelope(src, stream=0, per_sec=2):
+    """Loudness of the whole source, per_sec values per second (0–255), cached. Shows where people talk."""
+    f = _cached("env", src, stream, per_sec, ext="json")
+    if not f.exists():
+        sr = 8000
+        raw = _bytes(["ffmpeg", "-v", "error", "-i", str(src), "-map", f"0:a:{stream}", "-ac", "1", "-ar", str(sr), "-f", "s16le", "pipe:1"])
+        x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
+        hop = sr // per_sec
+        n = len(x) // hop
+        env = np.sqrt(np.mean(x[:n * hop].reshape(n, hop) ** 2, axis=1))
+        env = (np.clip(env / (np.percentile(env, 99) + 1e-9), 0, 1) * 255).astype(int).tolist()
+        f.write_text(json.dumps({"per_sec": per_sec, "peaks": env}))
+    return json.loads(f.read_text())
 
 
 def _has_nvenc():

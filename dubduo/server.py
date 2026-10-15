@@ -8,8 +8,9 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, diarize, fit, history, media, mix, models, pipeline, settings, translate, voiceprint
-from .paths import LIBRARY, WEB
+from . import __version__, checks, fit, history, media, mix, models, pipeline, settings, translate, versions, voicelib
+from . import series as series_mod
+from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
@@ -32,8 +33,13 @@ def job_json(j):
 def system():
     gpu = models.gpu_info()
     cfg = settings.load()
-    return {"version": __version__, "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC,
+    return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC,
             "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"]}
+
+
+@app.get("/api/version")
+def version():
+    return versions.info()
 
 
 @app.get("/api/settings")
@@ -90,7 +96,40 @@ def probe(path: str):
     info = media.probe(path)
     p = Path(path)
     sidecars = sorted(str(c) for c in p.parent.iterdir() if c.suffix.lower() in (".ass", ".ssa", ".srt"))
-    return info | {"sidecars": sidecars}
+    # which series this file probably belongs to: one whose name or earlier episodes' folder matches
+    guess = ""
+    for s in series_mod.all_series():
+        if s.name and s.name.lower() in str(p).lower():
+            guess = s.id
+    if not guess:  # another episode from the same folder is already in a series
+        guess = next((x["series_id"] for x in list_projects() if x["series_id"] and Path(x["source"]).parent == p.parent), "")
+    return info | {"sidecars": sidecars, "series_guess": guess, "episode_guess": series_mod.guess_episode(p)}
+
+
+def _source(path):
+    p = Path(path)
+    if not p.is_file():
+        raise HTTPException(404, "file not found")
+    return p
+
+
+@app.get("/api/preview/frame")
+def preview_frame(path: str, t: float = 0, w: int = 320):
+    try:
+        return Response(media.frame(_source(path), t, max(80, min(w, 960))), media_type="image/jpeg",
+                        headers={"Cache-Control": "max-age=86400"})
+    except RuntimeError:
+        raise HTTPException(500, "could not read frame")
+
+
+@app.get("/api/preview/snippet")
+def preview_snippet(path: str, t: float = 0, stream: int = 0, dur: float = 6):
+    return Response(media.snippet(_source(path), t, min(dur, 15), stream), media_type="audio/wav")
+
+
+@app.get("/api/preview/envelope")
+def preview_envelope(path: str, stream: int = 0):
+    return media.envelope(_source(path), stream)
 
 
 @app.get("/api/export/{pid}")
@@ -108,9 +147,15 @@ def projects():
 
 @app.post("/api/projects")
 def create_project(data: dict = Body(...)):
+    sid = data.get("series_id") or ""
+    if data.get("new_series"):
+        sid = series_mod.create(data["new_series"], honorifics=data.get("honorifics", "keep")).id
+    skip = [(float(a), float(b)) for a, b in data.get("skip") or [] if float(b) > float(a)]
     p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
-                        int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"))
-    p.honorifics = data.get("honorifics", "keep")
+                        int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"),
+                        skip=skip, series_id=sid, episode=data.get("episode", ""))
+    if not sid or "honorifics" in data:
+        p.honorifics = data.get("honorifics", "keep")
     p.purpose = data.get("purpose", "private")
     p.context = data.get("context", "")
     p.save()
@@ -123,9 +168,29 @@ def get_project(pid: str):
     p = P(pid)
     from . import mouth, qc
     mouth.annotate(p)  # cheap; keeps the "自动" off-screen hint current for old projects too
+    from . import script
+    s = series_mod.of(p)
+    bases = script.baselines(p)
+    arousal = {x.id: script.line_arousal(x, bases) for x in p.segments if x.prosody}
     return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p),
+            "arousal": {k: v for k, v in arousal.items() if v is not None},
             "report": qc.report(p),
-            "history": history.labels(pid)}
+            "history": history.labels(pid),
+            "versions": version_report(p),
+            "series": s.to_json() if s else None}
+
+
+def version_report(p):
+    """Which versions made this project's current translations and voices, and what changed since."""
+    takes = [p.take(s) for s in p.segments if p.take(s) and s.mode != "original"]
+    old_voice = [s.id for s in p.segments if p.take(s) and s.mode != "original" and versions.older(p.take(s).ver)]
+    old_text = [s.id for s in p.segments if s.tgt and versions.older(s.tgt_ver)]
+    used = sorted({versions.base(t.ver) for t in takes} | {versions.base(s.tgt_ver) for s in p.segments if s.tgt}, key=versions.key)
+    oldest = used[0] if used else versions.VERSION
+    return {"current": versions.VERSION, "build": versions.build(), "created_with": versions.base(p.created_with), "used": used,
+            "old_voice": old_voice, "old_text": old_text,
+            "changes": [{"version": v, "notes": n} for v, n in versions.changes_since(oldest)],
+            "runs": p.runs[-12:]}
 
 
 @app.get("/api/projects/{pid}/history")
@@ -159,7 +224,7 @@ def delete_project(pid: str):
 
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, data: dict = Body(...)):
-    allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang"}
+    allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang", "series_id", "episode"}
     history.record(pid, "改项目设置")
     affected = []
 
@@ -171,6 +236,93 @@ def patch_project(pid: str, data: dict = Body(...)):
                 setattr(p, k, v)
         checks.glossary(p)
     return {"project": update(pid, fn).to_json(), "affected": affected}
+
+
+# ------------------------------------------------------------------ series (作品)
+
+def _series_json(s):
+    eps = [x for x in list_projects() if x["series_id"] == s.id]
+    voices = [voicelib.public(v) for v in voicelib.library() if v.get("series") == s.id]
+    return s.to_json() | {"episodes": sorted(eps, key=lambda x: (x["episode"], x["created"])), "voices": voices}
+
+
+@app.get("/api/series")
+def list_series():
+    return [_series_json(s) for s in series_mod.all_series()]
+
+
+@app.post("/api/series")
+def create_series(data: dict = Body(...)):
+    return _series_json(series_mod.create(data.get("name", ""), context=data.get("context", ""), honorifics=data.get("honorifics", "keep")))
+
+
+@app.get("/api/series/{sid}")
+def get_series(sid: str):
+    s = series_mod.load(sid)
+    if not s:
+        raise HTTPException(404, "series not found")
+    return _series_json(s)
+
+
+@app.patch("/api/series/{sid}")
+def patch_series(sid: str, data: dict = Body(...)):
+    s = series_mod.load(sid)
+    if not s:
+        raise HTTPException(404, "series not found")
+    old = list(s.glossary)
+    for k in ("name", "context", "glossary", "cast", "honorifics"):
+        if k in data:
+            setattr(s, k, data[k])
+    s.save()
+    out = {"series": _series_json(s)}
+    if "glossary" in data and data.get("pid"):
+        # lines of the episode being edited that use a changed term (offered for re-translation)
+        p = P(data["pid"])
+        out["affected"] = checks.affected_by_glossary(p, old, data["glossary"])
+        update(p.id, checks.glossary)
+    return out
+
+
+@app.delete("/api/series/{sid}")
+def delete_series(sid: str):
+    """Removes the series grouping only; episodes stay (as standalone projects), voice clips stay."""
+    for x in list_projects():
+        if x["series_id"] == sid:
+            update(x["id"], lambda p: setattr(p, "series_id", ""))
+    series_mod.delete(sid)
+    return {"ok": True}
+
+
+@app.post("/api/series/{sid}/cast/suggest")
+def suggest_cast(sid: str):
+    """Ask the LLM for the series' main characters (name, Japanese spelling, how they talk)."""
+    import json as _json
+
+    from . import llm
+    s = series_mod.load(sid)
+    if not s:
+        raise HTTPException(404)
+    user = {"task": f"List the main recurring characters of the anime 「{s.name}」. For each: the name as the official English release "
+                    "writes it, the Japanese spelling, and one short line in Chinese on how they talk (pronoun, tone, speech habits) "
+                    "for a dub translator. Up to 25 characters. If you don't know the series, return an empty list.",
+            "series_notes": s.context,
+            "reply_format": {"cast": [{"name": "Gojo", "ja": "五条悟", "notes": "自称「僕」，轻佻自信，爱开玩笑"}]}}
+    try:
+        res = llm.chat([{"role": "user", "content": _json.dumps(user, ensure_ascii=False)}], temperature=0.2)
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+    cast = res.get("cast", []) if isinstance(res, dict) else res
+    have = {c["name"] for c in s.cast}
+    return {"cast": [{"name": str(c["name"]), "ja": str(c.get("ja", "")), "notes": str(c.get("notes", ""))}
+                     for c in cast if isinstance(c, dict) and c.get("name") and c["name"] not in have]}
+
+
+@app.post("/api/projects/{pid}/library-sync")
+def library_sync(pid: str):
+    """Store every named character of this episode in the voice library (the series' if it has one)."""
+    p = P(pid)
+    n = pipeline.sync_library(p)
+    return {"saved": n, "project": P(pid).to_json()}
 
 
 @app.post("/api/projects/{pid}/glossary/suggest")
@@ -252,6 +404,7 @@ STAGES = {
     "prepare": pipeline.stage_prepare,
     "transcribe": pipeline.stage_transcribe,
     "diarize": pipeline.stage_diarize,
+    "script": pipeline.stage_script,
     "translate": pipeline.stage_translate,
     "voice": pipeline.stage_voice,
     "mix": pipeline.stage_mix,
@@ -267,7 +420,7 @@ def run_stage(pid: str, stage: str, data: dict = Body(default={})):
         raise HTTPException(400, "unknown stage")
     P(pid)
     fn = STAGES[stage]
-    kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text")}
+    kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text", "names")}
     job = pipeline.submit(pid, stage, lambda j: fn(Project.load(pid), j, **kwargs))
     return job.to_json()
 
@@ -282,7 +435,7 @@ def get_job(jid: str):
 
 # ------------------------------------------------------------------ segments
 
-SEG_FIELDS = {"start", "end", "speaker", "src", "tgt", "note", "perf_ref", "mode", "offset", "locked", "offscreen", "take_id", "flags"}
+SEG_FIELDS = {"start", "end", "speaker", "src", "tgt", "note", "perf_ref", "mode", "offset", "locked", "offscreen", "take_id", "flags", "direction"}
 
 
 @app.patch("/api/projects/{pid}/segments/{sid}")
@@ -298,6 +451,10 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
         if "src" in data:
             s.flags = [f for f in s.flags if f != "asr_low"]
             s.asr_conf = 1.0
+        if "direction" in data:
+            s.direction = dict(data["direction"] or {}, by="user", ver=versions.stamp())
+        if "tgt" in data:
+            s.tgt_ver = versions.stamp()
         if "speaker" in data:
             s.flags = [f for f in s.flags if f != "speaker_guess"]
             s.speaker_confirmed = True
@@ -321,7 +478,7 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
 def _seg_label(data):
     for k, label in (("speaker", "改说话人"), ("confirm_speaker", "确认说话人"), ("src", "改日语原文"), ("tgt", "改英文台词"), ("take_id", "换配音版本"),
                      ("locked", "锁定/解锁"), ("start", "改起点"), ("end", "改终点"), ("offset", "微调配音位置"), ("speed", "改语速"),
-                     ("mode", "改配音方式"), ("offscreen", "改画外音设置")):
+                     ("mode", "改配音方式"), ("offscreen", "改画外音设置"), ("direction", "改情绪/语气")):
         if k in data:
             return label
     return "修改句子"
@@ -488,6 +645,10 @@ def patch_character(pid: str, cid: str, data: dict = Body(...)):
         for k in ("name", "color", "dub", "ref_segments"):
             if k in data:
                 setattr(c, k, data[k])
+        if "name" in data or data.get("confirm_name"):
+            c.name_source, c.ai_name = "user", ""  # the user's word is final; script reading won't rename it again
+        if data.get("accept_ai_name") and c.ai_name:
+            c.name, c.name_source, c.ai_name = c.ai_name.split("（")[0], "user", ""
     return {"project": update(pid, fn).to_json()}
 
 
@@ -495,7 +656,9 @@ def patch_character(pid: str, cid: str, data: dict = Body(...)):
 def add_character(pid: str, data: dict = Body(...)):
     history.record(pid, "添加角色")
     def fn(p):
-        p.characters.append(Character(id=new_id("c"), name=data.get("name", "新角色"), color=PALETTE[len(p.characters) % len(PALETTE)]))
+        name = data.get("name", "新角色")
+        p.characters.append(Character(id=new_id("c"), name=name, color=PALETTE[len(p.characters) % len(PALETTE)],
+                                      name_source="" if name == "新角色" else "user"))
     return {"project": update(pid, fn).to_json()}
 
 
@@ -554,51 +717,58 @@ def stale_voices(pid: str):
 
 @app.post("/api/projects/{pid}/characters/{cid}/save-to-library")
 def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
-    """Store this character's voiceprint + best reference lines in the cross-project library."""
-    import numpy as np
+    """Store this character's voiceprint + best reference lines in the voice library (the series' if any)."""
     p = P(pid)
     c = p.char(cid)
+    if not c:
+        raise HTTPException(404)
     vocals, _ = pipeline.stems(p)
-    lines = [s for s in p.segments if s.speaker == cid and s.dur >= 0.8]
-    if not lines:
-        raise HTTPException(400, "这个角色没有足够的台词")
-    embs = diarize.embed_segments(vocals, lines)
-    emb = np.mean(list(embs.values()), axis=0)
-    lib = diarize.library()
-    item = next((x for x in lib if x["id"] == c.library_id), None) if c.library_id else None
-    if item is None:
-        item = {"id": new_id("v"), "name": c.name, "series": data.get("series", ""), "emb": [], "n": 0, "refs": []}
-        lib.append(item)
-    old_n = item["n"]
-    old = np.array(item["emb"]) if item["emb"] else np.zeros_like(emb)
-    item["emb"] = ((old * old_n + emb * len(lines)) / (old_n + len(lines))).tolist()
-    item["n"] = old_n + len(lines)
-    item["name"] = c.name
-    vdir = LIBRARY / item["id"]
-    vdir.mkdir(exist_ok=True)
-    best = sorted(lines, key=lambda s: (-(s.id in c.ref_segments), -s.asr_conf, -s.dur))[:6]
-    for s in best:
-        f = vdir / f"{p.id}_{s.id}.wav"
-        media.write(f, vocals[int(s.start * media.SR):int(s.end * media.SR)])
-        item["refs"].append({"file": f.name, "text": s.src})
-    item["refs"] = item["refs"][-24:]
-    diarize.save_library(lib)
-    voiceprint.unload()
+    try:
+        item = voicelib.save_character(p, c, vocals, p.series_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if p.series_id:
+        series_mod.add_to_cast(p.series_id, [c.name])
 
     def fn(p):
         p.char(cid).library_id = item["id"]
     update(pid, fn)
-    return {"library": item | {"emb": None}}
+    return {"library": voicelib.public(item)}
 
 
 @app.get("/api/library")
 def get_library():
-    return [x | {"emb": None} for x in diarize.library()]
+    return [voicelib.public(x) for x in voicelib.library()]
+
+
+@app.get("/api/library/{vid}/sample")
+def library_sample(vid: str):
+    import io
+
+    import soundfile as sf
+    item = voicelib.get(vid)
+    if not item:
+        raise HTTPException(404)
+    buf = io.BytesIO()
+    sf.write(buf, voicelib.sample(item), media.SR, format="WAV")
+    return Response(buf.getvalue(), media_type="audio/wav")
+
+
+@app.patch("/api/library/{vid}")
+def patch_library(vid: str, data: dict = Body(...)):
+    lib = voicelib.library()
+    item = next((x for x in lib if x["id"] == vid), None)
+    if not item:
+        raise HTTPException(404)
+    if "name" in data:
+        item["name"] = data["name"]
+    voicelib.save_library(lib)
+    return voicelib.public(item)
 
 
 @app.delete("/api/library/{vid}")
 def delete_library(vid: str):
-    diarize.save_library([x for x in diarize.library() if x["id"] != vid])
+    voicelib.remove(vid)
     return {"ok": True}
 
 

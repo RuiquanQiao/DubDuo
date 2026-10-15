@@ -17,20 +17,17 @@ Pipeline
 User corrections are anchors: propagate() re-assigns the remaining unlocked lines using
 centroids that include the corrected/locked lines, so one fix also fixes similar lines.
 """
-import json
-
 import numpy as np
 
 from . import voiceprint
 from .media import SR
-from .paths import LIBRARY
+from .voicelib import MATCH_THRESHOLD  # noqa: F401  (kept importable from here)
 
 RELIABLE_SEC = 1.2
 SEED_DIST = 0.55          # strict over-clustering (cosine distance, average linkage)
 SEED_MIN = 2
 MERGE_SIM = 0.55          # merge seeds whose centroids are at least this similar
 LOW_CONF = 0.10           # best-minus-second similarity margin under this → "speaker_guess"
-MATCH_THRESHOLD = 0.6     # cluster-to-library similarity to auto-name a character
 
 
 def embed_segments(vocals, segments):
@@ -138,31 +135,6 @@ def propagate(X, labels, anchors: dict, changed=None):
         if j in changed and S[i].max() > PROPAGATE_SIM and anchors[j] != labels[i]:
             moved[i] = anchors[j]
     return moved
-
-
-# ---------------- cross-project character library ----------------
-
-def library():
-    """[{id, name, series, emb(list), refs:[{file, text}], n}]"""
-    f = LIBRARY / "characters.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
-
-
-def save_library(items):
-    (LIBRARY / "characters.json").write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-
-
-def match_library(centroid, series=""):
-    best, best_sim = None, 0.0
-    for item in library():
-        if series and item.get("series") and item["series"] != series:
-            continue
-        if not item.get("emb"):
-            continue
-        sim = voiceprint.cos(centroid, np.array(item["emb"]))
-        if sim > best_sim:
-            best, best_sim = item, sim
-    return (best, best_sim) if best_sim >= MATCH_THRESHOLD else (None, best_sim)
 
 
 def nearest_character(emb, centroids: dict):
