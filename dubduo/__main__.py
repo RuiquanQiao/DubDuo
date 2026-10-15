@@ -47,7 +47,7 @@ def dub(a):
 
         def say(self, msg, progress=None):
             super().say(msg, progress)
-            rem = self.clock.remaining(self.started, self.progress)
+            rem = self.remaining()
             step = f"{LABELS.get(self.steps[self.step][0], '')} " if self.steps else ""
             left = f"剩余约 {rem / 60:.0f} 分钟  " if rem is not None else ""
             line = f"[{self.progress * 100:5.1f}%] {step}{left}{msg}"

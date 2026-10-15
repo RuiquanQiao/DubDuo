@@ -31,8 +31,13 @@ class Job:
         self.started = self.finished = None
         self.created = time.time()
         self.steps, self.step = [], 0   # [(name, expected seconds)] for the step list in the UI
+        self.step_started = None
         self.clock = eta.Clock()
         self.learn = None               # (step, video minutes): refine this machine's speed on success
+
+    def remaining(self):
+        return self.clock.remaining(self.started, self.progress, steps=[e for _, e in self.steps], step=self.step,
+                                    step_started=self.step_started)
 
     def plan(self, steps):
         self.steps = list(steps)
@@ -51,13 +56,13 @@ class Job:
         out["step"] = self.step
         if self.status == "running":
             out["elapsed"] = round(time.time() - self.started)
-            rem = self.clock.remaining(self.started, self.progress)
+            rem = self.remaining()
             out["eta"] = None if rem is None else round(rem)
         elif self.status == "queued":
             ahead = [j for j in _jobs.values() if j.status in ("running", "queued") and j.created < self.created]
             out["ahead"] = len(ahead)
             # the wait is what the jobs in front still need, as far as they know
-            waits = [j.clock.remaining(j.started, j.progress) if j.started else j.clock.plan for j in ahead]
+            waits = [j.remaining() if j.started else j.clock.plan for j in ahead]
             out["wait"] = round(sum(w for w in waits if w)) if all(waits) else None
             out["eta"] = round(self.clock.plan) if self.clock.plan else None
         return out
@@ -128,6 +133,7 @@ def demo_jobs(spec):
         job.plan([(n, eta.expect(n, 24)) for n, _ in AUTO_STEPS])
         if state == "running":
             job.status, job.started, job.step, job.progress = "running", time.time() - 3725, 5, 0.47
+            job.step_started = time.time() - 1500
             job.message = "正在为「Satoru Gojo the Strongest Sorcerer」生成配音（第 173 / 400 句，含 3 个候选版本）…"
         _jobs[job.id] = job
 
@@ -196,23 +202,50 @@ def _inputs(p):
 def stage_prepare(p: Project, job: Job):
     inp = _inputs(p)
     cfg = settings.load()
-    if not (p.dir / "video.mp4").exists():
-        job.say("正在生成预览视频…", 0.02)
-        media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
     if not (p.dir / "audio.wav").exists():
-        job.say("正在提取音轨…", 0.08)
+        job.say("正在提取音轨…", 0.02)
         media.extract_audio(p.source, p.dir / "audio.wav", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
-    if not ((p.dir / "vocals.wav").exists() and (p.dir / "bgm.wav").exists()):
-        job.say("正在分离人声与背景音（耗时约为片长的 0.7 倍）…", 0.1)
-        from . import separate
-        separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: job.say(m))
-        models.release()
-    if not (p.dir / "mouth.json").exists():
-        from . import mouth
-        job.say("正在检测画外音台词…", 0.25)
-        mouth.save(p, mouth.analyze(p.dir / "video.mp4", duration=p.duration,
-                                    progress=lambda f: job.say(f"正在检测画外音台词… {int(f * 100)}%", 0.25 + 0.04 * f)))
-    job.say("正在生成试听音频…", 0.3)
+    # Two independent chains run side by side, each about as long as the video: the preview video and
+    # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
+    state = {"video": 0.0, "error": None}
+
+    def video_chain():
+        try:
+            if not (p.dir / "video.mp4").exists():
+                media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
+            state["video"] = 0.3
+            if not (p.dir / "mouth.json").exists():
+                from . import mouth
+                mouth.save(p, mouth.analyze(p.dir / "video.mp4", duration=p.duration,
+                                            progress=lambda f: state.update(video=0.3 + 0.7 * f)))
+            state["video"] = 1.0
+        except Exception as e:  # reported by the main thread
+            state["error"] = e
+
+    def separation():
+        try:
+            if not ((p.dir / "vocals.wav").exists() and (p.dir / "bgm.wav").exists()):
+                from . import separate
+                separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: None)
+                models.release()
+        except Exception as e:
+            state["error"] = e
+
+    chains = [threading.Thread(target=f, daemon=True, name=f"dubduo-{f.__name__}") for f in (video_chain, separation)]
+    for t in chains:
+        t.start()
+    t0 = time.time()
+    while any(t.is_alive() for t in chains):
+        # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU
+        sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / (0.75 * max(p.duration, 1)))
+        vid = state["video"]
+        parts = ["人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
+                 "画外音检测" + ("已完成" if vid >= 1 else f" {int(vid * 100)}%")]
+        job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2)
+        chains[0].join(3) if chains[0].is_alive() else chains[1].join(3)
+    if state["error"]:
+        raise state["error"]
+    job.say("正在生成试听音频…", 0.92)
     for name in ("audio", "vocals", "bgm"):
         if not (p.dir / f"{name}.m4a").exists():
             media.to_m4a(p.dir / f"{name}.wav", p.dir / f"{name}.m4a")
@@ -740,7 +773,7 @@ def stage_all(p: Project, job: Job):
     done = 0.0
     minutes = (p.duration or p.clip_dur) / 60
     for i, (name, fn, e) in enumerate(plan):
-        job.step = i
+        job.step, job.step_started = i, time.time()
         t0 = time.time()
         fn(Project.load(p.id), _SubJob(job, done / total, e / total))
         eta.learn(name, time.time() - t0, minutes)

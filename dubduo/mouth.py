@@ -141,7 +141,8 @@ def load(project):
 
 
 def save(project, track):
-    (project.dir / "mouth.json").write_text(json.dumps(track))
+    from .media import write_atomic
+    write_atomic(project.dir / "mouth.json", json.dumps(track).encode())
 
 
 NO_FACE = 0.15  # share of the line's frames with a head on screen below which the line counts as off screen

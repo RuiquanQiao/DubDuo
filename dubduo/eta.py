@@ -86,23 +86,56 @@ class Clock:
         self.end = None        # smoothed absolute finish time
         self.at = 0.0
 
-    def remaining(self, started, progress, now=None):
+    def remaining(self, started, progress, now=None, steps=None, step=0, step_started=None):
+        """steps: expected seconds per step (the plan); step: index of the running one, started at
+        step_started. Steps differ in how far off the defaults they are (video decoding may be slow
+        on one machine, the GPU fast), so the running step is judged by its own speed and only a
+        damped overall factor from the finished steps is applied to the ones still to come."""
         if not started:
             return self.plan or None
         now = now or time.time()
         elapsed = now - started
         p = min(max(progress, 0.0), 0.999)
+        if steps and len(steps) > 1 and step_started:
+            rem = self._by_steps(steps, step, p, now - step_started, step_started - started)
+        else:
+            rem = self._overall(p, elapsed)
+        if rem is None:
+            return None
+        return self._smooth(now, rem)
+
+    def _overall(self, p, elapsed):
         observed = elapsed * (1 - p) / p if p > 0.02 and elapsed > self.MIN_ELAPSED else None
         if observed is None:
-            if not self.plan:
-                return None
-            rem = self.plan * (1 - p)
-        elif not self.plan:
-            rem = observed
+            return self.plan * (1 - p) if self.plan else None
+        if not self.plan:
+            return observed
+        # the plan only covers the first stretch; by 15 % done this machine's real speed decides
+        w = min(1.0, p / 0.15)
+        return self.plan * (1 - p) * (1 - w) + observed * w
+
+    def _by_steps(self, steps, i, p, in_step, done_time):
+        total = sum(steps) or 1.0
+        base = sum(steps[:i]) / total
+        share = steps[i] / total if i < len(steps) else 0.0
+        f = min(max((p - base) / share, 0.0), 0.999) if share else 1.0
+        # how much slower/faster than planned the job is so far (finished steps + the running one), trusted
+        # in proportion to how much was done and at most half-way: one slow step (video decoding) says
+        # little about the others. Continuous in time, so the countdown doesn't jump at step changes;
+        # a uniformly slow machine is caught by each step's own speed, and learn() fixes the defaults.
+        planned_done = sum(steps[:i]) + steps[i] * f if i < len(steps) else total
+        spent = done_time + in_step
+        k = spent / planned_done if planned_done > 0 and spent > self.MIN_ELAPSED else 1.0
+        k = 1.0 + (min(max(k, 0.25), 4.0) - 1.0) * 0.5 * min(1.0, planned_done / (0.5 * total))
+        planned_cur = steps[i] * (1 - f) * k
+        if f > 0.05 and in_step > self.MIN_ELAPSED:
+            w = min(1.0, f / 0.3)
+            cur = planned_cur * (1 - w) + in_step * (1 - f) / f * w
         else:
-            # the plan only covers the first stretch; by 15 % done this machine's real speed decides
-            w = min(1.0, p / 0.15)
-            rem = self.plan * (1 - p) * (1 - w) + observed * w
+            cur = planned_cur
+        return cur + sum(steps[i + 1:]) * k
+
+    def _smooth(self, now, rem):
         end = now + rem
         if self.end is not None and now - self.at < 30:
             end = self.end + (end - self.end) * 0.25  # smooth: no jumping countdown
