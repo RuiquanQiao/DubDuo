@@ -47,8 +47,9 @@ def build(home):
     (home / "workspace" / "projects").mkdir(parents=True)
     (home / "workspace" / "library").mkdir(parents=True)
     (home / "workspace" / "series").mkdir(parents=True)
-    src_dir = home / "videos"
-    src_dir.mkdir()
+    # real folders look like this: spaces, full-width and ASCII brackets, parentheses (which break an unquoted CSS url())
+    src_dir = home / "videos" / "进击的巨人 S4 (2020.12)" / "[Spade][BDrip][1080p][简日双语] it's 100% (test)"
+    src_dir.mkdir(parents=True)
     # the "source video" the new-project flow opens: long fansub-style name, with a sidecar subtitle
     ff("-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=12:duration={SECONDS}", "-f", "lavfi", "-i", f"sine=frequency=330:duration={SECONDS}",
        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src_dir / f"{LONG_FILE}.mp4"))
@@ -137,7 +138,9 @@ def build(home):
                     "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
     (home / "workspace" / "library" / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
     (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False}), encoding="utf-8")
-    return {"home": str(home), "videos": str(src_dir), "series": s.id}
+    info = {"home": str(home), "videos": str(src_dir), "series": s.id}
+    (home / "fixture.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    return info
 
 
 if __name__ == "__main__":

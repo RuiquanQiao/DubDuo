@@ -183,10 +183,10 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     tts = model(model_id)
     char = project.char(seg.speaker)
     if char is None:
-        raise ValueError("这一句还没有指定角色")
+        raise ValueError("此句尚未指定角色")
     text = (text or seg.tgt).strip()
     if not text:
-        raise ValueError("这一句还没有译文")
+        raise ValueError("此句尚无译文")
     mode = mode or seg.mode or project.default_mode
     if mode == "original":
         mode = "performance"

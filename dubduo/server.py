@@ -202,7 +202,7 @@ def get_history(pid: str):
 def undo(pid: str):
     p, label = history.undo(pid)
     if p is None:
-        raise HTTPException(400, "没有可以撤销的操作")
+        raise HTTPException(400, "无可撤销的操作")
     return {"project": p.to_json(), "label": label, "history": history.labels(pid)}
 
 
@@ -210,7 +210,7 @@ def undo(pid: str):
 def redo(pid: str):
     p, label = history.redo(pid)
     if p is None:
-        raise HTTPException(400, "没有可以重做的操作")
+        raise HTTPException(400, "无可重做的操作")
     return {"project": p.to_json(), "label": label, "history": history.labels(pid)}
 
 
@@ -225,7 +225,7 @@ def delete_project(pid: str):
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, data: dict = Body(...)):
     allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang", "series_id", "episode"}
-    history.record(pid, "改项目设置")
+    history.record(pid, "修改项目设置")
     affected = []
 
     def fn(p):
@@ -304,7 +304,7 @@ def suggest_cast(sid: str):
         raise HTTPException(404)
     user = {"task": f"List the main recurring characters of the anime 「{s.name}」. For each: the name as the official English release "
                     "writes it, the Japanese spelling, and one short line in Chinese on how they talk (pronoun, tone, speech habits) "
-                    "for a dub translator. Up to 25 characters. If you don't know the series, return an empty list.",
+                    "for a dub translator, in formal written Chinese. Up to 25 characters. If you don't know the series, return an empty list.",
             "series_notes": s.context,
             "reply_format": {"cast": [{"name": "Gojo", "ja": "五条悟", "notes": "自称「僕」，轻佻自信，爱开玩笑"}]}}
     try:
@@ -476,12 +476,12 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
 
 
 def _seg_label(data):
-    for k, label in (("speaker", "改说话人"), ("confirm_speaker", "确认说话人"), ("src", "改日语原文"), ("tgt", "改英文台词"), ("take_id", "换配音版本"),
-                     ("locked", "锁定/解锁"), ("start", "改起点"), ("end", "改终点"), ("offset", "微调配音位置"), ("speed", "改语速"),
-                     ("mode", "改配音方式"), ("offscreen", "改画外音设置"), ("direction", "改情绪/语气")):
+    for k, label in (("speaker", "修改说话人"), ("confirm_speaker", "确认说话人"), ("src", "修改日文原文"), ("tgt", "修改英文台词"), ("take_id", "切换配音版本"),
+                     ("locked", "锁定或解锁"), ("start", "调整起点"), ("end", "调整终点"), ("offset", "调整配音位置"), ("speed", "调整语速"),
+                     ("mode", "修改配音方式"), ("offscreen", "修改口型可见性"), ("direction", "修改表演标注")):
         if k in data:
             return label
-    return "修改句子"
+    return "修改台词"
 
 
 def fn_seg(s):
@@ -498,7 +498,7 @@ def fn_update(pid, fn):
 @app.post("/api/projects/{pid}/segments/{sid}/split")
 def split_segment(pid: str, sid: str, data: dict = Body(...)):
     at = float(data["at"])
-    history.record(pid, "拆分句子")
+    history.record(pid, "拆分台词")
 
     def fn(p):
         s = p.seg(sid)
@@ -517,7 +517,7 @@ def split_segment(pid: str, sid: str, data: dict = Body(...)):
 
 @app.post("/api/projects/{pid}/segments/{sid}/merge-next")
 def merge_next(pid: str, sid: str):
-    history.record(pid, "合并句子")
+    history.record(pid, "合并台词")
     def fn(p):
         segs = sorted(p.segments, key=lambda s: s.start)
         i = segs.index(p.seg(sid))
@@ -534,7 +534,7 @@ def merge_next(pid: str, sid: str):
 
 @app.post("/api/projects/{pid}/segments")
 def add_segment(pid: str, data: dict = Body(...)):
-    history.record(pid, "添加句子")
+    history.record(pid, "添加台词")
     def fn(p):
         s = Segment(id=new_id("s"), start=float(data["start"]), end=float(data["end"]), speaker=data.get("speaker", ""), src=data.get("src", ""))
         p.segments.append(s)
@@ -544,7 +544,7 @@ def add_segment(pid: str, data: dict = Body(...)):
 
 @app.delete("/api/projects/{pid}/segments/{sid}")
 def delete_segment(pid: str, sid: str):
-    history.record(pid, "删除句子")
+    history.record(pid, "删除台词")
     def fn(p):
         p.segments.remove(p.seg(sid))
     return {"project": update(pid, fn).to_json()}
@@ -637,7 +637,7 @@ def preview_line(pid: str, sid: str, orig: int = 0):
 
 @app.patch("/api/projects/{pid}/characters/{cid}")
 def patch_character(pid: str, cid: str, data: dict = Body(...)):
-    history.record(pid, "改角色")
+    history.record(pid, "修改角色")
     def fn(p):
         c = p.char(cid)
         if not c:
@@ -697,7 +697,7 @@ def character_sample(pid: str, cid: str):
 def bulk_speaker(pid: str, data: dict = Body(...)):
     """Set many lines to one speaker at once (multi-select in the list). No propagation."""
     ids, cid = set(data["ids"]), data["speaker"]
-    history.record(pid, f"批量改说话人（{len(ids)} 句）")
+    history.record(pid, f"批量修改说话人（{len(ids)} 句）")
 
     def fn(p):
         for s in p.segments:

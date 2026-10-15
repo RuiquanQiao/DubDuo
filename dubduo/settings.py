@@ -7,17 +7,17 @@ from .paths import SETTINGS_FILE
 
 # LLM providers all speak the OpenAI chat-completions protocol.
 LLM_PRESETS = {
-    "ollama": {"label": "Ollama（本地 / Ollama Cloud）", "base_url": "http://localhost:11434/v1", "model": "gemma4:31b-cloud"},
+    "ollama": {"label": "Ollama（本地或云端）", "base_url": "http://localhost:11434/v1", "model": "gemma4:31b-cloud"},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat"},
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-5-mini"},
     "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "deepseek/deepseek-chat"},
-    "dubduo": {"label": "DubDuo 官方托管（即将推出）", "base_url": "https://api.dubduo.ai/v1", "model": "dubduo-translate"},
+    "dubduo": {"label": "DubDuo 托管服务（即将推出）", "base_url": "https://api.dubduo.ai/v1", "model": "dubduo-translate"},
     "custom": {"label": "自定义 OpenAI 兼容接口", "base_url": "", "model": ""},
 }
 
 TTS_MODELS = {
-    "Qwen/Qwen3-TTS-12Hz-1.7B-Base": "Qwen3-TTS 1.7B（音质更好，约 4.2GB 显存）",
-    "Qwen/Qwen3-TTS-12Hz-0.6B-Base": "Qwen3-TTS 0.6B（更快，约 2.3GB 显存）",
+    "Qwen/Qwen3-TTS-12Hz-1.7B-Base": "Qwen3-TTS 1.7B（音质较好，约需 4.2 GB 显存）",
+    "Qwen/Qwen3-TTS-12Hz-0.6B-Base": "Qwen3-TTS 0.6B（速度较快，约需 2.3 GB 显存）",
 }
 
 DEFAULTS = {
@@ -37,16 +37,16 @@ def recommend(gpu):
     anime-whisper ~2 GB, Qwen3-TTS 1.7B 4.2 GB / 0.6B 2.3 GB; only one is loaded at a time."""
     if not gpu.get("cuda"):
         return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "cpu",
-                "text": "没有 NVIDIA 显卡：本地配音会非常慢（一句一两分钟）。翻译建议用 API；配音可以先用 0.6B 小模型试一小段。"}
+                "text": "未检测到 NVIDIA 显卡，本地配音每句约需 1–2 分钟。建议翻译使用 API，配音先以 0.6B 模型处理短片段。"}
     total = gpu.get("total_gb", 0)
     if total >= 5.5:
         return {"tts": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "level": "good",
-                "text": f"{gpu.get('name', '显卡')} {total}GB：全部模型都能在本地跑，推荐 1.7B 配音模型（音质更好）。"}
+                "text": f"{gpu.get('name', '显卡')}，{total} GB 显存。全部模型均可在本地运行，推荐使用 1.7B 配音模型。"}
     if total >= 3.5:
         return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "ok",
-                "text": f"{total}GB 显存：1.7B 放不下，推荐 0.6B 配音模型。"}
+                "text": f"{total} GB 显存，不足以运行 1.7B 模型，推荐使用 0.6B 配音模型。"}
     return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "low",
-            "text": f"只有 {total}GB 显存：分离人声和配音可能显存不够，建议先试一小段。"}
+            "text": f"{total} GB 显存，分离人声和配音时可能不足，建议先处理短片段。"}
 
 
 def _merge(base, over):

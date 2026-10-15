@@ -62,6 +62,37 @@ def check_syntax():
         say("  (node not installed: JS syntax is only checked by the UI step)")
 
 
+# ---------------------------------------------------------------- 1b. copy (docs/ui-guidelines.md §2)
+
+# colloquial words and emoji that don't belong in a professional interface
+BANNED = [
+    (r"(?<!重)做的", "口语：做的 → 生成 / 创建"), (r"跑(?!步)", "口语：跑 → 处理 / 执行"), (r"搞|弄", "口语：搞 / 弄"),
+    (r"(?<![选])挑", "口语：挑 → 选择"), (r"看一眼|顺手|听听|一下下", "口语"), (r"啥|咋|呗", "口语"),
+    (r"您", "称呼用户用「你」"), (r"[吧呢啦哦嘛](?=[，。！？」”\"'`）)\s]|$)", "语气词"),
+    (r"[\U0001F300-\U0001FAFF☀-⛿✀-➿](?<![✓✕▶▸])", "不用 emoji 作图标"),
+]
+UI_STRING_SOURCES = ["web/app.js", "web/clip.js", "web/timeline.js", "web/api.js",
+                     "dubduo/pipeline.py", "dubduo/server.py", "dubduo/settings.py", "dubduo/versions.py", "dubduo/llm.py",
+                     "dubduo/tts.py", "dubduo/voicelib.py"]
+
+
+def check_copy():
+    import re
+    say("1b   copy")
+    lit = re.compile(r"(\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)", re.S)
+    for rel in UI_STRING_SOURCES:
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        for m in lit.finditer(src):
+            s = m.group()
+            if not re.search(r"[一-鿿]", s):
+                continue
+            for pat, why in BANNED:
+                hit = re.search(pat, s)
+                if hit:
+                    line = src.count("\n", 0, m.start()) + 1
+                    fail(f"{rel}:{line}", f"{why}: …{s[max(0, hit.start() - 12):hit.end() + 12]}…")
+
+
 # ---------------------------------------------------------------- 2. fixture + server
 
 def start_server(home):
@@ -153,7 +184,7 @@ def check_ui(base, fx):
 
     def new_project(b):
         home(b)
-        b.js("document.querySelector('.card.new').click()")
+        b.js(click("新建项目"))
         b.until("document.querySelector('.modal input.mono')")
         b.js(f"const i = document.querySelector('.modal input.mono'); i.value = {json.dumps(fx['videos'])}; i.dispatchEvent(new Event('change', {{bubbles: true}}))")
         b.until("[...document.querySelectorAll('.fs div')].some(d => d.textContent.includes('.mp4'))")
@@ -170,7 +201,7 @@ def check_ui(base, fx):
 
     def series_panel(b):
         home(b)
-        b.js(click("作品设定"))
+        b.js(click("作品设置"))
         b.until("document.querySelector('.modal')")
         b.wait(0.5)
 
@@ -208,7 +239,7 @@ def check_ui(base, fx):
 
     def banner_open(b):
         editor("long_names_s1")(b)
-        b.js(click("之后改进了什么"))
+        b.js(click("查看更新内容"))
         b.wait(0.3)
 
     def drag(handle, x, y):
@@ -260,6 +291,7 @@ def main():
     t0 = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
     check_syntax()
+    check_copy()
     say("2/4 fixture")
     sys.path.insert(0, str(ROOT / "tests"))
     fx = subprocess.run([PY, str(ROOT / "tests" / "fixture.py"), str(OUT / "home")], cwd=ROOT, capture_output=True, text=True,
@@ -267,8 +299,7 @@ def main():
     if fx.returncode:
         fail("fixture", fx.stderr[-800:])
         return finish(t0)
-    fx = {"home": str(OUT / "home"), "videos": str(OUT / "home" / "videos"),
-          "series": next(p.stem for p in (OUT / "home" / "workspace" / "series").glob("*.json"))}
+    fx = json.loads((OUT / "home" / "fixture.json").read_text(encoding="utf-8"))
     proc, base = start_server(OUT / "home")
     try:
         check_api(base, fx)

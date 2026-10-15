@@ -76,30 +76,30 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
       </div>
       <div class="col grow">
         <div class="row" style="flex-wrap:wrap">
-          <b>${whole ? "整集" : `${clock(start)} → ${clock(end)}`}</b>
-          <span class="dim">要配音的部分共 ${clock(kept)}${skip.length ? `（跳过 ${skip.length} 段）` : ""}</span>
+          <span class="clip-range">${whole ? "整集" : `${clock(start)} – ${clock(end)}`}</span>
+          <span class="dim">配音时长 ${clock(kept)}${skip.length ? `，已排除 ${skip.length} 段` : ""}</span>
         </div>
         <div class="row" style="flex-wrap:wrap">
-          <button class="btn sm" onClick=${() => listen(cur)} title="从画面这一帧开始听 6 秒">▶ 听这里</button>
+          <button class="btn sm" onClick=${() => listen(cur)} title="从当前帧开始试听 6 秒">▶ 试听</button>
           <button class="btn sm" onClick=${() => set({ start: Math.min(cur, end - 5) })}>设为起点</button>
           <button class="btn sm" onClick=${() => set({ end: Math.max(cur, start + 5) })}>设为终点</button>
-          <button class="btn sm" onClick=${() => addSkip(cur, cur + 90)} title="从这里开始跳过一段（默认 90 秒，相当于一首片头曲），之后拖红色区域两端调整">⨯ 从这里跳过一段</button>
-          <button class="btn sm ghost" disabled=${whole && !skip.length} onClick=${() => set({ start: 0, end: dur, skip: [] })}>恢复整集</button>
+          <button class="btn sm" onClick=${() => addSkip(cur, cur + 90)} title="从当前位置排除一段（默认 90 秒，约一首片头曲长度），之后可拖动红色区域两端调整">排除一段</button>
+          <button class="btn sm ghost" disabled=${whole && !skip.length} onClick=${() => set({ start: 0, end: dur, skip: [] })}>重置为整集</button>
         </div>
-        ${songs.length > 0 && html`<div class="row hint">视频里有章节：${songs.map((c) => html`<button class="btn sm" onClick=${() => addSkip(c.start, c.end)}>跳过「${c.title}」${clock(c.start)}</button>`)}</div>`}
-        <div class="hint">在下面的胶片条上移动鼠标看画面，拖两端的白色把手选范围。跳过的段落（红色）不识别、不配音，保留原声。默认整集。</div>
+        ${songs.length > 0 && html`<div class="row hint">视频章节：${songs.map((c) => html`<button class="btn sm" onClick=${() => addSkip(c.start, c.end)}>排除「${c.title}」${clock(c.start)}</button>`)}</div>`}
+        <div class="hint">在下方时间条上移动鼠标可预览画面，拖动两端的白色手柄选择范围。排除的段落（红色）不识别、不配音，保留原声。</div>
       </div>
     </div>
     <div class="clip-strip" ref=${strip}
       onPointerMove=${(e) => !drag && setCur(tAt(e.clientX))}
       onPointerDown=${(e) => { if (e.target === e.currentTarget || e.target.classList.contains("th")) setCur(tAt(e.clientX)); }}>
       <div class="thumbs">${Array.from({ length: THUMBS }, (_, i) => html`<div class="th"
-        style=${{ backgroundImage: `url(/api/preview/frame?${q({ path, t: (((i + 0.5) * dur) / THUMBS).toFixed(1), w: 160 })})` }}></div>`)}</div>
+        style=${{ backgroundImage: `url("/api/preview/frame?${q({ path, t: (((i + 0.5) * dur) / THUMBS).toFixed(1), w: 160 })}")` }}></div>`)}</div>
       ${env && html`<${Envelope} env=${env} dur=${dur}/>`}
       ${(info.chapters || []).map((c) => html`<div class="chap" style=${{ left: pct(c.start), width: pct(c.end - c.start) }} title=${c.title}>${c.title}</div>`)}
       <div class="dimmed" style=${{ left: 0, width: pct(start) }}></div>
       <div class="dimmed" style=${{ left: pct(end), right: 0 }}></div>
-      ${skip.map(([a, b], i) => html`<div class="skip" style=${{ left: pct(a), width: pct(b - a) }} title=${`跳过 ${clock(a)}–${clock(b)}`}>
+      ${skip.map(([a, b], i) => html`<div class="skip" style=${{ left: pct(a), width: pct(b - a) }} title=${`排除 ${clock(a)}–${clock(b)}`}>
         <i class="edge l" onPointerDown=${(e) => { e.stopPropagation(); setDrag({ kind: "skip", i, edge: 0 }); }}></i>
         <i class="edge r" onPointerDown=${(e) => { e.stopPropagation(); setDrag({ kind: "skip", i, edge: 1 }); }}></i></div>`)}
       <div class="handle" style=${{ left: pct(start) }} onPointerDown=${(e) => { e.stopPropagation(); setDrag({ kind: "start" }); }} title="起点"></div>
@@ -107,7 +107,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
       <div class="cursor" style=${{ left: pct(cur) }}></div>
     </div>
     <div class="clip-ticks">${Array.from({ length: 7 }, (_, i) => html`<span style=${{ left: pct((i * dur) / 6) }}>${clock((i * dur) / 6)}</span>`)}</div>
-    ${skip.length > 0 && html`<div class="chips">${skip.map(([a, b], i) => html`<span class="pill bad">跳过 ${clock(a)}–${clock(b)}
+    ${skip.length > 0 && html`<div class="chips">${skip.map(([a, b], i) => html`<span class="pill bad">排除 ${clock(a)}–${clock(b)}
       <a href="#" onClick=${(e) => { e.preventDefault(); setCur(a); listen(a); }}>▶</a>
       <a href="#" onClick=${(e) => { e.preventDefault(); set({ skip: skip.filter((_, j) => j !== i) }); }}>✕</a></span>`)}</div>`}
   </div>`;

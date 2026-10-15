@@ -40,13 +40,13 @@ export const FLAG_LABEL = {
   asr_low: ["识别不确定", "warn"],
   speaker_guess: ["说话人待确认", "warn"],
   untranslated: ["未翻译", "bad"],
-  overflow: ["时长溢出", "bad"],
+  overflow: ["超出时长", "bad"],
   tight: ["语速偏快", "warn"],
-  short: ["配音偏短", "blue"],
+  short: ["明显偏短", "blue"],
   voice_error: ["配音失败", "bad"],
-  glossary: ["没用术语表译名", "warn"],
-  misread: ["配音念的和台词对不上", "bad"],
-  emo_flat: ["情绪不够", "warn"],
+  glossary: ["未使用术语表译名", "warn"],
+  misread: ["疑似误读", "bad"],
+  emo_flat: ["情绪不足", "warn"],
 };
 
 // script reading (dubduo/script.py)
@@ -56,14 +56,14 @@ export const EMOTION = {
   determined: ["坚定", "#3ccf91"], smug: ["得意", "#ff922b"], cold: ["冷淡", "#66d9e8"], pain: ["痛苦", "#e64980"],
 };
 export const DELIVERY = {
-  normal: "正常说", soft: "轻声", whisper: "耳语", shout: "喊", scream: "尖叫", sobbing: "哭腔", laughing: "笑着说", mumble: "嘟囔", strained: "用力/憋着",
+  normal: "常规", soft: "轻声", whisper: "耳语", shout: "喊叫", scream: "尖叫", sobbing: "哭腔", laughing: "带笑", mumble: "低语含糊", strained: "吃力",
 };
 
 // how a take's delivery compares with the original line (prosody.py arousal, in "audible units")
 export const emoCompare = (orig, take) => {
   if (orig == null || take == null) return null;
   const d = take - orig;
-  return d <= -1.2 ? ["比原句平淡", "warn"] : d >= 1.2 ? ["比原句激动", "blue"] : ["情绪接近原句", "ok"];
+  return d <= -1.2 ? ["较原句平淡", "warn"] : d >= 1.2 ? ["较原句激动", "blue"] : ["情绪接近原句", "ok"];
 };
 export const verOld = (v, cur) => {
   const k = (x) => (x || "0.1.0").split("+")[0].split(".").map(Number);
@@ -74,9 +74,9 @@ export const verOld = (v, cur) => {
 export const verName = (v) => "v" + (v || "0.1.0").split("+")[0];
 
 export const STATUS_LABEL = {
-  ok: ["贴合", "ok"],
+  ok: ["时长吻合", "ok"],
   stretched: ["轻微加速", "ok"],
   tight: ["语速偏快", "warn"],
-  overflow: ["溢出", "bad"],
-  short: ["偏短", "blue"],
+  overflow: ["超出时长", "bad"],
+  short: ["明显偏短", "blue"],
 };

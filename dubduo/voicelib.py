@@ -92,11 +92,11 @@ def save_character(project, char, vocals, series=""):
     if not lines:
         lines = [s for s in project.segments if s.speaker == char.id and s.dur >= 0.8]
     if not lines:
-        raise ValueError(f"「{char.name}」没有足够的台词")
+        raise ValueError(f"「{char.name}」的台词不足")
     from . import diarize
     embs = diarize.embed_segments(vocals, lines)
     if not embs:
-        raise ValueError(f"「{char.name}」没有足够长的台词")
+        raise ValueError(f"「{char.name}」缺少足够长的台词")
     lib = library()
     item = next((x for x in lib if x["id"] == char.library_id), None) if char.library_id else None
     if item is None:

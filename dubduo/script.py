@@ -110,7 +110,7 @@ def name_characters(project):
             "Minor characters with no clue: name them by role in Chinese, e.g. 士兵, 店员, and confidence low.",
             "confidence: high = the script makes it clear; medium = strongly suggested; low = a guess.",
             "clues: first list the line numbers and what they show (who speaks, to whom). Then decide the name.",
-            "evidence: for the user, in Chinese, at most 40 characters, quoting the decisive line. Your reasoning belongs in clues, not here.",
+            "evidence: for the user, in formal written Chinese (书面语, no colloquialisms), at most 40 characters, quoting the decisive line. Your reasoning belongs in clues, not here.",
             "Use the spelling of the series cast list when the character is in it; otherwise the name as the official English "
             "release writes it (family name or given name, whichever the show mostly uses, e.g. Gojo, Eren).",
         ],
@@ -157,7 +157,7 @@ def apply_names(project, guesses):
             taken.add(c.name)
             renamed += 1
         else:
-            c.ai_name = g["name"] + (f"（可能和 {project.char(g['same_as']).name} 是同一人）" if g["same_as"] and project.char(g["same_as"]) else "")
+            c.ai_name = g["name"] + (f"（可能与 {project.char(g['same_as']).name} 为同一角色）" if g["same_as"] and project.char(g["same_as"]) else "")
             suggested += 1
     return renamed, suggested
 
@@ -193,14 +193,14 @@ def direct(project, segs=None, progress=None, chunk=40):
                 "intensity": "0 flat · 1 mild · 2 clear · 3 extreme",
                 "delivery": DELIVERIES,
                 "to": "who the line is said to (character name), or empty if to nobody / self",
-                "note": "acting note in Chinese, at most 20 characters, e.g. 强忍怒气、压低声音 / 半开玩笑地挑衅",
+                "note": "acting note in formal written Chinese (书面语), at most 20 characters, e.g. 强忍怒气，压低声音 / 半开玩笑地挑衅",
                 "speaker_doubt": "ONLY if the words make it clear the labelled speaker cannot be right (e.g. they call themselves by "
                                  "another character's name): the name of who probably says it. Otherwise empty.",
             },
             "about_voice": "'voice' (when present) is measured from the original audio: how raised the actor's voice is compared to "
                            "how this character usually sounds. Trust it for intensity and shouting.",
             "reply_format": {"lines": [{"id": "…", "emotion": "…", "intensity": 2, "delivery": "…", "to": "", "note": "…", "speaker_doubt": ""}],
-                             "story_so_far": "updated summary of the episode so far, in Chinese, at most 200 characters"},
+                             "story_so_far": "updated summary of the episode so far, in formal written Chinese, at most 200 characters"},
         }
         res = llm.chat(usage=_usage(), temperature=0.3, timeout=300,
                        messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])

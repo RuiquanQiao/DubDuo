@@ -25,7 +25,7 @@ class Job:
     def __init__(self, pid, kind, fn):
         self.id = new_id("j")
         self.pid, self.kind, self.fn = pid, kind, fn
-        self.status, self.progress, self.message, self.error = "queued", 0.0, "排队中…", ""
+        self.status, self.progress, self.message, self.error = "queued", 0.0, "等待处理…", ""
         self.log = []
         self.started = self.finished = None
 
@@ -53,7 +53,7 @@ def submit(pid, kind, fn):
                 _record_run(pid, kind)
             except Exception as e:  # surface every failure to the UI
                 job.status, job.error = "error", f"{type(e).__name__}: {e}"
-                job.say("出错：" + job.error)
+                job.say("处理未完成：" + job.error)
                 traceback.print_exc()
             job.finished = time.time()
 
@@ -128,22 +128,22 @@ def stage_prepare(p: Project, job: Job):
     inp = _inputs(p)
     cfg = settings.load()
     if not (p.dir / "video.mp4").exists():
-        job.say("生成预览视频…", 0.02)
+        job.say("正在生成预览视频…", 0.02)
         media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
     if not (p.dir / "audio.wav").exists():
-        job.say("提取音轨…", 0.08)
+        job.say("正在提取音轨…", 0.08)
         media.extract_audio(p.source, p.dir / "audio.wav", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
     if not (p.dir / "vocals.wav").exists():
-        job.say("分离对白与背景音乐（约为片长的 0.7 倍）…", 0.1)
+        job.say("正在分离人声与背景音（耗时约为片长的 0.7 倍）…", 0.1)
         from . import separate
         separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: job.say(m))
         models.release()
     if not (p.dir / "mouth.json").exists():
         from . import mouth
-        job.say("看画面：哪些台词说的时候画面里没有人（画外音可以拖长一点）…", 0.25)
+        job.say("正在检测画外音台词…", 0.25)
         mouth.save(p, mouth.analyze(p.dir / "video.mp4", duration=p.duration,
-                                    progress=lambda f: job.say(f"看画面… {int(f * 100)}%", 0.25 + 0.04 * f)))
-    job.say("生成试听用的音频…", 0.3)
+                                    progress=lambda f: job.say(f"正在检测画外音台词… {int(f * 100)}%", 0.25 + 0.04 * f)))
+    job.say("正在生成试听音频…", 0.3)
     for name in ("audio", "vocals", "bgm"):
         if not (p.dir / f"{name}.m4a").exists():
             media.to_m4a(p.dir / f"{name}.wav", p.dir / f"{name}.m4a")
@@ -178,7 +178,7 @@ def stage_transcribe(p: Project, job: Job):
         m = (a + b) / 2
         return any(x <= m <= y for x, y in skip)
     if inp.get("sub_ja"):
-        job.say("从日语字幕导入台词…", 0.05)
+        job.say("正在从日文字幕导入台词…", 0.05)
         lines = subtitles.dialogue_only(subtitles.load(inp["sub_ja"]), "ja")
         lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur
                  and not skipped(l["start"] - p.clip_start, l["end"] - p.clip_start)]
@@ -188,10 +188,10 @@ def stage_transcribe(p: Project, job: Job):
             segs.append(Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=l["text"].replace(" ", "　"), asr_conf=1.0))
         segs = _merge_dupes(segs)
     else:
-        job.say("检测台词位置…", 0.05)
+        job.say("正在检测台词位置…", 0.05)
         spans = [(a, b) for a, b in asr.find_lines(vocals) if not skipped(a, b)]
-        job.say(f"识别日语（{len(spans)} 句）…", 0.1)
-        res = asr.transcribe(vocals, spans, cfg["asr"]["model"], progress=lambda f: job.say(f"识别日语… {int(f * 100)}%", 0.1 + 0.85 * f))
+        job.say(f"正在识别日语，共 {len(spans)} 句…", 0.1)
+        res = asr.transcribe(vocals, spans, cfg["asr"]["model"], progress=lambda f: job.say(f"正在识别日语… {int(f * 100)}%", 0.1 + 0.85 * f))
         segs = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=t, asr_conf=round(c, 3)) for (a, b), (t, c) in zip(spans, res) if t]
         for s in segs:
             if s.asr_conf < 0.45 and len(s.src.strip("…・.!?！？ っッー")) >= 3:
@@ -223,7 +223,7 @@ def _overlaps(a, b):
 
 def stage_diarize(p: Project, job: Job):
     vocals, _ = stems(p)
-    job.say("提取每句的声纹…", 0.05)
+    job.say("正在提取声纹…", 0.05)
     todo = [s for s in p.segments if not s.locked]
     embs = diarize.embed_segments(vocals, todo)
     refs = _ref_lines(p)
@@ -241,7 +241,7 @@ def stage_diarize(p: Project, job: Job):
         return existing[name]
 
     if named and sum(1 for v in named.values() if v) > 0.6 * len(todo):
-        job.say("使用参考字幕里的角色名…", 0.5)
+        job.say("正在采用参考字幕中的角色名…", 0.5)
         for s in todo:
             if named.get(s.id):
                 s.speaker = char_named(named[s.id], "subs").id
@@ -256,7 +256,7 @@ def stage_diarize(p: Project, job: Job):
                 s.speaker, sim = diarize.nearest_character(embs[s.id], cents)
                 s.flags.append("speaker_guess")
     else:
-        job.say("按声音区分角色…", 0.4)
+        job.say("正在按声音区分角色…", 0.4)
         ids = [s.id for s in todo if s.id in embs]
         X = np.array([embs[i] for i in ids]) if ids else np.zeros((0, 256))
         dur = np.array([p.seg(i).dur for i in ids])
@@ -360,13 +360,13 @@ def stage_script(p: Project, job: Job, names=True):
     """Read the script: measure delivery, name the characters, direct every line (see script.py)."""
     from . import script
     vocals, _ = stems(p)
-    job.say("听每句原声的语气（音高、音量、明亮度）…", 0.03)
+    job.say("正在测量原声的音高、音量与明亮度…", 0.03)
     script.measure(p, vocals)
     measured = {s.id: s.prosody for s in p.segments}
     update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
     p = Project.load(p.id)
     if names and any(is_placeholder(c.name) or c.name_source in ("", "ai") for c in p.characters):
-        job.say("通读整集台词，给角色认名字…", 0.15)
+        job.say("正在识别角色名…", 0.15)
         guesses = script.name_characters(p)
 
         def commit_names(fresh):
@@ -374,11 +374,11 @@ def stage_script(p: Project, job: Job, names=True):
             fresh.add_usage(translate.take_usage())
             return r
         renamed, suggested = update(p.id, commit_names)
-        job.say(f"认出 {renamed} 个角色" + (f"，{suggested} 个只给了猜测" if suggested else ""), 0.3)
+        job.say(f"已识别 {renamed} 个角色" + (f"，另有 {suggested} 个给出建议名称" if suggested else ""), 0.3)
         p = Project.load(p.id)
     todo = [s for s in p.segments if s.src and not s.locked and (s.direction or {}).get("by") != "user"]
-    job.say(f"像配音导演一样读剧本：每句的情绪、语气、对谁说（{len(todo)} 句）…", 0.32)
-    res, summary = script.direct(p, todo, progress=lambda f: job.say(f"读剧本… {int(f * 100)}%", 0.32 + 0.66 * f))
+    job.say(f"正在标注情绪与表达方式，共 {len(todo)} 句…", 0.32)
+    res, summary = script.direct(p, todo, progress=lambda f: job.say(f"正在进行剧本分析… {int(f * 100)}%", 0.32 + 0.66 * f))
     stamp = versions.stamp()
 
     def commit(fresh):
@@ -406,8 +406,8 @@ def stage_translate(p: Project, job: Job, only=None):
     if not todo:
         return
     rate = calibrated_rate(p)
-    job.say(f"翻译 {len(todo)} 句（整场景一起翻，带角色和术语）…", 0.05)
-    res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"翻译中… {int(f * 100)}%", 0.05 + 0.9 * f))
+    job.say(f"正在翻译，共 {len(todo)} 句…", 0.05)
+    res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.9 * f))
     ids = {s.id for s in todo}
 
     spent = translate.take_usage()
@@ -433,7 +433,7 @@ def stage_translate(p: Project, job: Job, only=None):
         return missing
     missing = update(p.id, commit)
     if missing:
-        job.say(f"{missing} 句模型没返回，已标记，可单独重译")
+        job.say(f"{missing} 句未获得译文，已标记，可单独重新翻译")
 
 
 def calibrated_rate(p):
@@ -459,14 +459,14 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
     else:
         todo = [s for s in p.segments if s.tgt and not s.locked and (regenerate or not s.takes)
                 and s.mode != "original" and (p.char(s.speaker) is None or p.char(s.speaker).dub)]
-    job.say(f"加载配音模型…", 0.02)
+    job.say("正在加载配音模型…", 0.02)
     tts.model(cfg["tts"]["model"])
     for i, s in enumerate(todo):
-        job.say(f"配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / max(len(todo), 1))
+        job.say(f"正在配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / max(len(todo), 1))
         try:
             tts.generate(p, s, bank, cfg["tts"]["model"], text=text, mode=mode)
         except ValueError as e:
-            job.say(f"跳过：{e}")
+            job.say(f"已跳过：{e}")
             continue
 
         def commit(fresh, s=s):
@@ -507,8 +507,8 @@ def stage_qc(p: Project, job: Job):
     from . import qc
     todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original"]
     if todo:
-        job.say(f"回听检查 {len(todo)} 句配音（有没有漏词、念错）…", 0.05)
-        res = qc.listen(p, todo, progress=lambda f: job.say(f"回听检查… {int(f * 100)}%", 0.05 + 0.9 * f))
+        job.say(f"正在回听校验，共 {len(todo)} 句…", 0.05)
+        res = qc.listen(p, todo, progress=lambda f: job.say(f"正在回听校验… {int(f * 100)}%", 0.05 + 0.9 * f))
         models.release()
 
         def commit(fresh):
@@ -531,7 +531,7 @@ def measure_takes(p: Project, job=None):
     if not todo:
         return
     if job:
-        job.say(f"检查 {len(todo)} 句配音的情绪是否和原句一致…", 0.98)
+        job.say(f"正在校验 {len(todo)} 句配音的情绪…", 0.98)
     vocals, _ = stems(p)
     script.measure(p, vocals)
     feats = {s.id: (p.take(s).id, prosody.features(media.read_mono(p.dir / p.take(s).file))) for s in todo}
@@ -575,7 +575,7 @@ def mark_misread(p: Project):
 
 def stage_mix(p: Project, job: Job):
     vocals, bgm = stems(p)
-    job.say("合成配音音轨…", 0.2)
+    job.say("正在合成配音音轨…", 0.2)
     mix.render(p, vocals, bgm, p.dir / "dub.wav")
     media.to_m4a(p.dir / "dub.wav", p.dir / "dub.m4a")
     update(p.id, lambda fresh: setattr(fresh, "mixed_at", time.time()))
@@ -589,20 +589,20 @@ def stage_render(p: Project, job: Job, kind="mkv"):
     en = subtitles.export(p, out / "en.ass", "tgt")
     ja = subtitles.export(p, out / "ja.ass", "src")
     both = subtitles.export(p, out / "bilingual.ass", "both")
-    job.say("封装视频（英配 + 日语原声 + 字幕）…", 0.5)
+    job.say("正在封装视频…", 0.5)
     name = slug(p.name)
     if kind in ("mkv", "all"):
         media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", p.dir / "audio.wav",
                         [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], out / f"{name}.dubduo.mkv")
     if kind in ("mp4", "all"):
-        job.say("压制带双语字幕的 MP4…", 0.7)
+        job.say("正在压制双语字幕 MP4…", 0.7)
         media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], out / f"{name}.dubduo.mp4", burn=both)
     update(p.id, lambda fresh: setattr(fresh, "stage", "rendered"))
-    job.say(f"已导出到 {out}")
+    job.say(f"已导出至 {out}")
     if p.series_id:
-        job.say("把这集整理好的角色声音存进作品声音库…", 0.95)
+        job.say("正在将角色声音存入声音库…", 0.95)
         n = sync_library(Project.load(p.id), job)
-        job.say(f"已导出到 {out}；{n} 个角色的声音已存入作品声音库")
+        job.say(f"已导出至 {out}；{n} 个角色已存入声音库")
 
 
 def sync_library(p: Project, job=None):
@@ -617,7 +617,7 @@ def sync_library(p: Project, job=None):
             done[c.id] = item["id"]
         except ValueError as e:
             if job:
-                job.say(f"跳过：{e}")
+                job.say(f"已跳过：{e}")
 
     def fn(fresh):
         for cid, vid in done.items():

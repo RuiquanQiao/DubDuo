@@ -75,8 +75,18 @@
   // controls covering each other
   // only controls you can actually see: on top at their own centre (not behind a dialog, not scrolled under a header)
   const onTop = (el, r) => { const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return h && (el === h || el.contains(h) || h.contains(el)); };
+  // the part of an element actually on screen: its box cut by every ancestor that clips (scroll areas, overflow:hidden)
+  const shown = (el) => {
+    let r = el.getBoundingClientRect(), L = r.left, T = r.top, R = r.right, B = r.bottom;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      if (css(a).overflowX === "visible" && css(a).overflowY === "visible") continue;
+      const q = a.getBoundingClientRect();
+      L = Math.max(L, q.left); T = Math.max(T, q.top); R = Math.min(R, q.right); B = Math.min(B, q.bottom);
+    }
+    return { left: L, top: T, right: R, bottom: B, width: R - L, height: B - T };
+  };
   const ctrls = all.filter((el) => el.matches("button, a, input, select, textarea, .pill, .emo, .kbd") && !el.closest(".tl-canvas, .clip-strip"))
-    .map((el) => [el, el.getBoundingClientRect()])
+    .map((el) => [el, shown(el)]).filter(([, r]) => r.width > 0 && r.height > 0)
     .filter(([el, r]) => r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && onTop(el, r));
   for (let i = 0; i < ctrls.length; i++)
     for (let j = i + 1; j < ctrls.length; j++) {
@@ -89,6 +99,33 @@
         if (hit && (a.contains(hit) || b.contains(hit))) add("overlap", a, "covers " + describe(b));
       }
     }
+
+  // short UI text (labels, buttons, tags, times, headings) must sit on one line: "作品（同一部…）" broken over two
+  // lines, or "23:56" stacked one character per line, means the text or the layout is wrong
+  const PROSE = ".hint, .src, .tgt, .note, .opt, .subtitle-overlay, textarea, li, .vocab, .changes, .dim, .card b, .banner > span, .modal header";
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = n.textContent.trim();
+    const el = n.parentElement;
+    if (!t || t.length > 30 || !el || !visible(el) || el.closest(PROSE) || el.closest("option, select, script, style")) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+    if (tops.size > 1) add("wrapped", el, `"${t.slice(0, 30)}" breaks over ${tops.size} lines`);
+  }
+
+  // inputs too narrow for an ordinary value (a name, a term): long notes may scroll, short values must be readable
+  for (const el of all) {
+    if (el.tagName !== "INPUT" || !["text", "number", ""].includes(el.type) || !el.value || el.value.length > 40) continue;
+    if (el.scrollWidth > el.clientWidth + 2) add("narrow-input", el, `"${el.value}" does not fit (${el.clientWidth}px)`);
+  }
+
+  // images: an inline url() that the browser rejected (e.g. unquoted path with parentheses) shows nothing at all
+  for (const el of all) {
+    const st = el.getAttribute("style") || "";
+    if (/url\(/.test(st) && css(el).backgroundImage === "none") add("broken-image", el, "background url() was rejected");
+    if (el.tagName === "IMG" && el.complete && !el.naturalWidth) add("broken-image", el, el.src.slice(0, 120));
+  }
 
   // main regions must stay usable
   const need = { ".inspector": [260, 140], ".list": [300, 160], ".player": [200, 90], ".timeline": [300, 100], ".modal .body": [300, 120] };

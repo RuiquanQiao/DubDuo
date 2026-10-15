@@ -16,7 +16,7 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage
     """usage: optional dict; prompt/completion token counts and call count are added to it."""
     cfg = cfg or settings.load()["llm"]
     if not cfg.get("base_url") or not cfg.get("model"):
-        raise LLMError("还没有配置翻译用的大模型（设置 → 翻译模型）")
+        raise LLMError("尚未配置语言模型。请在「设置 → 翻译与剧本分析模型」中配置")
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
     body = {"model": cfg["model"], "messages": messages, "temperature": temperature, "stream": False}
     if json_mode:
@@ -24,9 +24,9 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage
     try:
         r = httpx.post(cfg["base_url"].rstrip("/") + "/chat/completions", json=body, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
-        raise LLMError(f"连不上翻译模型 {cfg['base_url']}：{e}") from e
+        raise LLMError(f"无法连接语言模型 {cfg['base_url']}：{e}") from e
     if r.status_code >= 400:
-        raise LLMError(f"翻译模型返回错误 {r.status_code}：{r.text[:300]}")
+        raise LLMError(f"语言模型返回错误 {r.status_code}：{r.text[:300]}")
     data = r.json()
     if usage is not None:
         u = data.get("usage") or {}
@@ -44,7 +44,7 @@ def parse_json(text):
         text = m.group(1)
     start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
     if start < 0:
-        raise LLMError(f"模型没有返回 JSON：{text[:200]}")
+        raise LLMError(f"语言模型未返回 JSON：{text[:200]}")
     try:
         return json.loads(text[start:])
     except json.JSONDecodeError:
@@ -53,4 +53,4 @@ def parse_json(text):
         try:
             return dec.raw_decode(text[start:])[0]
         except json.JSONDecodeError as e:
-            raise LLMError(f"模型返回的 JSON 无法解析：{e}") from e
+            raise LLMError(f"语言模型返回的 JSON 无法解析：{e}") from e
