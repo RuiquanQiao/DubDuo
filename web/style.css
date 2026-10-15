@@ -47,6 +47,9 @@ a:hover { text-decoration: underline; }
 .btn.primary:hover { background: #5599f8; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--dim); }
 .btn.ghost:hover { color: var(--text); background: var(--raised); }
+/* actions that change structure or delete: quiet until hovered, kept apart from 取消 / 保存 */
+.btn.danger { background: transparent; border-color: transparent; color: var(--bad); }
+.btn.danger:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 .btn.sm { padding: 1px 8px; min-height: 24px; font-size: 12px; }
 .btn.on { border-color: var(--accent); color: #fff; background: var(--accent-soft); }
 input[type=text], input[type=number], input[type=password], select, textarea {

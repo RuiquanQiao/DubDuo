@@ -163,12 +163,14 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="section-title">各集</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode && `${e.episode}　`}${e.name}</a>
           <span class="faint" style="flex:none;white-space:nowrap">${e.lines} 句，${verName(e.created_with)} 创建</span></div>`)}</div>
-        ${s.episodes.length !== 1 && html`<div class="row"><button class="btn sm ghost" onClick=${async () => {
+      </div>
+      <footer>
+        ${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {
           const ask = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
           if (confirm(ask)) { await api.del(`/api/series/${sid}`); onClose(); }
-        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button></div>`}
-      </div>
-      <footer><button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
+        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}
+        <div class="grow"></div>
+        <button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
     </div></div>`;
 }
 
