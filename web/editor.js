@@ -278,7 +278,13 @@ export function Editor({ pid }) {
         <button class="btn sm ${filter === "issues" ? "on" : ""}" onClick=${() => setFilter("issues")}>待处理 ${counts.issues}</button>
         ${counts.untranslated > 0 && html`<button class="btn sm ${filter === "untranslated" ? "on" : ""}" onClick=${() => setFilter("untranslated")}>未翻译 ${counts.untranslated}</button>`}
         ${oldIds.size > 0 && html`<button class="btn sm ${filter === "old" ? "on" : ""}" onClick=${() => setFilter("old")} title="由旧版本生成的翻译或配音">旧版本 ${oldIds.size}</button>`}
-        ${p.characters.map((c) => html`<button class="btn sm ${filter === c.id ? "on" : ""}" onClick=${() => setFilter(c.id)}><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
+        <div class="grow"></div>
+        ${p.characters.length > 0 && html`<label class="char-filter" title="只看某个角色的台词">
+          ${chars[filter] && html`<span class="dot" style=${{ background: chars[filter].color }}></span>`}
+          <select class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
+            <option value="">全部角色</option>
+            ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
+          </select></label>`}
       </div>
       <div class="list">
         ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理。台词识别完成后将显示在此处。" : "没有符合条件的台词。"}</div>`}
@@ -321,6 +327,14 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
   useEffect(() => { if (sel && ref.current) ref.current.scrollIntoView({ block: "nearest" }); }, [sel]);
   const kept = (c && !c.dub) || s.mode === "original";
   const st = s.fit && s.fit.status && STATUS_LABEL[s.fit.status];
+  // the list shows the single most serious problem (+N more on hover); everything is in the inspector
+  const SEV = { bad: 0, warn: 1, blue: 2 };
+  const issues = [
+    ...s.flags.filter((f) => f !== "overflow" && f !== "tight" && f !== "short" && FLAG_LABEL[f]).map((f) => FLAG_LABEL[f]),
+    ...(st && !kept && st[1] !== "ok" ? [[st[0] + (s.fit.speed > 1.02 ? " " + s.fit.speed.toFixed(2) + "x" : ""), st[1]]] : []),
+    ...(takeStale(s) && !kept ? [["需重新配音", "bad"]] : []),
+  ].sort((a, b) => (SEV[a[1]] ?? 3) - (SEV[b[1]] ?? 3));
+  const extra = [s.takes.length > 1 && `${s.takes.length} 个配音版本`, s.note && "译注：" + s.note].filter(Boolean);
   return html`<div ref=${ref} class=${["line", sel && "sel", picked && "picked", playing && "playing", s.locked && "locked", kept && "kept"].filter(Boolean).join(" ")} onClick=${onClick}>
     <div class="n">${n}</div>
     <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ color: c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
@@ -328,12 +342,10 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
       <div class="src">${s.src || html`<span class="faint">无识别结果</span>`}</div>
       <div class=${"tgt" + (s.tgt ? "" : " empty")}>${kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
       <div class="meta">
-        ${s.flags.filter((f) => f !== "overflow" && f !== "tight" && f !== "short").map((f) => FLAG_LABEL[f] && html`<span class="pill ${FLAG_LABEL[f][1]}">${FLAG_LABEL[f][0]}</span>`)}
-        ${st && !kept && html`<span class="pill ${st[1]}">${st[0]}${s.fit.speed > 1.02 ? " " + s.fit.speed.toFixed(2) + "x" : ""}</span>`}
-        ${s.takes.length > 1 && html`<span class="pill">${s.takes.length} 个配音版本</span>`}
-        ${takeStale(s) && !kept && html`<span class="pill bad" title="说话人已更改，当前配音仍为原角色的声音">需重新配音</span>`}
-        ${s.note && html`<span class="pill blue" title=${s.note}>译注</span>`}
+        ${issues[0] && html`<span class="pill ${issues[0][1]}">${issues[0][0]}</span>`}
+        ${issues.length > 1 && html`<span class="pill" title=${issues.map((i) => i[0]).join("\n")}>另有 ${issues.length - 1} 项</span>`}
         <${EmoTag} d=${s.direction}/>
+        ${extra.length > 0 && html`<span class="faint line-extra" title=${extra.join("\n")}>${[s.takes.length > 1 && `${s.takes.length} 版`, s.note && "译注"].filter(Boolean).join(" · ")}</span>`}
       </div>
     </div>
   </div>`;
