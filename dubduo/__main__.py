@@ -6,6 +6,7 @@
 """
 import argparse
 import sys
+from pathlib import Path
 
 
 def _secs(s):
@@ -29,10 +30,8 @@ def serve(a):
 def dub(a):
     from . import pipeline, series
     from .project import Project
-    sid = ""
-    if a.series:
-        s = next((x for x in series.all_series() if x.name == a.series), None) or series.create(a.series)
-        sid = s.id
+    title = a.series or series.title_from(a.name or Path(a.video).stem)
+    sid = (next((x for x in series.all_series() if x.name == title), None) or series.create(title)).id
     p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, a.sub_ja or "", a.sub_ref or "", None,
                         series_id=sid, episode=a.episode or "")
     p.honorifics, p.context = a.honorifics, a.context or ""
@@ -50,7 +49,7 @@ def dub(a):
     job = Job()
     pipeline.stage_all(Project.load(p.id), job)
     pipeline.stage_render(Project.load(p.id), job, kind=a.format)
-    print(f"项目 {p.id}：可以用 DubDuo 打开继续逐句精修。")
+    print(f"已完成。可在 DubDuo 的项目「{series.load(sid).name}」中打开本集，逐句修改。")
 
 
 def main(argv=None):
@@ -71,7 +70,8 @@ def main(argv=None):
     d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="keep")
     d.add_argument("--context", help="series / scene notes for the translator")
     d.add_argument("--format", choices=["mkv", "mp4", "all"], default="mkv")
-    d.add_argument("--series", help="series (作品) name; created if new. Episodes of one series share voices, names and glossary")
+    d.add_argument("--series", help="project (the show) this episode belongs to; created if new. Default: from the file name. "
+                                           "Episodes of one project share voices, names and glossary")
     d.add_argument("--episode", help="episode label, e.g. S02E05 (guessed from the file name if omitted)")
     a = ap.parse_args(argv)
     if a.cmd == "dub":

@@ -10,7 +10,7 @@ BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 ROOT = Path(os.environ.get("DUBDUO_HOME", Path(__file__).resolve().parent.parent))
 WORKSPACE = ROOT / "workspace"
 PROJECTS = WORKSPACE / "projects"
-LIBRARY = WORKSPACE / "library"  # 跨项目的角色声音库
+LIBRARY = WORKSPACE / "library"  # 角色声音库（各集共用，按项目区分）
 SETTINGS_FILE = WORKSPACE / "settings.json"
 WEB = BUNDLE / "web"
 

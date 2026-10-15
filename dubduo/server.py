@@ -103,7 +103,8 @@ def probe(path: str):
             guess = s.id
     if not guess:  # another episode from the same folder is already in a series
         guess = next((x["series_id"] for x in list_projects() if x["series_id"] and Path(x["source"]).parent == p.parent), "")
-    return info | {"sidecars": sidecars, "series_guess": guess, "episode_guess": series_mod.guess_episode(p)}
+    return info | {"sidecars": sidecars, "series_guess": guess, "episode_guess": series_mod.guess_episode(p),
+                   "title_guess": series_mod.title_from(p.stem)}
 
 
 def _source(path):
@@ -142,22 +143,26 @@ def list_export(pid: str):
 
 @app.get("/api/projects")
 def projects():
+    series_mod.adopt_loose()
     return list_projects()
 
 
 @app.post("/api/projects")
 def create_project(data: dict = Body(...)):
+    """Adds an episode: to the series `series_id`, or to a new series named `new_series`."""
     sid = data.get("series_id") or ""
-    if data.get("new_series"):
-        sid = series_mod.create(data["new_series"], honorifics=data.get("honorifics", "keep")).id
+    new = not series_mod.load(sid)
+    if new:  # the project's notes belong to the project, not to its first episode
+        sid = series_mod.create(data.get("new_series") or series_mod.title_from(data.get("name") or Path(data["source"]).stem),
+                                honorifics=data.get("honorifics", "keep"), context=data.get("context", "")).id
     skip = [(float(a), float(b)) for a, b in data.get("skip") or [] if float(b) > float(a)]
     p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
                         int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"),
                         skip=skip, series_id=sid, episode=data.get("episode", ""))
-    if not sid or "honorifics" in data:
+    if "honorifics" in data:
         p.honorifics = data.get("honorifics", "keep")
     p.purpose = data.get("purpose", "private")
-    p.context = data.get("context", "")
+    p.context = "" if new else data.get("context", "")
     p.save()
     job = pipeline.submit(p.id, "auto", lambda j: pipeline.stage_all(Project.load(p.id), j)) if data.get("auto", True) else None
     return {"project": p.to_json(), "job": job.to_json() if job else None}
@@ -225,7 +230,7 @@ def delete_project(pid: str):
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, data: dict = Body(...)):
     allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang", "series_id", "episode"}
-    history.record(pid, "修改项目设置")
+    history.record(pid, "修改本集设置")
     affected = []
 
     def fn(p):
@@ -235,10 +240,13 @@ def patch_project(pid: str, data: dict = Body(...)):
             if k in allowed:
                 setattr(p, k, v)
         checks.glossary(p)
-    return {"project": update(pid, fn).to_json(), "affected": affected}
+    p = update(pid, fn)
+    if "series_id" in data and series_mod.adopt_loose():  # moved out of every project: it becomes its own
+        p = P(pid)
+    return {"project": p.to_json(), "affected": affected}
 
 
-# ------------------------------------------------------------------ series (作品)
+# ------------------------------------------------------------------ series (shown as 项目; an episode is 集)
 
 def _series_json(s):
     eps = [x for x in list_projects() if x["series_id"] == s.id]
@@ -248,6 +256,7 @@ def _series_json(s):
 
 @app.get("/api/series")
 def list_series():
+    series_mod.adopt_loose()
     return [_series_json(s) for s in series_mod.all_series()]
 
 
@@ -285,11 +294,13 @@ def patch_series(sid: str, data: dict = Body(...)):
 
 @app.delete("/api/series/{sid}")
 def delete_series(sid: str):
-    """Removes the series grouping only; episodes stay (as standalone projects), voice clips stay."""
+    """Splits the project up: each of its episodes becomes a project of its own. Nothing is deleted
+    (episodes, voice clips stay); an empty project simply disappears."""
     for x in list_projects():
         if x["series_id"] == sid:
             update(x["id"], lambda p: setattr(p, "series_id", ""))
     series_mod.delete(sid)
+    series_mod.adopt_loose()
     return {"ok": True}
 
 

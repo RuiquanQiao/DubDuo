@@ -1,4 +1,5 @@
-"""A series (作品) groups the episodes of one show.
+"""A series groups the episodes of one show. In the UI it is the 项目 (project) and each video is an
+episode (集); the code keeps the old names: Series = 项目, Project = 集. Every episode belongs to one.
 
 What the episodes share:
 - the cast: names, how each character talks (fed to script reading and translation)
@@ -10,11 +11,13 @@ An episode's own glossary/notes still exist and win over the series' for that ep
 Stored as workspace/series/<id>.json.
 """
 import json
+import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 
 from .paths import WORKSPACE
-from .project import new_id, slug
+from .project import list_projects, new_id, slug, update
 
 DIR = WORKSPACE / "series"
 DIR.mkdir(parents=True, exist_ok=True)
@@ -60,7 +63,7 @@ def all_series():
 
 
 def create(name, **kw):
-    s = Series(id=f"{slug(name)}_{new_id()}", name=name.strip() or "未命名作品", **kw)
+    s = Series(id=f"{slug(name)}_{new_id()}", name=name.strip() or "未命名项目", **kw)
     s.save()
     return s
 
@@ -69,6 +72,46 @@ def delete(sid):
     f = DIR / f"{sid}.json"
     if f.exists():
         f.unlink()
+
+
+def title_from(name):
+    """A project title from an episode name: '[Spade] Shingeki no Kyojin - 87 (BDRip…)' → 'Shingeki no Kyojin'."""
+    name = re.sub(r"\.(mkv|mp4|webm|mov|avi|flv|ts|m2ts)$", "", name.strip(), flags=re.I)
+    t = re.sub(r"[\[【(（][^\]】)）]*[\]】)）]", " ", name)
+    t = re.sub(r"[\[【(（][^\]】)）]*$", "", t)  # cut-off bracket at the end
+    t = re.sub(r"[Ss]\d{1,2}[ ._-]?[Ee]\d{1,3}.*$|\s-\s*\d{1,3}\b.*$|\s-\s*$", "", t)
+    t = re.sub(r"[\s._]+", " ", t).strip(" -_")
+    if len(t) < 2:  # '[DBD-Raws][进击的巨人 最终季][完结篇][1080P]…': the title is one of the brackets
+        tech = re.compile(r"raws|rip|\d{3,4}p|hevc|avc|x26\d|flac|aac|bit|mkv|mp4|字幕|简|繁|双语|^\d+$", re.I)
+        parts = [p.strip() for p in re.findall(r"[\[【(（]([^\]】)）]+)", name)]
+        t = next((p for p in parts if len(p) >= 2 and not tech.search(p)), "")
+    return t or name.strip() or "未命名项目"
+
+
+_adopting = threading.Lock()
+
+
+def adopt_loose():
+    """Give every episode without a (still existing) series one of its own, so nothing sits outside a
+    project: episodes from before projects existed, or those of a project that was split up.
+    Voice-library entries learned only from that episode move with it. Returns the number adopted."""
+    from . import voicelib
+    with _adopting:
+        have = {s.id for s in all_series()}
+        loose = [x for x in list_projects() if x["series_id"] not in have]
+        if not loose:
+            return 0
+        lib, moved = voicelib.library(), False
+        for x in loose:
+            s = create(title_from(x["name"]))
+            update(x["id"], lambda p, sid=s.id: setattr(p, "series_id", sid))
+            for item in lib:
+                eps = set(item.get("episodes") or [])
+                if not item.get("series") and eps and eps <= {x["id"]}:
+                    item["series"], moved = s.id, True
+        if moved:
+            voicelib.save_library(lib)
+        return len(loose)
 
 
 # ---------------------------------------------------------------- what an episode actually uses

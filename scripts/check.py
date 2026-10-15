@@ -80,6 +80,9 @@ BANNED = [
     (r"(?<![选])挑", "口语：挑 → 选择"), (r"看一眼|顺手|听听|一下下", "口语"), (r"啥|咋|呗", "口语"),
     (r"您", "称呼用户用「你」"), (r"[吧呢啦哦嘛](?=[，。！？」”\"'`）)\s]|$)", "语气词"),
     (r"[\U0001F300-\U0001FAFF☀-⛿✀-➿](?<![✓✕▶▸])", "不用 emoji 作图标"),
+    # concepts (§3): two levels only, 项目 › 集
+    (r"所属作品|新建作品|作品设置|作品名称|作品术语|作品背景|同一作品|归入作品|未归入|单集术语", "概念：一部作品是「项目」，不用「作品」作界面概念"),
+    (r"本项目|打开项目|项目由|记录在项目|此后的项目", "概念：指单个视频时说「本集」"),
 ]
 UI_STRING_SOURCES = ["web/app.js", "web/clip.js", "web/timeline.js", "web/api.js",
                      "dubduo/pipeline.py", "dubduo/server.py", "dubduo/settings.py", "dubduo/versions.py", "dubduo/llm.py",
@@ -164,6 +167,14 @@ def check_api(base, fx):
         code, out = req(base, method, path, body)
         if code != 200:
             fail(f"{method} {path}", f"{code} {out[:200]!r}")
+    # every episode (集) belongs to a project (series); the fixture's standalone episode must have been given one
+    code, eps = req(base, "GET", "/api/projects")
+    code2, ss = req(base, "GET", "/api/series")
+    if code == 200 and code2 == 200:
+        have = {s["id"] for s in json.loads(ss)}
+        loose = [e["id"] for e in json.loads(eps) if e["series_id"] not in have]
+        if loose:
+            fail("projects", f"episodes outside any project: {loose}")
     code, out = req(base, "GET", p)
     if code == 200:
         d = json.loads(out)["project"]
@@ -192,9 +203,22 @@ def check_ui(base, fx):
         b.goto(base + "/")
         b.until("document.querySelectorAll('.card').length > 3")
 
-    def new_project(b):
-        home(b)
-        b.js(click("新建项目"))
+    def entry(b, title, ok=None, forbid=()):
+        """A button and the window it opens must speak of the same thing (docs/ui-guidelines.md §2.9):
+        「添加一集」 opens 「添加一集」 confirmed by 「添加」, never a 「新建项目」 window."""
+        got = b.js("(() => { const m = document.querySelector('.modal'); return m && {title: m.querySelector('header').innerText, "
+                   "ok: (m.querySelector('footer .btn.primary') || {}).innerText || '', text: m.innerText}; })()")
+        if not got:
+            raise AssertionError(f"「{title}」 did not open a window")
+        if not got["title"].strip().startswith(title):
+            raise AssertionError(f"entry 「{title}」 opens a window titled 「{got['title'].strip()[:30]}」")
+        if ok and got["ok"].strip() not in (ok, ok + "…"):
+            raise AssertionError(f"window 「{title}」 is confirmed by 「{got['ok'].strip()}」, expected 「{ok}」")
+        for w in forbid:
+            if w in got["text"]:
+                raise AssertionError(f"window 「{title}」 mentions 「{w}」")
+
+    def pick_video(b):
         b.until("document.querySelector('.modal input.mono')")
         b.js(f"const i = document.querySelector('.modal input.mono'); i.value = {json.dumps(fx['videos'])}; i.dispatchEvent(new Event('change', {{bubbles: true}}))")
         b.until("[...document.querySelectorAll('.fs div')].some(d => d.textContent.includes('.mp4'))")
@@ -202,23 +226,36 @@ def check_ui(base, fx):
         b.until("document.querySelector('.clip-strip')", 20)
         b.wait(1.5)
 
-    def new_project_series(b):
+    def new_project(b):
+        home(b)
+        b.js(click("新建项目"))
+        pick_video(b)
+        entry(b, "新建项目", "创建项目", forbid=("所属作品", "作品名称"))
+
+    def new_project_to_existing(b):  # the video looks like an episode of an existing project: one click switches
         new_project(b)
-        b.js("const s = document.querySelector('.modal select'); s.value = '__new__'; s.dispatchEvent(new Event('change', {bubbles: true}))")
-        b.wait(0.5)
-        b.js("document.querySelector('.modal .body').scrollTop = 99999")
-        b.wait(0.3)
+        b.js(click("添加到该项目"))
+        b.wait(0.4)
+        entry(b, "添加一集", "添加", forbid=("创建项目", "项目名称", "所属"))
+
+    def add_episode(b):
+        home(b)
+        b.js(click("添加一集", ".card.new"))
+        pick_video(b)
+        entry(b, "添加一集", "添加", forbid=("新建项目", "创建项目", "项目名称", "所属"))
 
     def series_panel(b):
         home(b)
-        b.js(click("作品设置"))
+        b.js(click("项目设置"))
         b.until("document.querySelector('.modal')")
         b.wait(0.5)
+        entry(b, "项目设置", "保存")
 
     def settings(b):
         home(b)
-        b.js(click("设置"))
+        b.js("document.querySelector('.top .btn.ghost').click()")
         b.until("document.querySelector('.modal')")
+        entry(b, "设置")
 
     def editor(p):
         def f(b):
@@ -266,7 +303,7 @@ def check_ui(base, fx):
 
     views = {"home": home,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
-             "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_series": new_project_series, "series_panel": series_panel,
+             "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_to_existing": new_project_to_existing, "add_episode": add_episode, "series_panel": series_panel,
              "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open}

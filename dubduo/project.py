@@ -112,7 +112,7 @@ class Project:
     mixed_at: float = 0.0      # last time dub.m4a was rebuilt
     usage: dict = field(default_factory=dict)   # LLM tokens spent on this project {prompt_tokens, completion_tokens, calls}
     vocab: list = field(default_factory=list)   # learning mode: [{en, zh, seg, note}]
-    series_id: str = ""        # the series (作品) this episode belongs to, see series.py
+    series_id: str = ""        # the series (shown as 项目) this episode belongs to, see series.py
     episode: str = ""          # e.g. "S02E01"
     created_with: str = ""     # DubDuo version that created the project ("" = 0.1.0)
     runs: list = field(default_factory=list)    # [{stage, ver, at}] every finished stage run
