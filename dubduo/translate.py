@@ -114,7 +114,7 @@ def _line_block(project, segs, rate):
 def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25):
     """Translate many lines with scene context. Returns {seg_id: {"en":…, "note":…}}."""
     import json
-    out = {}
+    out, failed = {}, None
     for i in range(0, len(segs), chunk):
         part = segs[i:i + chunk]
         prev = [{"speaker": project.char(s.speaker).name if project.char(s.speaker) else "?", "ja": s.src, "en": out.get(s.id, {}).get("en") or s.tgt}
@@ -127,12 +127,22 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
         if any("reference_translation" in r for r in user["lines"]):
             user["about_reference_translation"] = ("These are official subtitles. Use them to understand meaning and terminology, "
                                                   "but rewrite for speaking and for the syllable budget; subtitles are condensed for reading.")
-        res = llm.chat(usage=_u(), messages=[{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        try:
+            res = llm.chat(usage=_u(), messages=[{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        except llm.LLMError as e:
+            # one batch still failing after retries: its lines stay untranslated (flagged, one click to redo);
+            # the rest of the episode goes on. Only when nothing at all came back is the run a failure.
+            failed = e
+            if progress:
+                progress(min(i + chunk, len(segs)) / len(segs))
+            continue
         for item in res.get("lines", []) if isinstance(res, dict) else res:
             if isinstance(item, dict) and item.get("id"):
                 out[item["id"]] = {"en": str(item.get("en", "")).strip(), "note": str(item.get("note", "")).strip()}
         if progress:
             progress(min(i + chunk, len(segs)) / len(segs))
+    if failed and not out:
+        raise failed
     return out
 
 

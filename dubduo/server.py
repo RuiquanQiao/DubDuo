@@ -89,7 +89,8 @@ def put_settings(data: dict = Body(...)):
 def test_llm():
     from . import llm
     try:
-        r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}], timeout=60)
+        r = llm.chat([{"role": "user", "content": 'Translate to English and reply as JSON {"en": "..."}: 急げ、アルミンを取り戻すぞ'}], timeout=60,
+                     retries=0)  # the user is waiting on this answer: report the first failure as it is
         settings.save({"llm_ok": True})
         return {"ok": True, "reply": r}
     except Exception as e:

@@ -12,11 +12,34 @@ class LLMError(RuntimeError):
     pass
 
 
-def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage=None):
-    """usage: optional dict; prompt/completion token counts and call count are added to it."""
+RETRIES = 3          # attempts after the first, for errors that are usually gone a moment later
+_PERMANENT = (400, 401, 403, 404)  # wrong key / model name / request: retrying won't help
+
+
+def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage=None, retries=RETRIES):
+    """usage: optional dict; prompt/completion token counts and call count are added to it.
+    A whole episode makes dozens of calls over an hour: network hiccups, rate limits (429), server
+    errors and the occasional malformed JSON are retried with backoff instead of failing the job."""
+    import time
+    last = None
+    for attempt in range(retries + 1):
+        if attempt:
+            time.sleep(min(30, 3 * 2 ** (attempt - 1)))  # 3, 6, 12 s
+        try:
+            return _chat_once(messages, temperature, json_mode, cfg, timeout, usage)
+        except LLMError as e:
+            last = e
+            if getattr(e, "status", None) in _PERMANENT or getattr(e, "config", False):
+                raise
+    raise last
+
+
+def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
     cfg = cfg or settings.load()["llm"]
     if not cfg.get("base_url") or not cfg.get("model"):
-        raise LLMError("尚未配置语言模型。请在「设置 → 翻译与剧本分析模型」中配置")
+        e = LLMError("尚未配置语言模型。请在「设置 → 翻译与剧本分析模型」中配置")
+        e.config = True
+        raise e
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
     body = {"model": cfg["model"], "messages": messages, "temperature": temperature, "stream": False}
     if json_mode:
@@ -26,14 +49,19 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage
     except httpx.HTTPError as e:
         raise LLMError(f"无法连接语言模型 {cfg['base_url']}：{e}") from e
     if r.status_code >= 400:
-        raise LLMError(f"语言模型返回错误 {r.status_code}：{r.text[:300]}")
-    data = r.json()
+        e = LLMError(f"语言模型返回错误 {r.status_code}：{r.text[:300]}")
+        e.status = r.status_code
+        raise e
+    try:
+        data = r.json()
+        content = data["choices"][0]["message"]["content"] or ""
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise LLMError(f"语言模型的回复格式无法识别：{r.text[:200]}") from e
     if usage is not None:
         u = data.get("usage") or {}
         for k in ("prompt_tokens", "completion_tokens"):
             usage[k] = usage.get(k, 0) + int(u.get(k) or 0)
         usage["calls"] = usage.get("calls", 0) + 1
-    content = data["choices"][0]["message"]["content"] or ""
     return parse_json(content) if json_mode else content
 
 

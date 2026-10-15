@@ -480,7 +480,12 @@ def stage_script(p: Project, job: Job, names=True):
     p = Project.load(p.id)
     if names and any(is_placeholder(c.name) or c.name_source in ("", "ai") for c in p.characters):
         job.say("正在识别角色名…", 0.15)
-        guesses = script.name_characters(p)
+        from .llm import LLMError
+        try:
+            guesses = script.name_characters(p)
+        except LLMError as e:  # names can be set by hand; the rest of the episode should not wait on this
+            job.say(f"角色名识别未完成，可稍后在角色面板中手动命名：{e}")
+            guesses = []
 
         def commit_names(fresh):
             r = script.apply_names(fresh, guesses)

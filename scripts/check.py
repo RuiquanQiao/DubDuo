@@ -69,10 +69,11 @@ def check_syntax():
                         "sys.exit(0 if sys.platform != 'win32' or seen[-1] & 0x08000000 else 1)"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
-    # remaining-time estimate converges and does not jump (simulated jobs)
-    r = subprocess.run([PY, str(ROOT / "tests" / "test_eta.py")], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode:
-        fail("dubduo/eta.py", "remaining-time estimate is off: " + r.stdout.strip().splitlines()[-1][:200])
+    # unit tests on simulated inputs: remaining-time estimate, language-model retries
+    for test, what in (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures")):
+        r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode:
+            fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
     if "winproc import install" not in (ROOT / "dubduo" / "app.py").read_text(encoding="utf-8"):
         fail("dubduo/app.py", "the exe must call winproc.install() so ffmpeg runs without a console window")
 

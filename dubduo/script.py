@@ -202,8 +202,16 @@ def direct(project, segs=None, progress=None, chunk=40):
             "reply_format": {"lines": [{"id": "…", "emotion": "…", "intensity": 2, "delivery": "…", "to": "", "note": "…", "speaker_doubt": ""}],
                              "story_so_far": "updated summary of the episode so far, in formal written Chinese, at most 200 characters"},
         }
-        res = llm.chat(usage=_usage(), temperature=0.3, timeout=300,
-                       messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        try:
+            res = llm.chat(usage=_usage(), temperature=0.3, timeout=300,
+                           messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
+        except llm.LLMError:
+            # direction is optional help: a batch that keeps failing is left without it, the episode goes on
+            if i + chunk >= len(segs) and not out:
+                raise
+            if progress:
+                progress(min(i + chunk, len(segs)) / len(segs))
+            continue
         if isinstance(res, dict):
             summary = str(res.get("story_so_far") or summary)[:400]
             items = res.get("lines", [])
