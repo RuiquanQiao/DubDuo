@@ -17,16 +17,17 @@ from .paths import WORKSPACE
 
 FILE = WORKSPACE / "timing.json"
 
-# seconds of processing per minute of video
+# seconds of processing per minute of video. Measured on a whole episode (JJK S02E03, 24 min,
+# 1080p 10-bit HEVC source, RTX 4050 6 GB laptop, cloud LLM, 2026-10-16): 2 h 17 min end to end.
 DEFAULTS = {
-    "prepare": 90,     # vocal/BGM separation, on-screen mouth detection
-    "transcribe": 15,
-    "diarize": 10,
-    "script": 15,      # language model
-    "translate": 30,   # language model
-    "voice": 120,      # voice cloning, several takes for hard lines
-    "qc": 15,
-    "mix": 5,
+    "prepare": 85,     # separation (GPU) in parallel with preview video + face check (CPU); was 117 run serially
+    "transcribe": 5,
+    "diarize": 4,
+    "script": 6,       # language model
+    "translate": 4,    # language model
+    "voice": 200,      # voice cloning, ~11 lines/min of video, retries for hard lines
+    "qc": 2,
+    "mix": 7,
     "render": 15,
 }
 LABELS = {"prepare": "分离人声", "transcribe": "日语识别", "diarize": "区分角色", "script": "剧本分析", "translate": "翻译",
