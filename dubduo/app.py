@@ -33,6 +33,8 @@ def main():
         # windowed exe has no console: keep a log file for diagnosing problems
         log = open(Path(os.environ["DUBDUO_HOME"]) / "dubduo.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
+        from .winproc import install
+        install()  # no flashing black windows when ffmpeg & co. run
 
     import uvicorn
     import webview

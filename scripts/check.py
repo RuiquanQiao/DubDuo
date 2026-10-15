@@ -60,6 +60,16 @@ def check_syntax():
                 fail(f"web/{f.name}", r.stderr.strip()[-600:])
     else:
         say("  (node not installed: JS syntax is only checked by the UI step)")
+    # the windowed exe must not flash a console window for every ffmpeg/ffprobe call
+    r = subprocess.run([PY, "-c", "import subprocess, sys; seen = []; o = subprocess.Popen.__init__\n"
+                        "def spy(s, *a, **k): seen.append(k.get('creationflags', 0)); o(s, *a, **k)\n"
+                        "subprocess.Popen.__init__ = spy\n"
+                        "from dubduo import winproc; winproc.install(); subprocess.run([sys.executable, '-c', ''])\n"
+                        "sys.exit(0 if sys.platform != 'win32' or seen[-1] & 0x08000000 else 1)"], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode:
+        fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
+    if "winproc import install" not in (ROOT / "dubduo" / "app.py").read_text(encoding="utf-8"):
+        fail("dubduo/app.py", "the exe must call winproc.install() so ffmpeg runs without a console window")
 
 
 # ---------------------------------------------------------------- 1b. copy (docs/ui-guidelines.md §2)
