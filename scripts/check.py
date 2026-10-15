@@ -89,7 +89,7 @@ BANNED = [
     (r"所属作品|新建作品|作品设置|作品名称|作品术语|作品背景|同一作品|归入作品|未归入|单集术语", "概念：一部作品是「项目」，不用「作品」作界面概念"),
     (r"本项目|打开项目|项目由|记录在项目|此后的项目", "概念：指单个视频时说「本集」"),
 ]
-UI_STRING_SOURCES = ["web/app.js", "web/clip.js", "web/timeline.js", "web/api.js",
+UI_STRING_SOURCES = [*(f"web/{f.name}" for f in sorted((ROOT / "web").glob("*.js"))),  # every UI module, including new ones
                      "dubduo/pipeline.py", "dubduo/server.py", "dubduo/settings.py", "dubduo/versions.py", "dubduo/llm.py",
                      "dubduo/tts.py", "dubduo/voicelib.py"]
 
