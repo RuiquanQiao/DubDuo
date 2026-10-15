@@ -504,6 +504,8 @@ def stage_script(p: Project, job: Job, names=True):
         for s in fresh.segments:
             if s.id in res and not s.locked and (s.direction or {}).get("by") != "user":
                 s.direction = res[s.id] | {"ver": stamp}
+                if res[s.id].get("sung") and not s.takes:
+                    s.mode = "original"  # song lyrics keep the original singing (switchable per line)
         fresh.scene = summary
         if stage_index(fresh.stage) < stage_index("scripted"):
             fresh.stage = "scripted"

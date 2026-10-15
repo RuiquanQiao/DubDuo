@@ -13,6 +13,7 @@
    emotionally matching reference, and the user can correct any of it.
 """
 import json
+import re
 
 import numpy as np
 
@@ -108,6 +109,8 @@ def name_characters(project):
             "Two groups can be the same person (the same actor calm vs shouting). Then give both the same name and set same_as.",
             "Each character normally gets ONE group. Before answering, check you did not give one name to two groups by mistake.",
             "Minor characters with no clue: name them by role in Chinese, e.g. 士兵, 店员, and confidence low.",
+            "A group whose lines are SUNG lyrics (opening / ending theme, insert song) is not a character: set song true. "
+            "Its lines must keep the original singing, not be dubbed.",
             "confidence: high = the script makes it clear; medium = strongly suggested; low = a guess.",
             "clues: first list the line numbers and what they show (who speaks, to whom). Then decide the name.",
             "evidence: for the user, in formal written Chinese (书面语, no colloquialisms), at most 40 characters, quoting the decisive line. Your reasoning belongs in clues, not here.",
@@ -121,20 +124,24 @@ def name_characters(project):
         "already_named": [labels[c.id] for c in project.characters if not labels[c.id].startswith("#")],
         "script": script,
         "reply_format": {"characters": [{"label": "#A", "clues": "line 12: … / line 30: …", "name": "…", "confidence": "high|medium|low",
-                                         "evidence": "…", "same_as": "#C or empty"}]},
+                                         "evidence": "…", "same_as": "#C or empty", "song": False}]},
     }
     res = llm.chat(usage=_usage(), temperature=0.1, timeout=300,
                    messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
     items = res.get("characters", []) if isinstance(res, dict) else res
     by_label = {v: k for k, v in labels.items()}
+    shown = {lab: project.char(cid).name for lab, cid in by_label.items() if project.char(cid)}
+
+    def readable(text):  # the evidence is shown to the user: "#G" means nothing there, the character's name does
+        return re.sub(r"#(?:[A-Z]|\d+)(?![A-Za-z0-9])", lambda m: f"「{shown.get(m.group(), m.group())}」", text)
     out = []
     for it in items if isinstance(items, list) else []:
         if not isinstance(it, dict) or it.get("label") not in by_label or not str(it.get("name", "")).strip():
             continue
         out.append({"cid": by_label[it["label"]], "name": str(it["name"]).strip()[:40],
                     "confidence": it.get("confidence", "low") if it.get("confidence") in ("high", "medium", "low") else "low",
-                    "evidence": str(it.get("evidence", "")).strip()[:160],
-                    "same_as": by_label.get(it.get("same_as") or "", "")})
+                    "evidence": readable(str(it.get("evidence", "")).strip())[:160],
+                    "same_as": by_label.get(it.get("same_as") or "", ""), "song": it.get("song") is True})
     return out
 
 
@@ -148,6 +155,11 @@ def apply_names(project, guesses):
         if not c or c.name_source in ("user", "subs", "library"):
             continue
         c.name_evidence = g["evidence"]
+        if g.get("song"):
+            # theme songs: the cluster keeps the original singing (character set to 保留原声); the user can switch it back
+            c.name, c.name_source, c.ai_name, c.dub = "歌曲", "ai", "", False
+            renamed += 1
+            continue
         # only "high" renames: on the JJK test clip "medium" was right 2 times out of 3, and a wrong name
         # that looks official is worse than a suggestion one click away
         sure = g["confidence"] == "high" and not g["same_as"] and g["name"] not in taken
@@ -194,12 +206,13 @@ def direct(project, segs=None, progress=None, chunk=40):
                 "delivery": DELIVERIES,
                 "to": "who the line is said to (character name), or empty if to nobody / self",
                 "note": "acting note in formal written Chinese (书面语), at most 20 characters, e.g. 强忍怒气，压低声音 / 半开玩笑地挑衅",
+                "sung": "true ONLY if the line is sung lyrics (opening / ending theme, insert song), not speech; otherwise false",
                 "speaker_doubt": "ONLY if the words make it clear the labelled speaker cannot be right (e.g. they call themselves by "
                                  "another character's name): the name of who probably says it. Otherwise empty.",
             },
             "about_voice": "'voice' (when present) is measured from the original audio: how raised the actor's voice is compared to "
                            "how this character usually sounds. Trust it for intensity and shouting.",
-            "reply_format": {"lines": [{"id": "…", "emotion": "…", "intensity": 2, "delivery": "…", "to": "", "note": "…", "speaker_doubt": ""}],
+            "reply_format": {"lines": [{"id": "…", "emotion": "…", "intensity": 2, "delivery": "…", "to": "", "note": "…", "sung": False, "speaker_doubt": ""}],
                              "story_so_far": "updated summary of the episode so far, in formal written Chinese, at most 200 characters"},
         }
         try:
@@ -227,7 +240,8 @@ def direct(project, segs=None, progress=None, chunk=40):
             except (TypeError, ValueError):
                 inten = 1
             out[it["id"]] = {"emotion": emo, "intensity": inten, "delivery": dl, "to": str(it.get("to") or "")[:40],
-                             "note": str(it.get("note") or "")[:40], "speaker_hint": str(it.get("speaker_doubt") or "")[:40], "by": "ai"}
+                             "note": str(it.get("note") or "")[:40], "speaker_hint": str(it.get("speaker_doubt") or "")[:40], "by": "ai",
+                             **({"sung": True} if it.get("sung") is True else {})}
         if progress:
             progress(min(i + chunk, len(segs)) / len(segs))
     return out, summary
