@@ -15,6 +15,7 @@ Exit code 0 = clean.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -172,6 +173,21 @@ def check_api(base, fx):
         code, out = req(base, method, path, body)
         if code != 200:
             fail(f"{method} {path}", f"{code} {out[:200]!r}")
+    # a failed or no-op edit leaves no undo step; errors are explained in Chinese, never a bare 500 / "Not Found"
+    _, h0 = req(base, "GET", p + "/history")
+    _, cur = req(base, "GET", p)
+    segs = sorted(json.loads(cur)["project"]["segments"], key=lambda s: s["start"])
+    for method, path, body, want in [("POST", f"{p}/segments/{segs[-1]['id']}/merge-next", {}, 400),
+                                     ("POST", f"{p}/segments/no_such_line/merge-next", {}, 404),
+                                     ("PATCH", f"{p}/segments/no_such_line", {"tgt": "x"}, 404),
+                                     ("PATCH", f"{p}/segments/{segs[0]['id']}", {"tgt": segs[0]["tgt"]}, 200)]:
+        code, out = req(base, method, path, body)
+        detail = json.loads(out).get("detail", "") if code != 200 else ""
+        if code != want or (code != 200 and not re.search(r"[一-鿿]", detail)):
+            fail(f"{method} {path.split('/segments/')[-1]}", f"expected {want} with a Chinese message, got {code} {out[:120]!r}")
+    _, h1 = req(base, "GET", p + "/history")
+    if h1 != h0:
+        fail("undo history", f"a failed or no-op edit left an undo step: {h0!r} → {h1!r}")
     # every episode (集) belongs to a project (series); the fixture's standalone episode must have been given one
     code, eps = req(base, "GET", "/api/projects")
     code2, ss = req(base, "GET", "/api/series")

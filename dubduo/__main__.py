@@ -37,16 +37,26 @@ def dub(a):
     p.honorifics, p.context = a.honorifics, a.context or ""
     p.save()
 
-    class Job:
+    import time
+
+    from .eta import LABELS
+
+    class Job(pipeline.Job):
+        """Prints progress instead of feeding the UI; same planning and remaining-time estimate."""
         last = ""
 
         def say(self, msg, progress=None):
-            line = (f"[{progress * 100:5.1f}%] " if progress is not None else "         ") + msg
+            super().say(msg, progress)
+            rem = self.clock.remaining(self.started, self.progress)
+            step = f"{LABELS.get(self.steps[self.step][0], '')} " if self.steps else ""
+            left = f"剩余约 {rem / 60:.0f} 分钟  " if rem is not None else ""
+            line = f"[{self.progress * 100:5.1f}%] {step}{left}{msg}"
             if line != self.last:
                 print(line, flush=True)
                 self.last = line
 
-    job = Job()
+    job = Job(p.id, "auto", None)
+    job.status, job.started = "running", time.time()
     pipeline.stage_all(Project.load(p.id), job)
     pipeline.stage_render(Project.load(p.id), job, kind=a.format)
     print(f"已完成。可在 DubDuo 的项目「{series.load(sid).name}」中打开本集，逐句修改。")

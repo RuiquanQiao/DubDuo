@@ -14,6 +14,34 @@ from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
+
+
+@app.middleware("http")
+async def _settle_history(request, call_next):
+    """After an edit request on an episode, drop its undo step if nothing actually changed (see history.settle)."""
+    try:
+        return await call_next(request)
+    finally:
+        parts = request.url.path.split("/")
+        if request.method != "GET" and len(parts) > 3 and parts[1:3] == ["api", "projects"] and parts[3]:
+            from urllib.parse import unquote
+            history.settle(unquote(parts[3]))
+
+
+@app.exception_handler(KeyError)
+def _missing(request, exc):
+    # Project.seg() on a line that was deleted or merged (another window, a running job): say so, not "500"
+    return JSONResponse({"detail": "该台词已不存在，可能已被删除或合并。请刷新后重试。"}, status_code=404)
+
+
+@app.exception_handler(Exception)
+def _crash(request, exc):
+    # anything unexpected: the user sees what failed instead of a bare "Internal Server Error"; details go to the log
+    import traceback
+    traceback.print_exception(exc)
+    return JSONResponse({"detail": f"操作未完成：{type(exc).__name__}: {str(exc)[:300]}"}, status_code=500)
+
+
 if os.environ.get("DUBDUO_CHECK_JOBS"):  # scripts/check.py: progress UI in every state
     pipeline.demo_jobs(os.environ["DUBDUO_CHECK_JOBS"])
 
@@ -22,7 +50,7 @@ def P(pid) -> Project:
     try:
         return Project.load(pid)
     except FileNotFoundError:
-        raise HTTPException(404, "project not found")
+        raise HTTPException(404, "该集不存在，可能已被删除。")
 
 
 def job_json(j):
@@ -78,7 +106,7 @@ def fs(path: str = ""):
         return {"path": "", "dirs": drives, "files": []}
     p = Path(path)
     if not p.is_dir():
-        raise HTTPException(400, "not a directory")
+        raise HTTPException(400, "该路径不是文件夹。")
     dirs, files = [], []
     try:
         for c in sorted(p.iterdir(), key=lambda c: c.name.lower()):
@@ -119,7 +147,7 @@ def estimate(minutes: float):
 def _source(path):
     p = Path(path)
     if not p.is_file():
-        raise HTTPException(404, "file not found")
+        raise HTTPException(404, "找不到该文件，可能已被移动或删除。")
     return p
 
 
@@ -129,7 +157,7 @@ def preview_frame(path: str, t: float = 0, w: int = 320):
         return Response(media.frame(_source(path), t, max(80, min(w, 960))), media_type="image/jpeg",
                         headers={"Cache-Control": "max-age=86400"})
     except RuntimeError:
-        raise HTTPException(500, "could not read frame")
+        raise HTTPException(500, "无法读取该时间点的画面。")
 
 
 @app.get("/api/preview/snippet")
@@ -283,7 +311,7 @@ def create_series(data: dict = Body(...)):
 def get_series(sid: str):
     s = series_mod.load(sid)
     if not s:
-        raise HTTPException(404, "series not found")
+        raise HTTPException(404, "该项目不存在，可能已被删除。")
     return _series_json(s)
 
 
@@ -291,7 +319,7 @@ def get_series(sid: str):
 def patch_series(sid: str, data: dict = Body(...)):
     s = series_mod.load(sid)
     if not s:
-        raise HTTPException(404, "series not found")
+        raise HTTPException(404, "该项目不存在，可能已被删除。")
     old = list(s.glossary)
     for k in ("name", "context", "glossary", "cast", "honorifics"):
         if k in data:
@@ -326,7 +354,7 @@ def suggest_cast(sid: str):
     from . import llm
     s = series_mod.load(sid)
     if not s:
-        raise HTTPException(404)
+        raise HTTPException(404, "该项目不存在，可能已被删除。")
     user = {"task": f"List the main recurring characters of the anime 「{s.name}」. For each: the name as the official English release "
                     "writes it, the Japanese spelling, and one short line in Chinese on how they talk (pronoun, tone, speech habits) "
                     "for a dub translator, in formal written Chinese. Up to 25 characters. If you don't know the series, return an empty list.",
@@ -442,7 +470,7 @@ STAGES = {
 @app.post("/api/projects/{pid}/run/{stage}")
 def run_stage(pid: str, stage: str, data: dict = Body(default={})):
     if stage not in STAGES:
-        raise HTTPException(400, "unknown stage")
+        raise HTTPException(400, "未知的处理步骤。")
     p = P(pid)
     fn = STAGES[stage]
     kwargs = {k: v for k, v in data.items() if k in ("only", "regenerate", "kind", "mode", "text", "names")}
@@ -491,17 +519,18 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
 
     def fn(p):
         s = p.seg(sid)
-        for k, v in data.items():
-            if k in SEG_FIELDS:
-                setattr(s, k, v)
-        if "src" in data:
+        # only what really changes: saving the same text again must not restamp versions or add an undo step
+        changed = {k for k, v in data.items() if k in SEG_FIELDS and getattr(s, k) != v}
+        for k in changed:
+            setattr(s, k, data[k])
+        if "src" in changed:
             s.flags = [f for f in s.flags if f != "asr_low"]
             s.asr_conf = 1.0
-        if "direction" in data:
+        if "direction" in changed:
             s.direction = dict(data["direction"] or {}, by="user", ver=versions.stamp())
-        if "tgt" in data:
+        if "tgt" in changed:
             s.tgt_ver = versions.stamp()
-        if "speaker" in data:
+        if "speaker" in changed:
             s.flags = [f for f in s.flags if f != "speaker_guess"]
             s.speaker_confirmed = True
             if data.get("propagate", True):
@@ -549,7 +578,7 @@ def split_segment(pid: str, sid: str, data: dict = Body(...)):
     def fn(p):
         s = p.seg(sid)
         if not (s.start + 0.1 < at < s.end - 0.1):
-            raise HTTPException(400, "split point outside line")
+            raise HTTPException(400, "拆分位置不在这句台词的范围内。")
         t = Segment(id=new_id("s"), start=at, end=s.end, speaker=s.speaker, src=data.get("src_right", ""), tgt=data.get("tgt_right", ""))
         s.end = at
         if "src_left" in data:
@@ -568,7 +597,7 @@ def merge_next(pid: str, sid: str):
         segs = sorted(p.segments, key=lambda s: s.start)
         i = segs.index(p.seg(sid))
         if i + 1 >= len(segs):
-            raise HTTPException(400, "no next line")
+            raise HTTPException(400, "这是最后一句，无法与下一句合并。")
         a, b = segs[i], segs[i + 1]
         a.end = max(a.end, b.end)
         a.src = (a.src + "　" + b.src).strip("　")
@@ -687,7 +716,7 @@ def patch_character(pid: str, cid: str, data: dict = Body(...)):
     def fn(p):
         c = p.char(cid)
         if not c:
-            raise HTTPException(404)
+            raise HTTPException(404, "该角色不存在，可能已被合并或删除。")
         for k in ("name", "color", "dub", "ref_segments"):
             if k in data:
                 setattr(c, k, data[k])
@@ -767,7 +796,7 @@ def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
     p = P(pid)
     c = p.char(cid)
     if not c:
-        raise HTTPException(404)
+        raise HTTPException(404, "该角色不存在，可能已被合并或删除。")
     vocals, _ = pipeline.stems(p)
     try:
         item = voicelib.save_character(p, c, vocals, p.series_id)
@@ -794,7 +823,7 @@ def library_sample(vid: str):
     import soundfile as sf
     item = voicelib.get(vid)
     if not item:
-        raise HTTPException(404)
+        raise HTTPException(404, "声音库中没有该角色。")
     buf = io.BytesIO()
     sf.write(buf, voicelib.sample(item), media.SR, format="WAV")
     return Response(buf.getvalue(), media_type="audio/wav")
@@ -805,7 +834,7 @@ def patch_library(vid: str, data: dict = Body(...)):
     lib = voicelib.library()
     item = next((x for x in lib if x["id"] == vid), None)
     if not item:
-        raise HTTPException(404)
+        raise HTTPException(404, "声音库中没有该角色。")
     if "name" in data:
         item["name"] = data["name"]
     voicelib.save_library(lib)
@@ -831,8 +860,3 @@ class _UI(StaticFiles):
 
 
 app.mount("/", _UI(directory=str(WEB), html=True), name="web")
-
-
-@app.exception_handler(KeyError)
-def key_error(_, exc):
-    return JSONResponse({"detail": f"not found: {exc}"}, status_code=404)

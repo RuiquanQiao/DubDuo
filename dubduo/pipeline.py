@@ -3,6 +3,7 @@
 Each stage only fills in what is missing or not locked, so re-running is cheap and never
 clobbers the user's manual edits.
 """
+import queue
 import shutil
 import threading
 import time
@@ -18,7 +19,7 @@ from .project import PALETTE, Character, Project, Segment, is_placeholder, new_i
 # ---------------------------------------------------------------- jobs
 
 _jobs = {}
-_queue_lock = threading.Lock()  # one GPU job at a time
+_queue_lock = threading.Lock()  # guards starting the single job worker (one GPU job at a time)
 
 
 class Job:
@@ -31,6 +32,7 @@ class Job:
         self.created = time.time()
         self.steps, self.step = [], 0   # [(name, expected seconds)] for the step list in the UI
         self.clock = eta.Clock()
+        self.learn = None               # (step, video minutes): refine this machine's speed on success
 
     def plan(self, steps):
         self.steps = list(steps)
@@ -68,26 +70,44 @@ def submit(pid, kind, fn, plan=None, learn=None):
     job = Job(pid, kind, fn)
     if plan:
         job.plan(plan)
+    job.learn = learn
     _jobs[job.id] = job
-
-    def runner():
-        with _queue_lock:
-            job.status, job.started = "running", time.time()
-            try:
-                fn(job)
-                job.status, job.progress = "done", 1.0
-                job.say("完成")
-                if learn:
-                    eta.learn(learn[0], time.time() - job.started, learn[1])
-                _record_run(pid, kind)
-            except Exception as e:  # surface every failure to the UI
-                job.status, job.error = "error", f"{type(e).__name__}: {e}"
-                job.say("处理未完成：" + job.error)
-                traceback.print_exc()
-            job.finished = time.time()
-
-    threading.Thread(target=runner, daemon=True).start()
+    for old in [j for j in list(_jobs.values()) if j.finished and time.time() - j.finished > 6 * 3600][:-20]:
+        _jobs.pop(old.id, None)  # keep memory bounded in a long session; recent results stay visible
+    _start_worker()
+    _queue.put(job)
     return job
+
+
+# one worker, first come first served: the UI promises "前面还有 N 个任务", and a plain lock does not keep order
+_queue = queue.Queue()
+_worker = None
+
+
+def _start_worker():
+    global _worker
+    with _queue_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_work, daemon=True, name="dubduo-jobs")
+            _worker.start()
+
+
+def _work():
+    while True:
+        job = _queue.get()
+        job.status, job.started = "running", time.time()
+        try:
+            job.fn(job)
+            job.status, job.progress = "done", 1.0
+            job.say("完成")
+            if job.learn:
+                eta.learn(job.learn[0], time.time() - job.started, job.learn[1])
+            _record_run(job.pid, job.kind)
+        except Exception as e:  # surface every failure to the UI
+            job.status, job.error = "error", f"{type(e).__name__}: {e}"
+            job.say("处理未完成：" + job.error)
+            traceback.print_exc()
+        job.finished = time.time()
 
 
 def _record_run(pid, kind):
@@ -182,7 +202,7 @@ def stage_prepare(p: Project, job: Job):
     if not (p.dir / "audio.wav").exists():
         job.say("正在提取音轨…", 0.08)
         media.extract_audio(p.source, p.dir / "audio.wav", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
-    if not (p.dir / "vocals.wav").exists():
+    if not ((p.dir / "vocals.wav").exists() and (p.dir / "bgm.wav").exists()):
         job.say("正在分离人声与背景音（耗时约为片长的 0.7 倍）…", 0.1)
         from . import separate
         separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: job.say(m))
@@ -345,10 +365,21 @@ def stage_diarize(p: Project, job: Job):
             elif fallback:
                 s.speaker = fallback.id
                 s.flags.append("speaker_guess")
-    p.characters = [c for c in p.characters if any(s.speaker == c.id for s in p.segments)]
-    p.stage = "diarized"
-    p.save()
     np.savez(p.dir / "embeddings.npz", ids=np.array(list(embs)), X=np.array(list(embs.values())))
+    # merge, don't overwrite: lines may have been edited (text, lock) while voices were being compared
+    assigned = {s.id: (s.speaker, [f for f in s.flags if f == "speaker_guess"]) for s in todo}
+    chars = p.characters
+
+    def commit(fresh):
+        for s in fresh.segments:
+            if s.id in assigned and not s.locked:
+                s.speaker = assigned[s.id][0]
+                s.flags = [f for f in s.flags if f != "speaker_guess"] + assigned[s.id][1]
+        have = {c.id for c in chars}
+        fresh.characters = chars + [c for c in fresh.characters if c.id not in have]
+        fresh.characters = [c for c in fresh.characters if any(s.speaker == c.id for s in fresh.segments)]
+        fresh.stage = "diarized"
+    update(p.id, commit)
 
 
 def _embeddings(p: Project):
@@ -468,6 +499,8 @@ def stage_translate(p: Project, job: Job, only=None):
         for s in fresh.segments:
             if s.id not in ids or s.locked:
                 continue
+            if only is None and s.tgt:
+                continue  # the user typed a translation while this ran: theirs stays
             r = res.get(s.id)
             if not r or not r["en"]:
                 missing += 1
@@ -504,13 +537,20 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
     bank = tts.VoiceBank(p, vocals)
     if only is not None:
-        todo = [p.seg(i) for i in only]
+        todo = [s for s in (p.find(i) for i in only) if s]
     else:
         todo = [s for s in p.segments if s.tgt and not s.locked and (regenerate or not s.takes)
                 and s.mode != "original" and (p.char(s.speaker) is None or p.char(s.speaker).dub)]
     job.say("正在加载配音模型…", 0.02)
     tts.model(cfg["tts"]["model"])
     for i, s in enumerate(todo):
+        # a whole episode takes an hour: the user keeps editing meanwhile. Voice what the line says *now*
+        # (text, speaker, mode), and leave lines that were deleted, locked or switched to the original.
+        p = Project.load(p.id)
+        bank.p = p  # characters added or reassigned meanwhile get their own reference audio
+        s = p.find(s.id)
+        if s is None or (only is None and (s.locked or s.mode == "original" or not s.tgt)):
+            continue
         job.say(f"正在配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / max(len(todo), 1))
         try:
             tts.generate(p, s, bank, cfg["tts"]["model"], text=text, mode=mode)
@@ -519,7 +559,9 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             continue
 
         def commit(fresh, s=s):
-            f = fresh.seg(s.id)
+            f = fresh.find(s.id)
+            if f is None:
+                return
             f.takes, f.take_id = s.takes, s.take_id
             if s.prosody and not f.prosody:
                 f.prosody = s.prosody

@@ -1,5 +1,6 @@
 """ffmpeg helpers. All paths are passed as Windows-friendly absolute paths."""
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,29 @@ def _run(args):
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {' '.join(map(str, args[:6]))} …\n{r.stderr[-1500:]}")
     return r.stdout
+
+
+def part(dst):
+    """Where to write `dst` until it is complete ('video.part.mp4': ffmpeg picks the format from the extension)."""
+    dst = Path(dst)
+    return dst.with_name(f"{dst.stem}.part{dst.suffix}")
+
+
+def _run_to(args, dst):
+    """Run ffmpeg writing to a temporary file, then move it into place. Stages decide "already done" by
+    a file existing, so a half-written file (window closed, crash) must never get the final name."""
+    tmp = part(dst)
+    try:
+        _run(args + [str(tmp)])
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write_atomic(path, data: bytes):
+    tmp = part(path)
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
 
 
 def probe(path):
@@ -59,7 +83,8 @@ def frame(src, t, width=320):
     if not f.exists():
         data = _bytes(["ffmpeg", "-v", "error", "-ss", f"{max(t, 0):.2f}", "-i", str(src), "-frames:v", "1",
                        "-vf", f"scale={width}:-2", "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1"])
-        f.write_bytes(data)
+        write_atomic(f, data)
+        return data
     return f.read_bytes()
 
 
@@ -80,7 +105,7 @@ def envelope(src, stream=0, per_sec=2):
         n = len(x) // hop
         env = np.sqrt(np.mean(x[:n * hop].reshape(n, hop) ** 2, axis=1))
         env = (np.clip(env / (np.percentile(env, 99) + 1e-9), 0, 1) * 255).astype(int).tolist()
-        f.write_text(json.dumps({"per_sec": per_sec, "peaks": env}))
+        write_atomic(f, json.dumps({"per_sec": per_sec, "peaks": env}).encode())
     return json.loads(f.read_text())
 
 
@@ -98,28 +123,27 @@ def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
     """Browser-playable H.264 copy of the video (no audio; audio is played from separate stems)."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
     enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"] if NVENC else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
-    args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn",
-            "-vf", f"scale=-2:{height},format=yuv420p", *enc, "-g", "48", "-movflags", "+faststart", str(dst)]
+    head = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn", "-vf", f"scale=-2:{height},format=yuv420p"]
+    tail = ["-g", "48", "-movflags", "+faststart"]
     try:
-        _run(args)
+        _run_to(head + enc + tail, dst)
     except RuntimeError:
         if not NVENC:
             raise
-        enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
-        _run(args[:args.index("-c:v")] + enc + ["-g", "48", "-movflags", "+faststart", str(dst)])
+        _run_to(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + tail, dst)
 
 
 def extract_audio(src, dst, start=0.0, dur=0.0, stream=0):
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
-    _run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", f"0:a:{stream}", "-ac", "2", "-ar", str(SR), str(dst)])
+    _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", f"0:a:{stream}", "-ac", "2", "-ar", str(SR)], dst)
 
 
 def extract_subtitle(src, index, dst):
-    _run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-map", f"0:{index}", str(dst)])
+    _run_to(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-map", f"0:{index}"], dst)
 
 
 def to_m4a(wav, dst):
-    _run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "160k", str(dst)])
+    _run_to(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "160k"], dst)
 
 
 def read_mono(path, sr=SR):
@@ -132,7 +156,9 @@ def read_mono(path, sr=SR):
 
 
 def write(path, x, sr=SR):
-    sf.write(str(path), np.asarray(x, dtype=np.float32), sr)
+    tmp = part(path)
+    sf.write(str(tmp), np.asarray(x, dtype=np.float32), sr)
+    os.replace(tmp, path)
 
 
 # Disclosure in the file itself, next to the inaudible AudioSeal watermark in the audio.
@@ -146,8 +172,8 @@ def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
     if burn:
         enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if NVENC else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
         sub_path = str(burn).replace("\\", "/").replace(":", "\\:")
-        _run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
-              "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *AI_TAGS, str(dst)])
+        _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
+                 "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *AI_TAGS], dst)
         return
     args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-i", str(orig_wav)]
     for p, _, _ in subs:
@@ -162,7 +188,7 @@ def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
     args += AI_TAGS
     for i, (_, lang, title) in enumerate(subs):
         args += [f"-metadata:s:s:{i}", f"language={lang}", f"-metadata:s:s:{i}", f"title={title}"]
-    _run(args + [str(dst)])
+    _run_to(args, dst)
 
 
 def ffmpeg_ok():

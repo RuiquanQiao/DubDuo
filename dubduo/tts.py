@@ -195,7 +195,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
 
     timbre = bank.timbre_prompt(tts, char)
     max_tokens = int(max(seg.dur * 2.2, 3.0) * TOKENS_PER_SEC)
-    perf_src = project.seg(seg.perf_ref) if seg.perf_ref else seg
+    perf_src = (project.find(seg.perf_ref) if seg.perf_ref else None) or seg  # reference line may have been merged away
     used = []
 
     def run(kind):

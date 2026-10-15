@@ -129,6 +129,10 @@ class Project:
                 return s
         raise KeyError(sid)
 
+    def find(self, sid) -> Optional[Segment]:
+        """Like seg(), but None for a line that no longer exists (deleted or merged while a job ran)."""
+        return next((s for s in self.segments if s.id == sid), None)
+
     def char(self, cid) -> Optional[Character]:
         return next((c for c in self.characters if c.id == cid), None)
 

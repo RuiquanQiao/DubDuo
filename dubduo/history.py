@@ -18,12 +18,33 @@ def _st(pid):
     return _stacks.setdefault(pid, {"undo": [], "redo": []})
 
 
+_pending = {}  # pid -> redo stack cleared by the last record(), in case that edit turns out to change nothing
+
+
 def record(pid, label):
     with _lock, project_lock:
         st = _st(pid)
         st["undo"].append((label, (Project.load(pid).dir / "project.json").read_text(encoding="utf-8")))
         del st["undo"][:-MAX]
+        _pending[pid] = list(st["redo"])
         st["redo"].clear()
+
+
+def settle(pid):
+    """Called after every editing request: an edit that failed or changed nothing must not leave an
+    undo step that does nothing (and must not have thrown away the redo stack)."""
+    with _lock, project_lock:
+        redo = _pending.pop(pid, None)
+        st = _stacks.get(pid)
+        if redo is None or not st or not st["undo"]:
+            return
+        try:
+            cur = (Project.load(pid).dir / "project.json").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        if st["undo"][-1][1] == cur:
+            st["undo"].pop()
+            st["redo"] = redo
 
 
 def labels(pid):
