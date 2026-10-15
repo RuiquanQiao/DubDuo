@@ -11,6 +11,7 @@ Stored as workspace/library/characters.json plus one folder of wav clips per cha
 Entry: {id, name, series, emb, n, episodes, refs: [{file, text, dur, ep, emotion, intensity, prosody, sim}]}
 """
 import json
+import threading
 import time
 
 import numpy as np
@@ -24,6 +25,7 @@ MATCH_THRESHOLD = 0.6     # cluster-to-library similarity to auto-name a charact
 CLEAN_SIM = 0.45          # a clip further than this from the character's voiceprint is not used as reference
 PER_EPISODE = 14          # reference clips kept per character per episode
 MAX_REFS = 90
+LOCK = threading.RLock()  # every read-modify-write of characters.json (jobs and editor requests run in parallel)
 
 
 def library():
@@ -97,6 +99,11 @@ def save_character(project, char, vocals, series=""):
     embs = diarize.embed_segments(vocals, lines)
     if not embs:
         raise ValueError(f"「{char.name}」缺少足够长的台词")
+    with LOCK:  # read-modify-write of characters.json: the editor may rename or delete entries meanwhile
+        return _merge(project, char, vocals, series, lines, embs)
+
+
+def _merge(project, char, vocals, series, lines, embs):
     lib = library()
     item = next((x for x in lib if x["id"] == char.library_id), None) if char.library_id else None
     if item is None:
@@ -173,9 +180,20 @@ def sample(item, n=3):
     return np.concatenate(parts) if parts else gap
 
 
+def rename(vid, name):
+    with LOCK:
+        lib = library()
+        item = next((x for x in lib if x["id"] == vid), None)
+        if item:
+            item["name"] = name
+            save_library(lib)
+        return item
+
+
 def remove(vid):
     import shutil
-    save_library([x for x in library() if x["id"] != vid])
+    with LOCK:
+        save_library([x for x in library() if x["id"] != vid])
     d = LIBRARY / vid
     if d.exists() and d.parent == LIBRARY:
         shutil.rmtree(d)

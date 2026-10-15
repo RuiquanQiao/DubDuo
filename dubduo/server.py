@@ -832,13 +832,9 @@ def library_sample(vid: str):
 
 @app.patch("/api/library/{vid}")
 def patch_library(vid: str, data: dict = Body(...)):
-    lib = voicelib.library()
-    item = next((x for x in lib if x["id"] == vid), None)
+    item = voicelib.rename(vid, data["name"]) if "name" in data else voicelib.get(vid)
     if not item:
         raise HTTPException(404, "声音库中没有该角色。")
-    if "name" in data:
-        item["name"] = data["name"]
-    voicelib.save_library(lib)
     return voicelib.public(item)
 
 

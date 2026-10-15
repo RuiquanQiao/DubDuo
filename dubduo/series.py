@@ -96,7 +96,7 @@ def adopt_loose():
     project: episodes from before projects existed, or those of a project that was split up.
     Voice-library entries learned only from that episode move with it. Returns the number adopted."""
     from . import voicelib
-    with _adopting:
+    with _adopting, voicelib.LOCK:
         have = {s.id for s in all_series()}
         loose = [x for x in list_projects() if x["series_id"] not in have]
         if not loose:
