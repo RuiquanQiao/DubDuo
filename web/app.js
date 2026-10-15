@@ -476,6 +476,28 @@ function Editor({ pid }) {
   useEffect(() => { localStorage.subs = subs; }, [subs]);
   const [filter, setFilter] = useState("all");
   const [now, setNow] = useState(0);
+  // pane sizes the user dragged (remembered per machine); null = automatic
+  const [layout, setLayout] = useState(() => { try { return JSON.parse(localStorage.editorLayout || "{}"); } catch { return {}; } });
+  useEffect(() => { try { localStorage.editorLayout = JSON.stringify(layout); } catch {} }, [layout]);
+  const editorRef = useRef();
+  const playerRef = useRef();
+  const [dragging, setDragging] = useState(null);
+  useEffect(() => {
+    if (!dragging) return;
+    const move = (e) => {
+      if (dragging === "cols") {
+        const r = editorRef.current.getBoundingClientRect();
+        setLayout((l) => ({ ...l, left: Math.round(Math.min(Math.max(e.clientX - r.left, 340), r.width - 380)) }));
+      } else {
+        const r = playerRef.current.getBoundingClientRect();
+        setLayout((l) => ({ ...l, player: Math.round(Math.min(Math.max(e.clientY - r.top, 90), innerHeight * 0.75)) })); // the inspector keeps ≥160px (CSS)
+      }
+    };
+    const up = () => setDragging(null);
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    return () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+  }, [dragging]);
   const videoRef = useRef();
   const audioRef = useRef();
   const lastJob = useRef(null);
@@ -616,7 +638,7 @@ function Editor({ pid }) {
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
     ${(subs === "both" || subs === "src") && html`<span class=${subs === "both" ? "ja" : ""}>${playing.src}</span>`}</div>`;
 
-  return html`<div class="editor">
+  return html`<div class="editor" ref=${editorRef} style=${layout.left ? { gridTemplateColumns: `minmax(340px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
     <div class="stagebar">
       ${STAGES.map(([st, label, stage], i) => {
         // projects from before script reading went straight past it
@@ -641,11 +663,13 @@ function Editor({ pid }) {
       <button class="btn sm" onClick=${() => setFilter("old")}>只看这些句子</button>
       ${versions.old_voice.length > 0 && html`<button class="btn sm" disabled=${!!active} title="锁定的句子不动；旧的配音版本会保留，可以在每句里切回去对比"
         onClick=${() => confirm(`用 ${verName(versions.current)} 重新配这 ${versions.old_voice.length} 句？（每句都会保留旧版本，可以对比）`) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>用新版本重配</button>`}
-      ${showChanges && html`<div style="flex-basis:100%">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
+      ${showChanges && html`<div class="changes">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
     </div>`}
 
     <div class="left">
-      <div class="player">
+      <div class=${"vsplit" + (dragging === "cols" ? " on" : "")} title="拖动调整左右宽度（双击恢复默认）"
+        onPointerDown=${(e) => { e.preventDefault(); setDragging("cols"); }} onDblClick=${() => setLayout((l) => ({ ...l, left: null }))}></div>
+      <div class="player" ref=${playerRef} style=${layout.player ? { height: layout.player + "px" } : {}}>
         ${p.stage !== "created" ? html`<video ref=${videoRef} src=${mediaV("video.mp4")} muted playsinline onClick=${(e) => (e.target.paused ? e.target.play() : e.target.pause())}></video>` : html`<div class="empty-state">准备中…</div>`}
         <audio ref=${audioRef} src=${audioSrc} preload="auto"></audio>
         ${cur}
@@ -666,8 +690,10 @@ function Editor({ pid }) {
           <option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option>
         </select>
         <div class="grow"></div>
-        <span class="faint" style="font-size:11px"><span class="kbd">↑↓</span> 选句 <span class="kbd">Enter</span> 试听 <span class="kbd">O</span> 原声 <span class="kbd">Tab</span> 切换</span>
+        <span class="faint keys"><span class="kbd">↑↓</span> 选句 <span class="kbd">Enter</span> 试听 <span class="kbd">O</span> 原声 <span class="kbd">Tab</span> 切换</span>
       </div>
+      <div class=${"hsplit" + (dragging === "player" ? " on" : "")} title="拖动调整画面高度（双击恢复默认）"
+        onPointerDown=${(e) => { e.preventDefault(); setDragging("player"); }} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>
       <div class="inspector">
         ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}
                 arousal=${arousal} versions=${versions}/>`
@@ -707,7 +733,7 @@ function Editor({ pid }) {
     </div>
 
     <${Timeline} p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
-      onSelect=${(id) => setSel(id)} patchSeg=${patchSeg}/>
+      onSelect=${(id) => setSel(id)} patchSeg=${patchSeg} folded=${!!layout.timelineFolded} onFold=${(v) => setLayout((l) => ({ ...l, timelineFolded: v }))}/>
   </div>`;
 }
 

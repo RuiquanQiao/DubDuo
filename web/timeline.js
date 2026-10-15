@@ -41,7 +41,7 @@ function WaveTile({ x0, w, peaks, pxPerSec, color }) {
   return html`<canvas ref=${ref} class="wave" style=${{ left: x0 + "px", width: w + "px", height: "28px" }}></canvas>`;
 }
 
-export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, patchSeg }) {
+export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, patchSeg, folded, onFold }) {
   const [zoom, setZoom] = useState(60); // px per second
   const scroller = useRef();
   const [drag, setDrag] = useState(null);
@@ -82,8 +82,9 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
   const dd = (s, kind) => (drag && drag.id === s.id && drag.kind === kind ? drag.dx || 0 : 0);
   const ready = p.stage !== "created";
 
-  return html`<div class="timeline">
+  return html`<div class=${"timeline" + (folded ? " folded" : "")}>
     <div class="tl-head">
+      <button class="btn sm ghost" onClick=${() => onFold(!folded)} title=${folded ? "展开时间轴" : "收起时间轴，给上面留更多地方"}>${folded ? "▸" : "▾"}</button>
       <span>时间轴</span><span class="faint">· 上：日语原声台词（拖两端改起止；虚线框 = 画外音）· 下：英配实际位置（拖动微调起点；红=放不下，黄=偏快）</span>
       <div class="grow"></div>
       <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.max(10, z / 1.5))}>－</button>

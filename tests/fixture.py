@@ -1,0 +1,144 @@
+"""A throw-away DubDuo home full of worst-case data, for the UI / API checks.
+
+Real episodes are tame; the UI breaks on the extremes. So this builds projects with:
+- the longest names seen in the wild (fansub file names with no spaces to break at)
+- 19 characters, long names, AI suggestions with long evidence
+- lines with every flag, long Japanese / English / notes / acting notes, many takes
+- a whole-episode (24 min) timeline, a series with long cast notes and glossary
+Media are generated with ffmpeg (a 60 s test pattern + tones), so nothing from the user is touched.
+
+    python tests/fixture.py <home dir>      (scripts/check.py calls build())
+"""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+LONG_FILE = "【酷漫字幕组】咒术回战.Jujutsu.Kaisen.S02E16.BD1080P.x265.10bit.AAC.Japanese.CHS-JPN"
+LONG_JA = "そうか…お前がそこまで言うなら、俺はもう何も言わねえよ。だがな、覚えておけ。呪術師ってのは、最後は一人で死ぬんだ"
+LONG_EN = ("Fine… if that's how you feel, I won't say another word. But remember this: in the end, every sorcerer "
+           "dies alone, and nobody—not even you, Satoru—gets to choose otherwise.")
+NAMES = ["Satoru Gojo the Strongest Sorcerer", "Geto", "Yaga", "Mei Mei", "Utahime Iori", "Shoko", "Riko Amanai", "Misato Kuroi",
+         "Toji Fushiguro", "角色 J", "角色 K", "角色 L", "Kiyotaka Ijichi", "角色 N", "Nanako", "Mimiko", "角色 Q", "角色 R", "店员"]
+SECONDS = 60
+
+
+def ff(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)
+
+
+def media(dirpath, video=True):
+    d = Path(dirpath)
+    d.mkdir(parents=True, exist_ok=True)
+    if video:
+        ff("-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=12:duration={SECONDS}", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(d / "video.mp4"))
+    ff("-f", "lavfi", "-i", f"sine=frequency=220:duration={SECONDS}:sample_rate=44100", "-af", "volume=0.3,tremolo=f=0.5:d=0.9", str(d / "vocals.wav"))
+    ff("-f", "lavfi", "-i", f"anoisesrc=d={SECONDS}:c=pink:r=44100:a=0.05", str(d / "bgm.wav"))
+    shutil.copy(d / "vocals.wav", d / "audio.wav")
+    for n in ("audio", "vocals", "bgm"):
+        ff("-i", str(d / f"{n}.wav"), "-c:a", "aac", "-b:a", "64k", str(d / f"{n}.m4a"))
+
+
+def build(home):
+    home = Path(home)
+    if home.exists():
+        shutil.rmtree(home)
+    (home / "workspace" / "projects").mkdir(parents=True)
+    (home / "workspace" / "library").mkdir(parents=True)
+    (home / "workspace" / "series").mkdir(parents=True)
+    src_dir = home / "videos"
+    src_dir.mkdir()
+    # the "source video" the new-project flow opens: long fansub-style name, with a sidecar subtitle
+    ff("-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=12:duration={SECONDS}", "-f", "lavfi", "-i", f"sine=frequency=330:duration={SECONDS}",
+       "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src_dir / f"{LONG_FILE}.mp4"))
+    (src_dir / f"{LONG_FILE}.ass").write_text("[Script Info]\n", encoding="utf-8")
+
+    import os
+    os.environ["DUBDUO_HOME"] = str(home)
+    for m in [m for m in sys.modules if m.startswith("dubduo")]:
+        del sys.modules[m]
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from dubduo import series as series_mod
+    from dubduo.project import PALETTE, Character, Project, Segment, Take
+
+    s = series_mod.create("咒术回战 Jujutsu Kaisen 第二季 怀玉·玉折 / 涩谷事变（超长作品名测试）",
+                          context="长设定。" * 40, honorifics="keep")
+    s.cast = [{"name": n, "ja": "五条悟" * 3, "notes": "自称「僕」，轻佻自信，爱开玩笑，说话拖长音，经常用反问句挑衅对方。" * 2} for n in NAMES[:14]]
+    s.glossary = [{"src": f"領域展開{i}", "tgt": f"Domain Expansion: Unlimited Void {i}", "note": "招式名，官方英文版译法" * 2} for i in range(30)]
+    s.save()
+
+    def project(pid, name, duration, n_lines, n_chars, series_id="", episode="", rich=True):
+        p = Project(id=pid, name=name, source=str(src_dir / f"{LONG_FILE}.mp4"), clip_dur=duration, duration=duration,
+                    stage="voiced", series_id=series_id, episode=episode, created_with="")
+        media(p.dir)
+        for k in range(n_chars):
+            nm = NAMES[k % len(NAMES)]
+            src = "ai" if k % 4 == 0 else "user" if k % 4 == 1 else "library" if k % 4 == 2 else ""
+            p.characters.append(Character(id=f"c{k}", name=nm, color=PALETTE[k % len(PALETTE)], name_source=src,
+                                          name_evidence="被#B在第12行称为“悟”，且自称“オレ”，说话狂妄，讨论力量与责任，符合五条悟性格。" * (2 if k % 3 == 0 else 1),
+                                          ai_name="Kento Nanami（可能和 Satoru Gojo the Strongest Sorcerer 是同一人）" if src == "" else "",
+                                          library_id="v1" if k % 5 == 0 else ""))
+        step = duration / n_lines
+        for i in range(n_lines):
+            a = i * step
+            seg = Segment(id=f"s{i}", start=round(a, 2), end=round(a + step * 0.8, 2), speaker=f"c{i % n_chars}",
+                          src=LONG_JA if i % 3 == 0 else "なにか?", tgt=LONG_EN if i % 3 == 0 else "Something?",
+                          note="Corrected 樹齢 (tree age) to 呪霊 (cursed spirit) based on context; pun on 五条/五女 kept as Gojo." if i % 4 == 0 else "",
+                          ref="Official: " + LONG_EN if i % 5 == 0 else "", locked=i % 9 == 0, speaker_confirmed=i % 2 == 0,
+                          flags=["asr_low", "speaker_guess", "glossary", "misread", "emo_flat", "overflow"] if (rich and i % 3 == 0) else [],
+                          direction={"emotion": ["angry", "playful", "neutral", "sad", "fear", "smug"][i % 6], "intensity": i % 4,
+                                     "delivery": ["shout", "normal", "whisper", "sobbing"][i % 4], "to": "Satoru Gojo the Strongest Sorcerer",
+                                     "note": "强忍怒气、压低声音、最后一个字突然爆发出来" if i % 2 == 0 else "", "by": "ai",
+                                     "speaker_hint": "Toji Fushiguro" if i % 7 == 0 else ""},
+                          prosody={"pitch": 30.0 + i % 5, "range": 4.0, "bright": 0.5, "loud": -20.0},
+                          candidates=[{"en": LONG_EN, "note": "更口语，" * 10, "syllables": 44}, {"en": "Something?", "note": "", "syllables": 3}] if i == 0 else [])
+            if rich and seg.src:
+                for t in range(3 if i % 2 == 0 else 1):
+                    tk = Take(id=f"t{i}_{t}", file=f"takes/s{i}_{t}.wav", text=seg.tgt, duration=step * (0.7 + 0.3 * t), mode="performance" if t % 2 == 0 else "timbre",
+                              similarity=0.4 + 0.1 * t, speaker=seg.speaker, heard="something completely different " * 2, wer=0.6 if t == 0 else 0.1,
+                              emo_dist=1.5, arousal=(-1.5 if t == 0 else 0.3), prosody={"pitch": 30.0, "range": 4.0, "bright": 0.5, "loud": -20},
+                              ver="" if t == 0 else "0.2.0+abc1234")
+                    seg.takes.append(tk)
+                seg.take_id = seg.takes[-1].id
+                seg.fit = {"start": seg.start, "window": step, "speed": 1.31 if i % 3 == 0 else 1.0, "overflow": 0.4 if i % 3 == 0 else 0,
+                           "status": "overflow" if i % 3 == 0 else "ok", "take_dur": step, "orig_dur": seg.end - seg.start}
+            p.segments.append(seg)
+        (p.dir / "takes").mkdir(exist_ok=True)
+        tone = p.dir / "takes" / "_tone.wav"
+        ff("-f", "lavfi", "-i", "sine=frequency=440:duration=0.5:sample_rate=44100", str(tone))
+        for seg in p.segments:
+            for tk in seg.takes:
+                shutil.copy(tone, p.dir / tk.file)
+        p.glossary = [{"src": "呪霊", "tgt": "cursed spirit", "note": "长备注" * 20}]
+        p.context = "本集备注" * 30
+        p.vocab = [{"en": "pick on someone your own size", "zh": "欺负跟自己实力相当的人" * 3, "note": "用法说明" * 15, "seg": "s0"} for _ in range(12)]
+        p.usage = {"prompt_tokens": 123456, "completion_tokens": 45678, "calls": 42}
+        p.scene = "剧情摘要。" * 30
+        p.runs = [{"stage": "auto", "ver": "0.1.0", "at": 1760000000}, {"stage": "script", "ver": "0.2.0+abc1234", "at": 1760500000}]
+        p.save()
+        (p.dir / "export").mkdir(exist_ok=True)
+        (p.dir / "export" / f"{LONG_FILE}.dubduo.mkv").write_bytes(b"x")
+        return p
+
+    project("long_names_s1", LONG_FILE + "（全角括号）超长项目名测试", SECONDS, 60, 19, s.id, "S02E16")
+    project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
+    project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
+    for i in range(5):
+        project(f"more_{i}", LONG_FILE.replace("16", str(20 + i)), SECONDS, 2, 1, s.id, f"S02E{20 + i}", rich=False)
+
+    # voice library entries (with clips) for the series panel
+    lib = []
+    for k in range(4):
+        vid = f"v{k}"
+        (home / "workspace" / "library" / vid).mkdir()
+        shutil.copy(home / "workspace" / "projects" / "long_names_s1" / "vocals.wav", home / "workspace" / "library" / vid / "a.wav")
+        lib.append({"id": vid, "name": NAMES[k], "series": s.id, "emb": [0.1] * 256, "n": 120, "episodes": ["long_names_s1", "whole_episode_s2"],
+                    "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
+    (home / "workspace" / "library" / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
+    (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False}), encoding="utf-8")
+    return {"home": str(home), "videos": str(src_dir), "series": s.id}
+
+
+if __name__ == "__main__":
+    print(build(sys.argv[1]))

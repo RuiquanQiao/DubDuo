@@ -1,0 +1,293 @@
+"""DubDuo self-check. Run before every commit (the pre-commit hook does) and before handing work over.
+
+  python scripts/check.py            everything
+  python scripts/check.py --fast     skip the UI audit (syntax + API only)
+  python scripts/check.py --keep     keep the fixture and server logs for inspection
+
+1. syntax     every Python module compiles; every web/*.js parses (node --check, if node is installed)
+2. fixture    a throw-away DubDuo home with worst-case data (tests/fixture.py) — never your real projects
+3. api        every read endpoint answers 200 on that data, plus a few edits and undo
+4. ui         headless Chrome/Edge opens every view at several window sizes and runs tests/audit.js:
+              nothing spills out of its box, no text is cut off, no stray sideways scrollbars, controls
+              don't cover each other, main panes stay usable; no JS errors, no failed requests.
+              Screenshots of every view × size go to .cache/check/shots/ for a human look.
+Exit code 0 = clean.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / ".cache" / "check"
+SHOTS = OUT / "shots"
+PY = sys.executable
+SIZES = [(1100, 700), (1366, 768), (1500, 940), (1920, 1080), (2560, 1440)]
+problems = []
+ui_problems = {}   # (view, problem) -> [sizes]: the same issue at five window sizes is one issue
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def fail(where, what):
+    problems.append(f"{where}: {what}")
+    say(f"  ✗ {where}: {what}")
+
+
+def ui_fail(view, size, what):
+    problems.append(f"{view} @{size}: {what}")
+    ui_problems.setdefault((view, what), []).append(size)
+
+
+# ---------------------------------------------------------------- 1. syntax
+
+def check_syntax():
+    say("1/4 syntax")
+    r = subprocess.run([PY, "-m", "compileall", "-q", str(ROOT / "dubduo"), str(ROOT / "tests"), str(ROOT / "scripts")], capture_output=True, text=True)
+    if r.returncode:
+        fail("python", r.stdout[-800:] + r.stderr[-800:])
+    node = subprocess.run(["node", "--version"], capture_output=True, shell=os.name == "nt").returncode == 0
+    if node:
+        for f in sorted((ROOT / "web").glob("*.js")):
+            r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True, shell=os.name == "nt")
+            if r.returncode:
+                fail(f"web/{f.name}", r.stderr.strip()[-600:])
+    else:
+        say("  (node not installed: JS syntax is only checked by the UI step)")
+
+
+# ---------------------------------------------------------------- 2. fixture + server
+
+def start_server(home):
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(OUT / "cache"), PYTHONIOENCODING="utf-8")
+    log = open(OUT / "server.log", "w", encoding="utf-8")
+    proc = subprocess.Popen([PY, "-m", "dubduo", "serve", "--port", str(port)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(300):
+        try:
+            urllib.request.urlopen(base + "/api/version", timeout=1)
+            return proc, base
+        except OSError:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+    proc.kill()
+    raise RuntimeError("server did not start, see " + str(OUT / "server.log"))
+
+
+def req(base, method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(r, timeout=60) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+# ---------------------------------------------------------------- 3. api
+
+def check_api(base, fx):
+    say("3/4 api")
+    q = urllib.parse.quote
+    src = str(Path(fx["videos"]) / next(p.name for p in Path(fx["videos"]).glob("*.mp4")))
+    gets = ["/api/system", "/api/version", "/api/settings", "/api/projects", "/api/series", f"/api/series/{q(fx['series'])}", "/api/library",
+            "/api/library/v0/sample", f"/api/fs?path={q(fx['videos'])}", f"/api/probe?path={q(src)}",
+            f"/api/preview/frame?path={q(src)}&t=10", f"/api/preview/envelope?path={q(src)}", f"/api/preview/snippet?path={q(src)}&t=5"]
+    for pid in ("long_names_s1", "whole_episode_s2", "standalone_s3"):
+        gets += [f"/api/projects/{pid}", f"/api/projects/{pid}/history", f"/api/projects/{pid}/peaks/vocals", f"/api/projects/{pid}/peaks/bgm",
+                 f"/api/export/{pid}", f"/api/projects/{pid}/stale-voices", f"/api/projects/{pid}/vocab.csv",
+                 f"/api/projects/{pid}/segments/s0/preview", f"/api/projects/{pid}/characters/c0/sample", f"/api/projects/{pid}/media/video.mp4"]
+    for g in gets:
+        code, body = req(base, "GET", g)
+        if code != 200:
+            fail("GET " + g.split("?")[0], f"{code} {body[:200]!r}")
+    # edits on the fixture, then undo
+    p = "/api/projects/long_names_s1"
+    for method, path, body in [("PATCH", p + "/segments/s1", {"direction": {"emotion": "sad", "intensity": 2, "delivery": "soft", "to": "", "note": "x"}}),
+                               ("PATCH", p + "/segments/s1", {"tgt": "Edited."}),
+                               ("PATCH", p + "/characters/c3", {"name": "Renamed"}),
+                               ("PATCH", p + "/characters/c4", {"accept_ai_name": True}),
+                               ("POST", p + "/undo", {}), ("POST", p + "/redo", {}),
+                               ("PATCH", f"/api/series/{q(fx['series'])}", {"context": "edited"})]:
+        code, out = req(base, method, path, body)
+        if code != 200:
+            fail(f"{method} {path}", f"{code} {out[:200]!r}")
+    code, out = req(base, "GET", p)
+    if code == 200:
+        d = json.loads(out)["project"]
+        s1 = next(s for s in d["segments"] if s["id"] == "s1")
+        if s1["direction"].get("by") != "user" or s1["tgt"] != "Edited." or not s1["tgt_ver"]:
+            fail("edit round-trip", "segment edits not stored as expected")
+
+
+# ---------------------------------------------------------------- 4. ui
+
+def check_ui(base, fx):
+    say("4/4 ui")
+    sys.path.insert(0, str(ROOT / "tests"))
+    from cdp import Browser, find_browser
+    if not find_browser():
+        say("  (no Chrome / Edge found: UI audit skipped)")
+        return
+    audit = (ROOT / "tests" / "audit.js").read_text(encoding="utf-8")
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    for f in SHOTS.glob("*.png"):
+        f.unlink()
+    click = lambda text, sel="button": f"[...document.querySelectorAll('{sel}')].find(e => e.textContent.includes({json.dumps(text)})).click()"
+    pid = lambda p: f"{base}/#p/{p}"
+
+    def home(b):
+        b.goto(base + "/")
+        b.until("document.querySelectorAll('.card').length > 3")
+
+    def new_project(b):
+        home(b)
+        b.js("document.querySelector('.card.new').click()")
+        b.until("document.querySelector('.modal input.mono')")
+        b.js(f"const i = document.querySelector('.modal input.mono'); i.value = {json.dumps(fx['videos'])}; i.dispatchEvent(new Event('change', {{bubbles: true}}))")
+        b.until("[...document.querySelectorAll('.fs div')].some(d => d.textContent.includes('.mp4'))")
+        b.js("[...document.querySelectorAll('.fs div')].find(d => d.textContent.includes('.mp4')).click()")
+        b.until("document.querySelector('.clip-strip')", 20)
+        b.wait(1.5)
+
+    def new_project_series(b):
+        new_project(b)
+        b.js("const s = document.querySelector('.modal select'); s.value = '__new__'; s.dispatchEvent(new Event('change', {bubbles: true}))")
+        b.wait(0.5)
+        b.js("document.querySelector('.modal .body').scrollTop = 99999")
+        b.wait(0.3)
+
+    def series_panel(b):
+        home(b)
+        b.js(click("作品设定"))
+        b.until("document.querySelector('.modal')")
+        b.wait(0.5)
+
+    def settings(b):
+        home(b)
+        b.js(click("设置"))
+        b.until("document.querySelector('.modal')")
+
+    def editor(p):
+        def f(b):
+            b.goto(pid(p))
+            b.until("document.querySelectorAll('.line').length > 0", 15)
+            b.wait(1.0)
+        return f
+
+    def editor_line(n):
+        def f(b):
+            editor("long_names_s1")(b)
+            b.js(f"document.querySelectorAll('.line')[{n}].click()")
+            b.until("document.querySelector('.inspector textarea')")
+            b.wait(0.5)
+        return f
+
+    def editor_multi(b):
+        editor("long_names_s1")(b)
+        b.js("document.querySelectorAll('.line')[0].click()")
+        b.wait(0.3)
+        b.js("document.querySelectorAll('.line')[6].dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}))")
+        b.wait(0.5)
+
+    def glossary(b):
+        editor("long_names_s1")(b)
+        b.js(click("术语表"))
+        b.until("document.querySelector('.modal')")
+
+    def banner_open(b):
+        editor("long_names_s1")(b)
+        b.js(click("之后改进了什么"))
+        b.wait(0.3)
+
+    def drag(handle, x, y):
+        """Drag a splitter to (x, y) in window coordinates; fractions of the window size."""
+        def f(b):
+            editor_line(0)(b)
+            b.js(f"document.querySelector('{handle}').dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true}}))")
+            b.wait(0.1)
+            b.js(f"dispatchEvent(new PointerEvent('pointermove', {{clientX: innerWidth * {x}, clientY: innerHeight * {y}}}))")
+            b.wait(0.1)
+            b.js("dispatchEvent(new PointerEvent('pointerup', {}))")
+            b.wait(0.4)
+        return f
+
+    views = {"home": home,
+             "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
+             "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_series": new_project_series, "series_panel": series_panel,
+             "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
+             "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
+             "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open}
+    b = Browser()
+    try:
+        for w, h in SIZES:
+            b.size(w, h)
+            for name, fn in views.items():
+                try:
+                    fn(b)
+                    issues = b.js(audit) or []
+                    # scroll every scroll container to the end and audit again: content below the fold counts too
+                    b.js("document.querySelectorAll('.inspector, .list, .modal .body').forEach(e => e.scrollTop = e.scrollHeight)")
+                    b.wait(0.2)
+                    issues += [i for i in (b.js(audit) or []) if i not in issues]
+                except Exception as e:  # a view that can't even be opened is a failure too
+                    issues = [["broken", str(e)[:300], ""]]
+                b.shot(str(SHOTS / f"{w}x{h}_{name}.png"))
+                for kind, el, detail in issues:
+                    ui_fail(name, f"{w}×{h}", f"[{kind}] {el} {detail}".strip())
+                for kind, detail in b.take_errors():
+                    ui_fail(name, f"{w}×{h}", f"[{kind}] {detail}")
+                # leave modals / selections behind
+                b.js("localStorage.clear()")
+    finally:
+        b.close()
+    for (view, what), sizes in sorted(ui_problems.items()):
+        say(f"  ✗ {view} @{'/'.join(sizes) if len(sizes) < len(SIZES) else 'all sizes'}: {what}")
+
+
+def main():
+    t0 = time.time()
+    OUT.mkdir(parents=True, exist_ok=True)
+    check_syntax()
+    say("2/4 fixture")
+    sys.path.insert(0, str(ROOT / "tests"))
+    fx = subprocess.run([PY, str(ROOT / "tests" / "fixture.py"), str(OUT / "home")], cwd=ROOT, capture_output=True, text=True,
+                        env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    if fx.returncode:
+        fail("fixture", fx.stderr[-800:])
+        return finish(t0)
+    fx = {"home": str(OUT / "home"), "videos": str(OUT / "home" / "videos"),
+          "series": next(p.stem for p in (OUT / "home" / "workspace" / "series").glob("*.json"))}
+    proc, base = start_server(OUT / "home")
+    try:
+        check_api(base, fx)
+        if "--fast" not in sys.argv:
+            check_ui(base, fx)
+    finally:
+        proc.terminate()
+    return finish(t0)
+
+
+def finish(t0):
+    say("")
+    if problems:
+        say(f"✗ {len(problems)} problem(s) in {time.time() - t0:.0f}s. Screenshots: {SHOTS}")
+        return 1
+    say(f"✓ all checks passed in {time.time() - t0:.0f}s. Screenshots: {SHOTS}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())

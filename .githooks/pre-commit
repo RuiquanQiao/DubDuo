@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse commits that break DubDuo: syntax, API smoke test, and the UI layout audit
+# (scripts/check.py). Only runs when app code is part of the commit; takes a few minutes.
+cd "$(git rev-parse --show-toplevel)" || exit 0
+git diff --cached --name-only | grep -qE '^(dubduo|web|tests|scripts)/' || exit 0
+[ -x .venv/Scripts/python.exe ] || { echo "[DubDuo] .venv missing, checks not run"; exit 0; }
+echo "[DubDuo] running scripts/check.py (syntax, API, UI layout at 5 window sizes)…"
+.venv/Scripts/python.exe scripts/check.py || { echo "[DubDuo] checks failed: commit refused. Report: run scripts/check.py; screenshots in .cache/check/shots"; exit 1; }

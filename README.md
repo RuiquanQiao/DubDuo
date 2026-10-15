@@ -90,6 +90,7 @@ python -m dubduo dub "video.mkv" --start 12:30 --duration 4:00            # 只�
 
 - `dubduo/`：Python 后端（FastAPI）。每个处理步骤一个模块，`pipeline.py` 负责编排，`server.py` 是 HTTP API。
 - `web/`：前端，Preact + htm，**不需要构建**，改了刷新就行。
+- `scripts/check.py`：自检。语法、API、以及用无头浏览器在 5 种窗口尺寸下打开每个界面，自动找溢出、文字被截、控件互相遮挡、区域太小、JS 报错和失败的请求（测试数据是 `tests/fixture.py` 造的极端情况，不碰你的项目）。commit 前自动运行，不通过就不让提交。截图在 `.cache/check/shots/`。
 - `poc/`：实验脚本（模型对比、端到端测试）。
 - `docs/competitor-research.md`：市场调研、产品规划和设计决策记录。
 
