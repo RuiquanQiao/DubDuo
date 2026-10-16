@@ -65,15 +65,43 @@ def _union(a, b):
     return out
 
 
+def _with_loudness(vad, db, thr, min_len=0.4):
+    """VAD regions plus the voice it did not hear: each loud stretch of the stem with no VAD region in it
+    (shouting over music), the loud run-up before / run-on after the VAD regions inside a stretch, and
+    long loud gaps between them."""
+    out = list(vad)
+    for a, b in voiced_regions(db, thr):
+        inside = [(x, y) for x, y in vad if y > a and x < b]
+        if not inside:
+            parts = [(a, b)]
+        else:
+            # a short run-up is the onset VAD clipped (≤ 0.3 s of it); a long one is speech of its own
+            lead = (a, inside[0][0]) if inside[0][0] - a >= 1.0 else (max(a, inside[0][0] - 0.3), inside[0][0])
+            parts = [lead, (inside[-1][1], b)]
+            # between two VAD regions: a short loud gap is breathing (left alone, or it would join the two
+            # lines); 1.5 s and more of continuous voice is speech the VAD missed (JJK S2E03 06:17, a
+            # shout between two lines it did hear) and becomes a line of its own, kept apart from both
+            parts += [(y + 0.3, x - 0.3) for (_, y), (x, _) in zip(inside, inside[1:]) if x - y >= 1.5]
+        out += [(x, y) for x, y in parts if y - x >= min_len]
+    return _union(out, [])
+
+
+def _run_on(lines, db, thr, limit=0.8):
+    """Let each line run on until the voice stops (VAD often ends a line 0.2–0.6 s early; that Japanese
+    would stay audible after the English line), never into the next line."""
+    out = []
+    for i, (a, b) in enumerate(lines):
+        nxt = lines[i + 1][0] - 0.05 if i + 1 < len(lines) else b + limit
+        out.append((a, max(b, min(tail(db, thr, b, b + limit), nxt))))
+    return out
+
+
 def find_lines(vocals, max_len=9.0, min_gap=0.28):
-    """Speech regions → dialogue lines. Splits long regions at their quietest point.
-    VAD regions are joined with the stem's loud regions: that catches speech the VAD misses and keeps
-    each line until the voice actually stops (VAD often ends a line 0.2–0.6 s early; the rest of the
-    Japanese then stays audible after the English line ends)."""
+    """Speech regions → dialogue lines. Splits long regions at their quietest point."""
     import librosa
     v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
     db, thr = loudness(v16)
-    regions = _union([(r["start"], r["end"]) for r in _vad(v16)], voiced_regions(db, thr))
+    regions = _with_loudness([(r["start"], r["end"]) for r in _vad(v16)], db, thr)
     lines = []
     for a, b in regions:
         if lines and a - lines[-1][1] < min_gap and b - lines[-1][0] <= max_len:
@@ -95,7 +123,7 @@ def find_lines(vocals, max_len=9.0, min_gap=0.28):
             lo, hi = int(len(rms) * 0.2), int(len(rms) * 0.8)
             cut = s + (lo + int(np.argmin(rms[lo:hi]))) * 0.1 + 0.05
             stack += [(cut, e), (s, cut)]
-    return sorted(out)
+    return _run_on(sorted(out), db, thr)
 
 
 def _load_whisper(model_id):

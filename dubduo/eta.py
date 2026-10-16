@@ -27,7 +27,7 @@ DEFAULTS = {
     "translate": 4,    # language model
     "voice": 200,      # voice cloning, ~11 lines/min of video, retries for hard lines
     "qc": 2,
-    "mix": 7,
+    "mix": 2,          # watermark in 30 s chunks on the GPU (was ~7 on the CPU in one pass)
     "render": 15,
     "review": 12,      # 复查台词: missed lines + song check + two-speaker lines, before translating/voicing what changed
 }

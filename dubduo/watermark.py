@@ -23,19 +23,33 @@ def _load():
     return _gen, _det
 
 
+CHUNK = 30.0  # seconds: a whole episode in one pass took ~8 min on the CPU; chunks on the GPU take seconds
+
+
 def apply(wav, sr):
-    """Add the watermark (computed at 16 kHz, upsampled and added back at the original rate)."""
+    """Add the watermark (computed at 16 kHz, upsampled and added back at the original rate), chunk by
+    chunk. Silent stretches of the dub track (no English line) carry nothing to mark and are skipped."""
     import librosa
     import torch
     if len(wav) < sr // 4:
         return wav
     gen, _ = _load()
-    x16 = librosa.resample(np.asarray(wav, dtype=np.float32), orig_sr=sr, target_sr=WM_SR)
-    with torch.no_grad():
-        wm = gen.get_watermark(torch.from_numpy(x16)[None, None], WM_SR)[0, 0].numpy()
-    wm = librosa.resample(wm, orig_sr=WM_SR, target_sr=sr)[: len(wav)]
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    gen = gen.to(dev)
     out = np.asarray(wav, dtype=np.float32).copy()
-    out[: len(wm)] += wm
+    step = int(CHUNK * sr)
+    for a in range(0, len(out), step):
+        part = out[a:a + step]
+        if len(part) < sr // 4 or not np.any(np.abs(part) > 1e-4):
+            continue
+        x16 = librosa.resample(part, orig_sr=sr, target_sr=WM_SR)
+        with torch.no_grad():
+            wm = gen.get_watermark(torch.from_numpy(x16)[None, None].to(dev), WM_SR)[0, 0].float().cpu().numpy()
+        wm = librosa.resample(wm, orig_sr=WM_SR, target_sr=sr)[: len(part)]
+        out[a:a + len(wm)] += wm
+    if dev == "cuda":
+        gen.to("cpu")
+        torch.cuda.empty_cache()
     return out
 
 

@@ -41,6 +41,17 @@ check(len(runs) == 1 and abs(runs[0][0] - 5.0) < 0.1 and abs(runs[0][1] - 7.5) <
 check(asr.uncovered(v, [seg, Segment(id="b", start=4.9, end=7.6, src="y")]) == [], "covered voice is not reported")
 check(asr._union([(0, 1), (3, 4)], [(0.8, 1.5), (5, 6)]) == [(0, 1.5), (3, 4), (5, 6)], "speech regions are joined")
 
+# ---- loudness completes the VAD without joining its lines: breathing between two sentences stays a pause,
+# a long shout between two lines the VAD did hear becomes a line of its own, voice with no VAD at all is added
+db = np.full(int(20 / asr.HOP), -80.0)
+for a, b in [(1.0, 3.6), (5.0, 12.0), (14.0, 16.0)]:  # continuous voice (incl. the breath at 2.0–2.6)
+    db[int(a / asr.HOP):int(b / asr.HOP)] = -20.0
+vad = [(1.0, 2.0), (2.6, 3.6), (5.0, 5.6), (11.0, 12.0)]
+got = asr._with_loudness(vad, db, -40.0)
+check((1.0, 2.0) in got and (2.6, 3.6) in got, f"a breath between two lines does not join them: {got}")
+check(any(abs(a - 5.9) < 0.05 and abs(b - 10.7) < 0.05 for a, b in got), f"a long shout between two lines is its own line: {got}")
+check(any(abs(a - 14.0) < 0.05 and abs(b - 16.0) < 0.05 for a, b in got), f"voice the VAD missed entirely is added: {got}")
+
 # ---- a dubbed line is muted until the voice stops; never into a line that keeps its original audio
 p = Project(id="t", name="t", source="")
 p.characters = [Character(id="c", name="A", color="#fff")]
