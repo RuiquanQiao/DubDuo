@@ -41,6 +41,9 @@ def write_atomic(path, data: bytes):
     os.replace(tmp, path)
 
 
+TEXT_SUBS = ("ass", "ssa", "subrip", "srt", "mov_text", "webvtt", "text")  # picture subtitles (PGS, DVD) carry no text
+
+
 def probe(path):
     out = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name:stream_tags=language,title",
                 "-show_chapters", "-of", "json", str(path)])
@@ -50,7 +53,8 @@ def probe(path):
         "duration": float(d.get("format", {}).get("duration", 0) or 0),
         "audio": [s for s in streams if s["codec_type"] == "audio"],
         "subtitles": [
-            {"index": s["index"], "lang": s.get("tags", {}).get("language", ""), "title": s.get("tags", {}).get("title", ""), "codec": s.get("codec_name")}
+            {"index": s["index"], "lang": s.get("tags", {}).get("language", ""), "title": s.get("tags", {}).get("title", ""), "codec": s.get("codec_name"),
+             "text": s.get("codec_name") in TEXT_SUBS}
             for s in streams if s["codec_type"] == "subtitle"
         ],
         "chapters": [{"start": float(c.get("start_time", 0)), "end": float(c.get("end_time", 0)), "title": c.get("tags", {}).get("title", "")}
@@ -86,6 +90,12 @@ def frame(src, t, width=320):
         write_atomic(f, data)
         return data
     return f.read_bytes()
+
+
+def subtitle_band(src, t, share=0.3, width=1280):
+    """PNG of the bottom `share` of the frame at t seconds (where subtitles sit), scaled for reading (not cached)."""
+    return _bytes(["ffmpeg", "-v", "error", "-ss", f"{max(t, 0):.2f}", "-i", str(src), "-frames:v", "1",
+                   "-vf", f"crop=iw:ih*{share}:0:ih*{1 - share},scale={width}:-2", "-f", "image2", "-c:v", "png", "pipe:1"])
 
 
 def snippet(src, t, dur=6.0, stream=0):

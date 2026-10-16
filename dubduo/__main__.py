@@ -32,7 +32,18 @@ def dub(a):
     from .project import Project
     title = a.series or series.title_from(a.name or Path(a.video).stem)
     sid = (next((x for x in series.all_series() if x.name == title), None) or series.create(title)).id
-    p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, a.sub_ja or "", a.sub_ref or "", None,
+    sub_ja, sub_ref, ref_stream = a.sub_ja or "", a.sub_ref or "", None
+    if not a.no_subs:  # subtitle data in or next to the video, unless given explicitly
+        from . import media, subtitles
+        ja, ref = subtitles.pick(a.video, media.probe(a.video))
+        if not sub_ja and ja:
+            sub_ja = ja["file"] or f"stream:{ja['stream']}"
+        if not sub_ref and ref:
+            sub_ref, ref_stream = ref["file"], ref["stream"]
+        for what, s in (("日文台词", ja), ("参考译文", ref)):
+            if s:
+                print(f"{what}字幕：{s['file'] or '内嵌字幕 #' + str(s['stream'])}")
+    p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, sub_ja, sub_ref, ref_stream,
                         series_id=sid, episode=a.episode or "")
     p.honorifics, p.context = a.honorifics, a.context or ""
     p.save()
@@ -76,7 +87,8 @@ def main(argv=None):
     d.add_argument("--duration", help="mm:ss (default: to the end)")
     d.add_argument("--audio-stream", type=int, default=0)
     d.add_argument("--sub-ja", help="Japanese subtitle file (skips speech recognition)")
-    d.add_argument("--sub-ref", help="reference translation subtitles (official English subs)")
+    d.add_argument("--sub-ref", help="reference translation subtitles (official English subs: used as the dub script)")
+    d.add_argument("--no-subs", action="store_true", help="ignore subtitles in or next to the video (found and used by default)")
     d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="adapt")
     d.add_argument("--context", help="series / scene notes for the translator")
     d.add_argument("--format", choices=["mkv", "mp4", "all"], default="mkv")

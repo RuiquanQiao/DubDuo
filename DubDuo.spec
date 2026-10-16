@@ -9,7 +9,7 @@ datas, binaries, hiddenimports = [("web", "web"), ("dubduo", "dubduo")], [], []
 # packages that load data files / submodules dynamically
 for pkg in ["qwen_tts", "audio_separator", "silero_vad", "audioseal", "librosa", "webview", "uvicorn",
             "onnxruntime", "transformers", "tokenizers", "sklearn", "audiotsm", "pysubs2", "omegaconf", "julius",
-            "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2"]:
+            "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2", "rapidocr"]:
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

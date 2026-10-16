@@ -29,6 +29,7 @@ GOOD_SIM = 0.5       # voiceprint similarity considered "sounds like the charact
 GOOD_EMO = 2.0
 EMO_WEIGHT = 0.12    # how much a worse delivery costs against voice similarity when picking among retries
 RETRIES = 2
+FLOOR = 0.3          # voice similarity below this: not the character any more (flagged "voice_off")
 OWN_MIN_SEC = 8.0    # below this much clean audio in the episode, the timbre also uses other episodes' clips
 
 
@@ -216,22 +217,35 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     # Sampling is random and some draws drift away from the character's voice (seen as voiceprint
     # similarity collapsing to ~0.1) or come out flat. Generate, score, retry a couple of times; keep the best.
     check_emo = emotional(seg, bank)
+    longest = max(seg.dur * 1.3, *_expected(text))
     best = None
-    for attempt in range(1 + RETRIES):
-        kind = mode
-        wav = run(kind)
-        if kind == "performance" and len(wav) / SR > max(seg.dur * 2.0, seg.dur + 2.0):
-            kind, wav = "timbre", run("timbre")  # performance prompt ran away (kept talking)
-        wav = _trim(wav)
+
+    def score(wav, kind):
         sim = voiceprint.cos(voiceprint.embed(wav, SR), bank.centroid[char.id]) if char.id in bank.centroid else 0.0
         feats, aro, dist = bank.judge(char, seg, wav)
-        score = sim - (EMO_WEIGHT * dist if check_emo and dist is not None else 0.0)
-        if best is None or score > best["score"]:
-            best = {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "dist": dist, "score": score}
-        good_voice = sim >= GOOD_SIM
-        good_emo = not check_emo or dist is None or dist <= GOOD_EMO
+        return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "dist": dist,
+                "score": sim - (EMO_WEIGHT * dist if check_emo and dist is not None else 0.0)}
+
+    for attempt in range(1 + RETRIES):
+        kind = mode
+        wav = _trim(run(kind))
+        if kind == "performance" and len(wav) / SR > longest:
+            # the performance prompt ran away: kept talking, or held a word as a long shout copied from the
+            # original (JJK S2E03 「同化はなし！」 → "who knooows", 2.4 s for 2 syllables)
+            kind, wav = "timbre", _trim(run("timbre"))
+        cur = score(wav, kind)
+        if best is None or cur["score"] > best["score"]:
+            best = cur
+        good_voice = cur["sim"] >= GOOD_SIM
+        good_emo = not check_emo or cur["dist"] is None or cur["dist"] <= GOOD_EMO
         if (good_voice and good_emo) or seg.dur < 0.8:
             break
+    if best["kind"] == "performance" and best["sim"] < FLOOR and len(best["wav"]) / SR >= 0.8:
+        # every performance draw lost the character's voice (a scream copied from the original): the plain
+        # timbre prompt keeps the voice, at the cost of a calmer delivery
+        cur = score(_trim(run("timbre")), "timbre")
+        if cur["sim"] > best["sim"]:
+            best = cur
     take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, duration=len(best["wav"]) / SR, mode=best["kind"],
                 perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(),
                 emo_dist=-1.0 if best["dist"] is None else best["dist"], arousal=best["aro"], prosody=best["feats"])
@@ -243,6 +257,13 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     if best["feats"]:
         bank._take_base.pop(char.id, None)
     return take
+
+
+def _expected(text):
+    """(natural length of the text, a little slack) in seconds: longer than the larger one means the take ran away."""
+    from . import translate
+    n = translate.syllables(text) / translate.DEFAULT_RATE
+    return n * 1.8, n + 1.0
 
 
 def _trim(wav, top_db=38, pad=0.03):

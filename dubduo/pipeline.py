@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, eta, fit, media, mix, models, settings, songs, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, eta, fit, llm, media, mix, models, proofread, settings, songs, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
@@ -258,12 +258,24 @@ def stage_prepare(p: Project, job: Job):
     p.save()
 
 
+def _ja_subs(p, sub_ja):
+    """Path of the Japanese subtitles: an external file, or "stream:N" = a text subtitle stream of the video."""
+    if not str(sub_ja).startswith("stream:"):
+        return sub_ja
+    f = p.dir / "ja_sub.ass"
+    if not f.exists():
+        media.extract_subtitle(p.source, int(sub_ja.split(":")[1]), f)
+    return f
+
+
 def _ref_lines(p):
     f = next(iter(sorted(p.dir.glob("ref.*"))), None)
     if not f or f.suffix == ".json":
         return []
     lines = subtitles.load(f)
-    lang = subtitles.guess_lang(lines)
+    langs = subtitles.languages(lines)
+    # a bilingual fansub (Chinese + Japanese) as reference: its translation is the reference, not the Japanese
+    lang = next((x for x in langs if x != "ja"), langs[0] if langs else "en")
     lines = subtitles.dialogue_only(lines, lang)
     return [l | {"start": l["start"] - p.clip_start, "end": l["end"] - p.clip_start} for l in lines
             if p.clip_start - 1 <= l["start"] <= p.clip_start + p.clip_dur + 1]
@@ -281,7 +293,7 @@ def stage_transcribe(p: Project, job: Job):
         return any(x <= m <= y for x, y in skip)
     if inp.get("sub_ja"):
         job.say("正在从日文字幕导入台词…", 0.05)
-        lines = subtitles.dialogue_only(subtitles.load(inp["sub_ja"]), "ja")
+        lines = subtitles.dialogue_only(subtitles.load(_ja_subs(p, inp["sub_ja"])), "ja")
         lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur
                  and not skipped(l["start"] - p.clip_start, l["end"] - p.clip_start)]
         segs = []
@@ -305,9 +317,11 @@ def stage_transcribe(p: Project, job: Job):
         if checks.is_nonverbal(s.src):
             s.mode = "original"  # gasps / laughs keep the actor's own breath; switchable per line
     p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
-    find_songs(p, job, vocals, 0.9)
-    separate_songs(p, job, 0.95)
-    p.checked = {k: versions.stamp() for k in ("recover", "songs")}
+    find_songs(p, job, vocals, 0.86)
+    separate_songs(p, job, 0.9)
+    if not inp.get("sub_ja"):
+        proofread.apply(p, check_hearing(p, job, 0.93, 0.06))
+    p.checked = {k: versions.stamp() for k in ("recover", "songs", "proofread")}
     p.add_usage(translate.take_usage())
     p.stage = "transcribed"
     p.save()
@@ -336,6 +350,26 @@ def separate_songs(p, job, at=0.0):
     except Exception as e:  # noqa: BLE001  (network, disk, GPU memory: the episode goes on)
         traceback.print_exc()
         job.say(f"歌曲中的对白与歌声未能分离，与歌曲重叠的台词配音时歌声会中断：{type(e).__name__}: {e}")
+
+
+def check_hearing(p, job, at=0.0, span=0.05):
+    """Misheard lines (proofread.py): {id: decision}, not yet applied. The picture is read only when the
+    file brought no subtitles. Without a language model nothing changes."""
+    job.say("正在结合上下文校对语音识别结果…", at)
+    has_subs = any(s.ref for s in p.segments)
+    try:
+        got, burned = proofread.run(p, use_screen=not has_subs, log=job.say,
+                                    progress=lambda f: job.say("正在读取画面字幕，校对可疑台词…" if f > 0.3 else "正在结合上下文校对语音识别结果…", at + span * f))
+    except llm.LLMError as e:
+        job.say(f"未能校对语音识别结果（语言模型未响应：{e}）")
+        return {}
+    finally:
+        models.release()
+    n = sum(d["ja"] != p.find(k).src for k, d in got.items())
+    if n:
+        job.say(f"校对语音识别：{n} 句需更正"
+                + ("（已参考画面字幕）" if burned else ""), at + span)
+    return got
 
 
 def apply_songs(p, sung, mixed):
@@ -572,10 +606,22 @@ def stage_review(p: Project, job: Job):
         return n, cut
     n_song, cut = update(p.id, commit)
     separate_songs(Project.load(p.id), job, 0.4)
-    job.say("正在检查一句中是否有两人说话…", 0.45)
+    job.say("正在检查一句中是否有两人说话…", 0.42)
     split = split_mixed(Project.load(p.id), job, vocals)
+    fixed = []
+    if not _inputs(p).get("sub_ja"):
+        heard = check_hearing(Project.load(p.id), job, 0.45, 0.08)
+
+        def correct(fresh):
+            fixed.extend(proofread.apply(fresh, heard))
+            fresh.checked = {**fresh.checked, "proofread": versions.stamp()}
+        update(p.id, correct)
     p = Project.load(p.id)
-    new = [i for i in added + split + cut if p.find(i)]  # lines with lyrics cut out are translated anew
+    # lines with lyrics cut out or corrected Japanese are translated anew (and the director reads them again)
+    new = [i for i in dict.fromkeys(added + split + cut + fixed) if p.find(i)]
+    if fixed and stage_index(p.stage) >= stage_index("scripted"):
+        redirect(p, set(fixed))
+        p = Project.load(p.id)
     if new and stage_index(p.stage) >= stage_index("translated"):
         stage_translate(p, _SubJob(job, 0.55, 0.1), only=set(new))
         p = Project.load(p.id)
@@ -584,7 +630,7 @@ def stage_review(p: Project, job: Job):
     if p.mixed_at or n_song or new:
         stage_mix(Project.load(p.id), _SubJob(job, 0.95, 0.05))
     job.say(f"复查完成：补充 {len(added)} 句遗漏台词，{n_song} 句识别为歌词并保留原唱，拆分 {len(split) // 2} 句两人台词"
-            + (f"，{len(cut)} 句去除了混入的歌词" if cut else ""))
+            + (f"，{len(cut)} 句去除了混入的歌词" if cut else "") + (f"，校正 {len(fixed)} 句识别错误" if fixed else ""))
 
 
 def _embeddings(p: Project):
@@ -683,6 +729,26 @@ def stage_script(p: Project, job: Job, names=True):
         fresh.scene = summary
         if stage_index(fresh.stage) < stage_index("scripted"):
             fresh.stage = "scripted"
+    update(p.id, commit)
+
+
+def redirect(p: Project, ids):
+    """Direct these lines again (their Japanese changed); the user's own directions stay."""
+    from . import script
+    todo = [s for s in p.segments if s.id in ids and s.src and not s.locked and (s.direction or {}).get("by") != "user"]
+    if not todo:
+        return
+    try:
+        res, _ = script.direct(p, todo)
+    except llm.LLMError:
+        return  # the old direction stays
+    stamp = versions.stamp()
+
+    def commit(fresh):
+        fresh.add_usage(translate.take_usage())
+        for s in fresh.segments:
+            if s.id in res and not s.locked and (s.direction or {}).get("by") != "user":
+                s.direction = res[s.id] | {"ver": stamp}
     update(p.id, commit)
 
 
@@ -801,14 +867,24 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             fit.apply(fresh)
             mark_misread(fresh)
             mark_emotion(fresh)
+            mark_voice(fresh)
         update(p.id, commit)
 
     def finish(fresh):
         fit.apply(fresh)
         mark_emotion(fresh)
+        mark_voice(fresh)
         if only is None and stage_index(fresh.stage) < stage_index("voiced"):
             fresh.stage = "voiced"
     update(p.id, finish)
+
+
+def mark_voice(p: Project):
+    """Flag takes that do not sound like the character (voiceprint; too short a take can't be judged)."""
+    for s in p.segments:
+        t = p.take(s)
+        off = bool(t) and s.mode != "original" and t.duration >= 0.8 and 0 <= t.similarity < tts.FLOOR
+        s.flags = [f for f in s.flags if f != "voice_off"] + (["voice_off"] if off else [])
 
 
 FLAT = 1.0   # original this worked up (arousal) …

@@ -133,8 +133,23 @@ def _line_block(project, segs, rate):
             row["acting"] = _acting(s)
         if s.ref:
             row["reference_translation"] = s.ref
+        if "asr_low" in s.flags:
+            row["heard_uncertain"] = True
+        if s.guess:
+            row["probably_said"] = s.guess
         rows.append(row)
     return rows
+
+
+def _following(project, seg, n):
+    later = sorted((s for s in project.segments if s.start > seg.start and s.src and "song" not in s.flags), key=lambda s: s.start)
+    return later[:n]
+
+
+def _english(project, rows):
+    """The reference subtitles are in the dub's language (English): they can be used as the dub script."""
+    refs = " ".join(r.get("reference_translation", "") for r in rows)
+    return project.tgt_lang.lower().startswith("en") and bool(refs) and not re.search(r"[぀-ヿ一-鿿가-힣]", refs)
 
 
 def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25, fix=None):
@@ -145,9 +160,12 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
         part = segs[i:i + chunk]
         prev = [{"speaker": project.char(s.speaker).name if project.char(s.speaker) else "?", "ja": s.src, "en": out.get(s.id, {}).get("en") or s.tgt}
                 for s in (list(context_before) + segs[:i])[-8:]]
+        after = [{"speaker": project.char(s.speaker).name if project.char(s.speaker) else "?", "ja": s.src}
+                 for s in _following(project, part[-1], 4)]
         user = {
             "previous_lines_for_context": prev,
             "lines": _line_block(project, part, rate),
+            **({"following_lines_for_context": after} if after else {}),
             "reply_format": {"lines": [{"id": "…", "en": "English line", "note": "optional short note"}]},
         }
         if fix:  # a second pass for lines that came back with Japanese left in them
@@ -157,9 +175,20 @@ def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progres
             user["about_previous_attempt"] = ("previous_attempt left Japanese in the English (an honorific suffix or Japanese script). "
                                               "Make the SMALLEST change that fixes only that, following the honorific rule. Keep "
                                               "everything else exactly: meaning, names, wording, length. Do not re-interpret the Japanese.")
+        if any(r.get("probably_said") for r in user["lines"]):
+            user["about_probably_said"] = ("probably_said: the Japanese was probably misheard; this is a guess of what was "
+                                           "said, from the lines around it. Translate whichever of the two makes sense.")
+        if any(r.get("heard_uncertain") for r in user["lines"]):
+            user["about_heard_uncertain"] = ("heard_uncertain: speech recognition was unsure of this line's Japanese. It is "
+                                             "probably misheard; work out from the lines around it what was really said.")
         if any("reference_translation" in r for r in user["lines"]):
-            user["about_reference_translation"] = ("These are official subtitles. Use them to understand meaning and terminology, "
-                                                  "but rewrite for speaking and for the syllable budget; subtitles are condensed for reading.")
+            user["about_reference_translation"] = (
+                "These are the official English subtitles: use their wording as the line, word for word, whenever it fits "
+                "the syllable budget (within about 25%) and belongs to this line alone. Change it only as much as needed when "
+                "it is far too long or short, when one subtitle covers several lines (split it between them), or when it "
+                "contradicts the honorific rule." if _english(project, user["lines"]) else
+                "These are official subtitles. Use them to understand meaning and terminology, but rewrite for speaking and "
+                "for the syllable budget; subtitles are condensed for reading.")
         try:
             res = llm.chat(usage=_u(), messages=[{"role": "system", "content": _system(project)}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
         except llm.LLMError as e:
@@ -208,7 +237,9 @@ def retranslate(project, seg, instruction="", n=3, rate=DEFAULT_RATE, target_syl
     user = {
         "context": ctx,
         "line": {"ja": seg.src, "current_en": seg.tgt, "seconds": round(seg.dur, 2), "syllable_budget": want,
-                 **({"reference_translation": seg.ref} if seg.ref else {}), **({"acting": _acting(seg)} if _acting(seg) else {})},
+                 **({"reference_translation": seg.ref} if seg.ref else {}), **({"acting": _acting(seg)} if _acting(seg) else {}),
+                 **({"probably_said": seg.guess, "about_probably_said": "the Japanese was probably misheard; this guess from "
+                     "context may be what was said"} if seg.guess else {})},
         "user_instruction": instruction or "Give better alternatives.",
         "task": f"Write {n} different English versions of THIS line that follow the user instruction and fit the syllable budget. "
                 "Make them genuinely different (wording, tone, length). Put the one you recommend first.",

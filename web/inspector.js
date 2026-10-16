@@ -99,7 +99,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           <input type="text" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
       </div>
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
-      ${seg.heard && html`<div class="hint" title="歌曲渐入时，语音识别把台词和歌词识别在了同一句；翻译和配音只使用上方的台词部分">识别原文（含歌词）：${seg.heard}</div>`}
+      ${seg.heard && (seg.flags.includes("asr_screen") || !seg.flags.includes("lyrics_cut")
+        ? html`<div class="hint" title="语音识别结果与上下文不符，已更正">语音识别原文：${seg.heard}（${seg.flags.includes("asr_screen") ? "已按画面字幕更正" : "已更正"}）</div>`
+        : html`<div class="hint" title="歌曲渐入时，语音识别把台词和歌词识别在了同一句；翻译和配音只使用上方的台词部分">识别原文（含歌词）：${seg.heard}</div>`)}
+      ${seg.guess && html`<div class="notice"><span>此句识别结果与上下文不符，可能是「${seg.guess}」（由上下文推断，未经画面字幕核实）。翻译已参考此推断。</span>
+        <button class="btn sm" onClick=${() => { setSrc(seg.guess); patchSeg(seg.id, { src: seg.guess }).catch((e) => toast(e.message, true)); }}>采用</button></div>`}
       ${seg.flags.includes("over_song") && html`<div class="hint">此句与歌曲重叠：配音时只去除说话声，歌声保留。</div>`}
       <label class="field">英文台词
         <textarea rows="2" value=${tgt} onInput=${(e) => setTgt(e.target.value)} onBlur=${saveText}></textarea></label>
@@ -154,6 +158,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           ${p.segments.filter((s) => s.speaker === seg.speaker && s.id !== seg.id).map((s) => html`<option value=${s.id}>${fmt(s.start)} ${s.src.slice(0, 24)}</option>`)}
         </select></label>`}
       ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听校验识别为「${take.heard}」，与台词不一致。可生成多个版本择优，或简化台词。</div>`}
+      ${seg.flags.includes("voice_off") && take && html`<div class="hint" style="color:var(--warn)">此版本与角色音色的相似度为 ${Math.round(take.similarity * 100)}%，听起来不像该角色（常见于模仿原句的嘶喊）。可重新生成，或将配音方式改为「仅音色」。</div>`}
       ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句情绪强烈，此版本明显平淡。可生成多个版本（自动选出情绪最接近的），或在「情绪参考」中改用一句同样强烈的台词。</div>`}
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>

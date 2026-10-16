@@ -6,6 +6,23 @@ import { toast, STAGES, native, useNow, jobTiming, html, Wait } from "./ui.js";
 
 // ======================================================================= Home
 
+const LANG = { jpn: "ja", ja: "ja", eng: "en", en: "en", chi: "zh", zho: "zh", chs: "zh", cht: "zh", zh: "zh" };
+const LANG_NAME = { ja: "日文", en: "英文", zh: "中文" };
+
+// subtitle sources with text: streams in the video and files next to it, with their language
+function subSources(info) {
+  if (!info) return [];
+  const streams = info.subtitles.filter((s) => s.text).map((s) => {
+    const lang = LANG[(s.lang || "").toLowerCase()] || "";
+    return { key: "s:" + s.index, langs: lang ? [lang] : [], label: `内嵌字幕 #${s.index}${lang ? " · " + LANG_NAME[lang] : s.lang ? " · " + s.lang : ""}${s.title ? " · " + s.title : ""}` };
+  });
+  const files = info.sidecars.map((p) => {
+    const langs = (info.sidecar_langs || {})[p] || [];
+    return { key: "f:" + p, langs, label: `${p.split("\\").pop()}${langs.length ? " · " + langs.map((l) => LANG_NAME[l]).join("、") : ""}` };
+  });
+  return [...streams, ...files];
+}
+
 // First-run checklist: everything a non-technical user needs before the first project.
 export function SetupCheck({ openSettings }) {
   const [s, set] = useState(null);
@@ -221,7 +238,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
   const [src, setSrc] = useState("");
   const [info, setInfo] = useState(null);
   // two jobs, never mixed: "新建项目" = a new show with its first episode; "添加一集" = one more episode of the show `series_id`
-  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", sub_ref: "", sub_ref_stream: null, honorifics: "adapt", context: "", purpose: "private",
+  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", honorifics: "adapt", context: "", purpose: "private",
     series_id: preset.series_id || "", new_series: "", episode: "" });
   const [range, setRange] = useState(null); // {start, end, skip}
   const [busy, setBusy] = useState(false);
@@ -234,10 +251,12 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
     api.get("/api/probe?path=" + encodeURIComponent(src)).then((i) => {
       setInfo(i);
       setRange({ start: 0, end: i.duration, skip: [] });
-      const en = i.subtitles.find((s) => s.lang === "eng");
-      const ja = i.sidecars.find((x) => /\.(ass|srt)$/i.test(x));
-      setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, "").slice(0, 60), sub_ref_stream: en ? en.index : null,
-        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja && !en ? ja : "",
+      // subtitle data in the file or next to it: Japanese replaces speech recognition, English is the dub script
+      const subs = subSources(i);
+      const ja = subs.find((s) => s.langs[0] === "ja") || subs.find((s) => s.langs.includes("ja"));
+      const ref = subs.find((s) => s.langs[0] === "en") || subs.find((s) => s.langs.includes("zh"));
+      setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, "").slice(0, 60), ref: ref ? ref.key : "",
+        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja ? ja.key : "",
         new_series: f.new_series || i.title_guess || "", episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));
   }, [src]);
@@ -246,7 +265,9 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
     try {
       const whole = range.start <= 0.05 && range.end >= info.duration - 0.05;
       const body = { ...f, source: src, start: range.start, duration: whole ? 0 : range.end - range.start, skip: range.skip,
-        sub_ref_stream: f.sub_ref_stream === "" ? null : f.sub_ref_stream, series_id: inSeries ? inSeries.id : "",
+        sub_ja: f.sub_ja.startsWith("s:") ? "stream:" + f.sub_ja.slice(2) : f.sub_ja.replace(/^f:/, ""),
+        sub_ref_stream: f.ref.startsWith("s:") ? Number(f.ref.slice(2)) : null, sub_ref: f.ref.startsWith("f:") ? f.ref.slice(2) : "",
+        series_id: inSeries ? inSeries.id : "",
         new_series: inSeries ? "" : f.new_series.trim() || f.name };
       if (inSeries) delete body.honorifics; // the series decides
       const r = await api.post("/api/projects", body);
@@ -293,18 +314,20 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
               </select></label>
           </div>
           <div class="section-title">字幕（可选）</div>
-          <label class="field">参考译文
-            <select value=${f.sub_ref_stream ?? ""} onChange=${(e) => setF({ ...f, sub_ref_stream: e.target.value === "" ? null : Number(e.target.value) })}>
-              <option value="">不使用</option>
-              ${info.subtitles.map((s) => html`<option value=${s.index}>内嵌字幕 #${s.index} ${s.lang} ${s.title}</option>`)}
-            </select></label>
-          <div class="field-help">官方英文字幕等，用于理解语义和统一译名。带角色名的 ASS 字幕还可直接确定说话人。</div>
           <label class="field">日文台词字幕
             <select value=${f.sub_ja} onChange=${set("sub_ja")}>
               <option value="">不使用（语音识别）</option>
-              ${info.sidecars.map((p) => html`<option value=${p}>${p.split("\\").pop()}</option>`)}
+              ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
             </select></label>
-          <div class="field-help">提供日文字幕时跳过语音识别，台词更准确。</div>
+          <div class="field-help">${f.sub_ja ? "台词直接取自字幕，不经语音识别。" : "未提供字幕时使用语音识别；与上下文不符的句子会自动对照画面中的字幕（如有）校正。"}</div>
+          <label class="field">参考译文
+            <select value=${f.ref} onChange=${set("ref")}>
+              <option value="">不使用</option>
+              ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
+            </select></label>
+          <div class="field-help">${((subSources(info).find((s) => s.key === f.ref) || {}).langs || [])[0] === "en"
+            ? "英文字幕将直接用作配音台词，仅在与原句时长相差较大时调整措辞。"
+            : "用于理解语义和统一译名。带角色名的 ASS 字幕还可直接确定说话人。"}</div>
           <div class="section-title">翻译</div>
           <div class="row">
             ${!inSeries && html`<label class="field">日语敬称

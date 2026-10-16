@@ -30,7 +30,7 @@ def dialogue_only(lines, lang):
         st = l["style"].lower()
         if any(k in st for k in ("sign", "title", "staff", "op", "ed", "ruby", "screen", "tm-", "song", "kara", "note")):
             continue
-        is_ja = bool(re.search(r"[぀-ヿ]", l["text"]))
+        is_ja = bool(KANA.search(l["text"]))
         if lang == "ja" and not is_ja:
             continue
         if lang != "ja" and is_ja:
@@ -45,13 +45,51 @@ def dialogue_only(lines, lang):
     return dedup
 
 
+KANA = re.compile(r"[ぁ-ゖァ-ヺ]")  # not ・ or ー: Chinese writes names as 山姆・威尔逊
+HAN = re.compile(r"[一-鿿]")
+
+
+def languages(lines):
+    """Languages that make up at least a fifth of the lines (bilingual fansubs hold Chinese and Japanese), most first."""
+    n = max(len(lines), 1)
+    ja = sum(bool(KANA.search(l["text"])) for l in lines)
+    zh = sum(bool(HAN.search(l["text"])) and not KANA.search(l["text"]) for l in lines)
+    en = sum(not HAN.search(l["text"]) and not KANA.search(l["text"]) and bool(re.search(r"[A-Za-z]{2}", l["text"])) for l in lines)
+    return [lang for c, lang in sorted([(ja, "ja"), (zh, "zh"), (en, "en")], reverse=True) if c >= 0.2 * n]
+
+
 def guess_lang(lines):
-    sample = " ".join(l["text"] for l in lines[:200])
-    if re.search(r"[぀-ヿ]", sample):
-        return "ja"
-    if JA.search(sample):
-        return "zh"
-    return "en"
+    return (languages(lines) or ["en"])[0]
+
+
+LANG_TAGS = {"jpn": "ja", "ja": "ja", "eng": "en", "en": "en", "chi": "zh", "zho": "zh", "chs": "zh", "cht": "zh", "zh": "zh"}
+
+
+def sources(video, info):
+    """Subtitle data with text for a video: [{"stream": index | None, "file": path | "", "lang": "ja"|"en"|"zh"|""}],
+    streams inside the file (language from their tag) and files next to it (language from their text)."""
+    out = []
+    for s in info.get("subtitles", []):
+        if s.get("text"):
+            lang = LANG_TAGS.get((s.get("lang") or "").lower(), "")
+            out.append({"stream": s["index"], "file": "", "lang": lang, "langs": [lang] if lang else []})
+    for c in sorted(Path(video).parent.iterdir()):
+        if c.suffix.lower() in (".ass", ".ssa", ".srt"):
+            try:
+                langs = languages(load(c))
+            except Exception:  # noqa: BLE001  (unreadable file)
+                langs = []
+            out.append({"stream": None, "file": str(c), "lang": langs[0] if langs else "", "langs": langs})
+    return out
+
+
+def pick(video, info):
+    """Default choice, as in the new-episode window: Japanese subtitles become the lines, English (else Chinese)
+    the reference / dub script. Returns (japanese, reference) entries of sources() or None."""
+    src = sources(video, info)
+    ja = next((s for s in src if s["lang"] == "ja"), None) or next((s for s in src if "ja" in s["langs"]), None)
+    ref = next((s for s in src if s["lang"] == "en"), None) or next((s for s in src if "zh" in s["langs"]), None)
+    return ja, ref
 
 
 def overlap_text(lines, start, end):

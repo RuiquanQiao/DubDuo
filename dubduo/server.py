@@ -10,7 +10,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, songs, translate, versions, voicelib
+from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -143,7 +143,9 @@ def fs(path: str = ""):
 def probe(path: str):
     info = media.probe(path)
     p = Path(path)
-    sidecars = sorted(str(c) for c in p.parent.iterdir() if c.suffix.lower() in (".ass", ".ssa", ".srt"))
+    # subtitle files next to the video, with their language read from the text (file names are not reliable)
+    langs = {s["file"]: s["langs"] for s in subtitles.sources(p, info) if s["file"]}
+    sidecars = list(langs)
     # which series this file probably belongs to: one whose name or earlier episodes' folder matches
     guess = ""
     for s in series_mod.all_series():
@@ -151,7 +153,7 @@ def probe(path: str):
             guess = s.id
     if not guess:  # another episode from the same folder is already in a series
         guess = next((x["series_id"] for x in list_projects() if x["series_id"] and Path(x["source"]).parent == p.parent), "")
-    return info | {"sidecars": sidecars, "series_guess": guess, "episode_guess": series_mod.guess_episode(p),
+    return info | {"sidecars": sidecars, "sidecar_langs": langs, "series_guess": guess, "episode_guess": series_mod.guess_episode(p),
                    "title_guess": series_mod.title_from(p.stem)}
 
 
@@ -547,10 +549,13 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
         s = p.seg(sid)
         # only what really changes: saving the same text again must not restamp versions or add an undo step
         changed = {k for k, v in data.items() if k in SEG_FIELDS and getattr(s, k) != v}
+        heard = s.src
         for k in changed:
             setattr(s, k, data[k])
         if "src" in changed:
-            s.flags = [f for f in s.flags if f != "asr_low"]
+            if s.guess:  # the suggestion was taken (or the user wrote their own): keep what was recognised
+                s.heard, s.guess = s.heard or heard, ""
+            s.flags = [f for f in s.flags if f not in ("asr_low", "asr_guess")]
             s.asr_conf = 1.0
         if "direction" in changed:
             s.direction = dict(data["direction"] or {}, by="user", ver=versions.stamp())
@@ -580,6 +585,7 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
             checks.glossary(p)
         if "take_id" in data:
             pipeline.mark_misread(p)
+            pipeline.mark_voice(p)
         fit.apply(p)
     p = update(pid, fn)
     return {"segment": fn_seg(p.seg(sid)), "moved": [fn_seg(p.seg(i)) for i in moved]}

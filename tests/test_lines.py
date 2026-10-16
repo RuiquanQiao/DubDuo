@@ -150,5 +150,54 @@ ev = subtitles.events(p, "tgt")
 check(len(ev) == 2 and ev[0][2] == "- Huh?\\N- Get down!" and ev[1][2] == "A long line on its own.",
       f"exchange merged, breaths and lyrics left out of the English subtitles: {[e[2] for e in ev]}")
 
+# ---- proofreading: a subtitle on screen holding two lines is split between them, never copied into both;
+# corrections the picture confirms are applied, guesses from context are only suggestions
+from dubduo import proofread, tts  # noqa: E402
+
+p = Project(id="t", name="t", source="")
+p.segments = [Segment(id=f"q{i}", start=10.0 * i, end=10.0 * i + 1.2, src=t) for i, t in
+              enumerate(["清掃隊のガキが同化を拒んだ時?", "そン時は…", "どうかなし", "ふふ、いいのかい?", "天苗はこのまま交戦に連れていく"])]
+lines, todo = p.segments, {"q0", "q2", "q4"}
+check(proofread.groups(lines, todo) == [[0, 1, 2, 3, 4]], f"neighbouring suspicious lines are decided together: {proofread.groups(lines, todo)}")
+check(proofread.groups(lines, {"q0"}) == [[0, 1]], "a run reaches one line past the suspicious one")
+screen = {"q0": ["星浆体的小屁孩拒绝同化的时候吗", "星漿体のガキが", "同化を拒んだとき？"],
+          "q2": ["那个时候并没有同化", "そんときは…", "同化はなし！"]}
+got = proofread.verify(lines, todo, screen, {
+    "q0": {"ja": "星漿体のガキが同化を拒んだとき？", "basis": "screen", "sure": True, "translation": "星浆体的小屁孩拒绝同化的时候吗"},
+    "q1": {"ja": "そんときは…", "basis": "screen", "sure": True, "translation": ""},
+    "q2": {"ja": "そんときは…同化はなし！", "basis": "screen", "sure": True, "translation": ""},      # took the neighbour's words too
+    "q4": {"ja": "莉子はこのまま高専に連れていく", "basis": "screen", "sure": True, "translation": ""},  # not on screen: a guess
+})
+check(got.get("q0", {}).get("ja") == "星漿体のガキが同化を拒んだとき？", f"a correction read on screen is kept: {got.get('q0')}")
+check("q2" not in got, "a line that takes over its neighbour's words is refused")
+check(got.get("q4", {}).get("basis") == "context", f"a 'screen' correction not on screen is only a guess: {got.get('q4')}")
+got = proofread.verify(lines, todo, screen, {"q2": {"ja": "同化はなし！", "basis": "screen", "sure": True, "translation": "并没有同化"},
+                                             "q3": {"ja": "ふふ、いいのかい？", "basis": "context", "sure": True, "translation": ""},
+                                             "q4": {"ja": "天内はこのまま高専に連れていく", "basis": "context", "sure": False, "translation": ""}})
+check(set(got) == {"q2"}, f"guesses about lines nobody doubted, or unsure ones, are dropped: {sorted(got)}")
+changed = proofread.apply(p, {"q2": {"ja": "同化はなし！", "basis": "screen", "translation": "并没有同化"},
+                              "q4": {"ja": "天内はこのまま高専に連れていく", "basis": "context", "translation": ""}})
+q2, q4 = p.find("q2"), p.find("q4")
+check(q2.src == "同化はなし！" and q2.heard == "どうかなし" and "asr_screen" in q2.flags and q2.ref == "并没有同化",
+      "a line corrected from the picture keeps what was heard and gets the on-screen translation as reference")
+check(q4.src == "天苗はこのまま交戦に連れていく" and q4.guess.startswith("天内") and "asr_guess" in q4.flags and set(changed) == {"q2", "q4"},
+      "a guess from context leaves the Japanese alone and becomes a suggestion")
+
+# ---- a take far longer than its words is a runaway (a word held as a long shout), whatever the line's length
+nat, slack = tts._expected("who knows!")
+check(max(1.2 * 1.3, nat, slack) < 2.0, f"'who knows!' may not run to 2.4 s: limit {max(1.2 * 1.3, nat, slack):.2f}")
+check(max(3.0 * 1.3, *tts._expected("I already talked it over with Satoru, so it's fine.")) > 3.0, "a normal long line keeps room")
+
+# ---- subtitle languages: Chinese names with ・ are not Japanese; a bilingual fansub is both
+L = lambda *xs: [{"text": x} for x in xs]
+check(subtitles.languages(L("山姆・威尔逊", "听听马文・盖伊的原声", "局长", "史蒂夫")) == ["zh"], "a Chinese file with a middle dot in names is Chinese")
+check(set(subtitles.languages(L("何かに使えるかもしれない", "也许能派上用场", "そんな!", "怎么会"))) == {"ja", "zh"}, "a bilingual fansub holds both languages")
+check(subtitles.languages(L("Who knows?", "In that case...", "Satoru.")) == ["en"], "English subtitles are English")
+
+# ---- official English subtitles are the dub script; other languages are only a reference
+p = Project(id="t", name="t", source="")
+check(translate._english(p, [{"reference_translation": "Who knows?"}]) and not translate._english(p, [{"reference_translation": "那个时候并没有同化"}]),
+      "English reference subtitles are used as the line, Chinese ones only for meaning")
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

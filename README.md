@@ -79,8 +79,10 @@ python -m dubduo dub "video.mkv" --start 12:30 --duration 4:00            # 只�
 | 变速不变调 | WSOLA（audiotsm） | MIT |
 | 画外音判断 | [deepghs 动漫人脸 / 头部检测](https://huggingface.co/deepghs/anime_face_detection) | MIT |
 | 回听检查 | Whisper small.en | MIT |
+| 画面字幕读取（校对可疑台词） | [RapidOCR](https://github.com/RapidAI/RapidOCR)（PP-OCR，中日英） | Apache-2.0 |
+| 歌曲段落中对白与歌声分离 | [BandIt v2](https://github.com/kwatcharasupat/bandit-v2) 多语言权重（首次使用时下载） | 代码 Apache-2.0，权重 CC BY-SA 4.0 |
 
-如果你有日语字幕文件，可以在新建项目时选上，DubDuo 会直接用字幕里的台词（更准），只用声音来校准时间。官方英文字幕可以作为翻译参考；带角色名的 ASS 字幕还能直接告诉 DubDuo 每句是谁说的。
+视频里内嵌的或放在视频旁边的字幕会被自动识别语言并选上：日文字幕直接作为台词（不经语音识别，只用声音校准时间）；英文字幕直接作为配音台词，只在与原句时长相差较大时调整措辞；带角色名的 ASS 字幕还能直接告诉 DubDuo 每句是谁说的。没有字幕数据时用语音识别，与上下文不符的句子由大模型挑出，再读取画面里烧录的字幕（如有）来更正。
 
 ## 开发
 
