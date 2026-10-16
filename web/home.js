@@ -133,21 +133,22 @@ export function Home({ openSettings }) {
             ? `排队中${p.job.wait != null ? `，约 ${fmtSpan(Math.max(0, p.job.wait - (now - p.job._at) / 1000))}后开始` : ""}`
             : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>`;
       })() : html`<div class="row"><span class=${"pill " + st.tone}>${st.label}</span>
-          ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}
-          ${p.export_dir && native() && html`<button class="btn sm ghost" onClick=${(e) => { e.stopPropagation(); native().reveal(p.export_dir); }}>打开导出文件夹</button>`}</div>
+          ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}</div>
         ${st.detail && html`<div class="hint card-detail" title=${st.full || st.detail}>${st.detail}</div>`}`}
       ${(p.issues > 0 || p.source_missing || old) && html`<div class="row">
         ${p.issues > 0 && html`<span class="pill warn" title="有问题标记的台词，打开本集后可用「待处理」筛选">${p.issues} 句待处理</span>`}
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
         ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
-      ${p.created && html`<div class="faint card-dates mono">添加于 ${fmtWhen(p.created)}${p.updated && p.updated - p.created > 60 ? `　更新于 ${fmtWhen(p.updated)}` : ""}</div>`}
+      ${p.created && html`<div class="card-foot"><span class="faint card-dates mono">添加于 ${fmtWhen(p.created)}${p.updated && p.updated - p.created > 60 ? `　更新于 ${fmtWhen(p.updated)}` : ""}</span>
+        ${p.export_dir && native() && html`<button class="btn sm ghost" title="在资源管理器中打开导出的视频" onClick=${(e) => { e.stopPropagation(); native().reveal(p.export_dir); }}>导出文件夹</button>`}</div>`}
     </div>`;
   };
   const counts = (eps) => {
     const ps = eps.map((e) => (list || []).find((p) => p.id === e.id)).filter(Boolean);
-    const n = (f) => ps.filter(f).length;
-    return [[n((p) => p.job), "处理中"], [n((p) => !p.job && cardState(p).resume), "未完成"], [n((p) => !p.job && p.complete), "已完成"]]
-      .filter(([k]) => k).map(([k, l]) => `${l} ${k} 集`).join("，");
+    // the same words as the cards say, so the summary and the cards never disagree
+    const by = {};
+    for (const p of ps) { const l = p.job ? "处理中" : cardState(p).label; by[l] = (by[l] || 0) + 1; }
+    return ["处理中", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
   };
   const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">

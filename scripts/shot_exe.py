@@ -30,8 +30,33 @@ def window_of(pid):
     return found[0] if found else None
 
 
+def capture(hwnd):
+    """The window as it draws itself (PrintWindow, full content incl. title bar), even when other windows cover it."""
+    from PIL import Image
+    user32, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    w, h = r.right - r.left, r.bottom - r.top
+    wdc = user32.GetWindowDC(hwnd)
+    mdc = gdi.CreateCompatibleDC(wdc)
+    bmp = gdi.CreateCompatibleBitmap(wdc, w, h)
+    gdi.SelectObject(mdc, bmp)
+    user32.PrintWindow(hwnd, mdc, 2)  # PW_RENDERFULLCONTENT
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long), ("biPlanes", wintypes.WORD),
+                    ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                    ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+    bih = BIH(ctypes.sizeof(BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bih), 0)
+    gdi.DeleteObject(bmp)
+    gdi.DeleteDC(mdc)
+    user32.ReleaseDC(hwnd, wdc)
+    return Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+
+
 def main():
-    from PIL import ImageGrab
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, not scaled
     proc = subprocess.Popen([str(EXE)])
     try:
@@ -43,12 +68,9 @@ def main():
             time.sleep(0.5)
         if not hwnd:
             sys.exit("the window did not appear")
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
         time.sleep(6)  # page load
-        r = wintypes.RECT()
-        ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r))  # frame bounds, no shadow
         OUT.parent.mkdir(parents=True, exist_ok=True)
-        ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True).save(OUT)
+        capture(hwnd).save(OUT)
         print(OUT)
     finally:
         proc.terminate()
