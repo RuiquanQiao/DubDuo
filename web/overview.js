@@ -1,6 +1,6 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { useEffect, useState } from "preact/hooks";
-import { api, verName, hasIssue } from "./api.js";
+import { api, fmt, verName, hasIssue } from "./api.js";
 import { toast, native, html, takeStale, Wait } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
@@ -41,6 +41,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       ${issues.length > 0 && html`<div class="hint">${issues.length} 句待处理。<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>筛选这些台词</a></div>`}
       <div class="hint">在右侧选择一句台词，即可修改原文、按要求重新翻译、重新配音、选择配音版本或调整时长。</div>
     </div>
+    <${ArcBox} p=${p} onJump=${onJump}/>
     <div class="box">
       <h4>角色 <div class="grow"></div>
         <button class="btn sm" disabled=${busy} title="通读整集台词，识别仍为「角色 A」等占位名的角色，并标注每句的情绪和表达方式"
@@ -130,6 +131,31 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
 }
 
 // lines the recogniser may have got wrong as a whole: missed lines, song lyrics, two speakers in one line
+// The episode's emotional arc: each line's level (dots, in its character's colour), the scene's smoothed
+// tension (line) and the turning points (lines that break from where the scene was heading). Click to open.
+function ArcBox({ p, onJump }) {
+  const lines = p.segments.filter((s) => s.emotion && s.emotion.level != null).sort((a, b) => a.start - b.start);
+  if (lines.length < 8) return null;
+  const W = 1000, H = 120, LO = -3, HI = 4, dur = Math.max(p.duration || 0, lines[lines.length - 1].end);
+  const x = (t) => (t / dur) * W;
+  const y = (v) => H - 8 - ((Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO)) * (H - 16);
+  const color = Object.fromEntries(p.characters.map((c) => [c.id, c.color]));
+  const turns = lines.filter((s) => Math.abs(s.emotion.turn || 0) >= 2);
+  const d = lines.map((s, i) => `${i ? "L" : "M"}${x(s.start).toFixed(1)},${y(s.emotion.tension ?? 0).toFixed(1)}`).join("");
+  return html`<div class="box">
+    <h4>情绪走向 <span class="faint">整集的情绪起伏，圆点为各句（角色颜色），曲线为场景整体，竖线为情绪转折</span></h4>
+    <svg class="emo-arc" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="整集情绪走向">
+      <line x1="0" x2=${W} y1=${y(0)} y2=${y(0)} class="emo-zero"/>
+      ${turns.map((s) => html`<line x1=${x(s.start)} x2=${x(s.start)} y1="4" y2=${H - 4} class="emo-turn" onClick=${() => onJump(s.id)}>
+        <title>${fmt(s.start)} ${s.src}（${s.emotion.turn > 0 ? "情绪陡然升高" : "情绪骤然回落"}）</title></line>`)}
+      ${lines.map((s) => html`<line x1=${x(s.start)} x2=${x(s.start) + 0.01} y1=${y(s.emotion.level)} y2=${y(s.emotion.level)} class="emo-dot"
+        style=${{ stroke: color[s.speaker] || "var(--faint)" }} onClick=${() => onJump(s.id)}><title>${fmt(s.start)} ${s.src}</title></line>`)}
+      <path d=${d} class="emo-tension"/>
+    </svg>
+    <div class="hint">${turns.length} 处情绪转折。单击竖线或圆点可打开该句。</div>
+  </div>`;
+}
+
 function ReviewNote({ p, busy, run }) {
   const todo = ["recover", "songs", "split"].filter((k) => !(p.checked || {})[k]);
   const sung = p.segments.filter((s) => s.flags.includes("song")).length;

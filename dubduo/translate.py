@@ -99,6 +99,9 @@ Hard rules:
 - A line may come with "acting" (emotion, delivery, who it is said to) from the voice director. Word and punctuate it so
   an actor would naturally deliver it that way: short and clipped when shouting or in pain, trailing off ("…") when
   hesitant, "!" only when the voice is actually raised. The voice is generated from your text, so punctuation matters.
+- When the original actor stresses a word, put the English word carrying that meaning where English puts its stress:
+  at the end of the phrase ("In that case… no merging!"), so the line peaks where the original peaks. When the original
+  builds up toward the end, keep the strongest words last; when it breaks off, end the English abruptly too ("—").
 
 Characters in this scene:
 {chars}
@@ -121,6 +124,10 @@ def _acting(s):
         parts.append("to " + d["to"])
     if d.get("note"):
         parts.append(d["note"])
+    from . import emotion
+    heard = emotion.describe(s.emotion) if s.emotion else ""
+    if heard:
+        parts.append("the original actor: " + heard)
     return ", ".join(parts)
 
 

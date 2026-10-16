@@ -191,7 +191,8 @@ def direct(project, segs=None, progress=None, chunk=40):
         lines = []
         for s in part:
             row = {"id": s.id, "speaker": name.get(s.speaker, "?"), "ja": s.src, "seconds": round(s.dur, 1)}
-            hint = _voice_hint(line_arousal(s, bases))
+            from . import emotion
+            hint = emotion.describe(s.emotion) if s.emotion else _voice_hint(line_arousal(s, bases))
             if hint:
                 row["voice"] = hint
             lines.append(row)
@@ -211,8 +212,10 @@ def direct(project, segs=None, progress=None, chunk=40):
                 "speaker_doubt": "ONLY if the words make it clear the labelled speaker cannot be right (e.g. they call themselves by "
                                  "another character's name): the name of who probably says it. Otherwise empty.",
             },
-            "about_voice": "'voice' (when present) is measured from the original audio: how raised the actor's voice is compared to "
-                           "how this character usually sounds. Trust it for intensity and shouting.",
+            "about_voice": "'voice' (when present) is measured from the original audio, against how this character usually "
+                           "sounds: how worked up, how the intensity moves through the line, where the stress falls, held "
+                           "sounds, voice cracks, breathiness, a line that breaks off, and whether it is a sudden turn from the "
+                           "flow of the scene. Trust it for intensity and delivery; read the words for which emotion it is.",
             "reply_format": {"lines": [{"id": "…", "emotion": "…", "intensity": 2, "delivery": "…", "to": "", "note": "…", "sung": False, "speaker_doubt": ""}],
                              "story_so_far": "updated summary of the episode so far, in formal written Chinese, at most 200 characters"},
         }

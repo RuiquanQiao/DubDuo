@@ -10,6 +10,7 @@ Media are generated with ffmpeg (a 60 s test pattern + tones), so nothing from t
     python tests/fixture.py <home dir>      (scripts/check.py calls build())
 """
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -93,6 +94,9 @@ def build(home):
                                      "note": "强忍怒气、压低声音、最后一个字突然爆发出来" if i % 2 == 0 else "", "by": "ai",
                                      "speaker_hint": "Toji Fushiguro" if i % 7 == 0 else ""},
                           prosody={"pitch": 30.0 + i % 5, "range": 4.0, "bright": 0.5, "loud": -20.0},
+                          emotion={"level": round(math.sin(i / 5) * 2.5, 2), "shape": [0.6, -0.5, 0.2], "res": [0.6, -0.5, 0.2],
+                                   "peaks": [[0.6, 2.0, 1.2, "なし"]], "hold": 0.5 if i % 4 == 0 else 0.1, "breaks": i % 7 == 0, "end": -14.0,
+                                   "breath": 0.4, "rate": 1.4, "turn": 2.6 if i % 11 == 0 else 0.3, "tension": round(math.sin(i / 9), 2)},
                           candidates=[{"en": LONG_EN, "note": "更口语，" * 10, "syllables": 44}, {"en": "Something?", "note": "", "syllables": 3}] if i == 0 else [])
             if rich and seg.src:
                 for t in range(3 if i % 2 == 0 else 1):
@@ -130,6 +134,11 @@ def build(home):
         for seg in p.segments:
             for tk in seg.takes:
                 shutil.copy(tone, p.dir / tk.file)
+        # emotion curves of the originals (line panel chart): a rise to a peak, with a gap where the voice pauses
+        import numpy as np
+        x = np.linspace(-1, 1, 80)
+        curve = np.stack([2.5 * np.exp(-((x - 0.6) / 0.3) ** 2) - 0.5, np.where(np.abs(x) < 0.9, x, np.nan), x * 0.8]).astype(np.float16)
+        np.savez_compressed(p.dir / "curves.npz", **{s.id: curve for s in p.segments})
         p.glossary = [{"src": "呪霊", "tgt": "cursed spirit", "note": "长备注" * 20}]
         p.context = "本集备注" * 30
         p.vocab = [{"en": "pick on someone your own size", "zh": "欺负跟自己实力相当的人" * 3, "note": "用法说明" * 15, "seg": "s0"} for _ in range(12)]

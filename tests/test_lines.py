@@ -199,5 +199,29 @@ p = Project(id="t", name="t", source="")
 check(translate._english(p, [{"reference_translation": "Who knows?"}]) and not translate._english(p, [{"reference_translation": "那个时候并没有同化"}]),
       "English reference subtitles are used as the line, Chinese ones only for meaning")
 
+# ---- emotion curves: a voice rising to a shout at the end reads as building up, stressed at the end;
+# the scene smoother marks a sudden outburst after calm lines as a turning point
+from dubduo import emotion  # noqa: E402
+
+t_ = np.arange(int(1.5 * SR)) / SR
+f0 = 180 * 2 ** ((t_ / 1.5) ** 2 * 10 / 12)                     # pitch rises 10 semitones, mostly at the end
+amp = 0.05 + 0.3 * (t_ / 1.5) ** 2                               # and gets louder
+sig = (amp * np.sin(2 * np.pi * np.cumsum(f0) / SR)).astype(np.float32)
+calm = (0.1 * np.sin(2 * np.pi * 180 * t_)).astype(np.float32)
+fr = emotion.frames(sig)
+base = emotion.baseline([emotion.raw(emotion.frames(calm))] * 3)
+e = emotion.encode(fr, base, "同化はなし")
+check(e is not None and e["shape"][0] > 0.3 and e["level"] > 0, f"a voice rising to a shout builds up: {e and (e['level'], e['shape'])}")
+top = max(e["peaks"], key=lambda x: x[2]) if e and e["peaks"] else None
+check(top is not None and top[0] > 0.3 and "し" in top[3], f"the stress is found at the end, on its characters: {top}")
+check("builds up" in emotion.describe(e), f"described in words: {emotion.describe(e)}")
+xs, slope, nu = emotion.smooth([0, 3, 6, 9, 12, 15], [0.0, 0.1, -0.1, 0.0, 2.5, 2.3])
+check(nu[4] > 2 and abs(nu[2]) < 1 and xs[5] > xs[1], f"an outburst after calm lines is a turning point: {np.round(nu, 2)}")
+xs, _, nu = emotion.smooth([0, 3, 100], [0.0, 0.0, 2.5])
+check(abs(nu[2]) < 1.5, f"after a long gap (new scene) a different level is not a surprise: {np.round(nu, 2)}")
+check(emotion.importance({"turn": 2.5, "level": 0.2}) >= 1 and emotion.importance({"turn": 0.3, "level": 0.2}) < 1,
+      "turning points get more takes to choose from")
+check(emotion.sentence_type("いいのかい?") == "q" and emotion.sentence_type("同化はなし！") == "s", "questions are told from statements")
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

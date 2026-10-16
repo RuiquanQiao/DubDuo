@@ -697,6 +697,7 @@ def stage_script(p: Project, job: Job, names=True):
     script.measure(p, vocals)
     measured = {s.id: s.prosody for s in p.segments}
     update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
+    measure_emotion(Project.load(p.id), job, vocals, 0.08)
     p = Project.load(p.id)
     if names and any(is_placeholder(c.name) or c.name_source in ("", "ai") for c in p.characters):
         job.say("正在识别角色名…", 0.15)
@@ -730,6 +731,16 @@ def stage_script(p: Project, job: Job, names=True):
         if stage_index(fresh.stage) < stage_index("scripted"):
             fresh.stage = "scripted"
     update(p.id, commit)
+
+
+def measure_emotion(p: Project, job, vocals, at=0.0):
+    """Emotion curves of the original lines and the scene arcs (emotion.py); relative to each character's
+    usual voice, so measured again whenever the script is read (speakers may have changed)."""
+    from . import emotion
+    job.say("正在测量每句原声的情绪曲线…", at)
+    emotion.analyze(p, vocals)
+    got = {s.id: s.emotion for s in p.segments}
+    update(p.id, lambda fresh: [setattr(s, "emotion", got.get(s.id) or {}) for s in fresh.segments])
 
 
 def redirect(p: Project, ids):
@@ -834,6 +845,9 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
         if script.measure(p, vocals):  # projects from before script reading: measure the originals once
             measured = {s.id: s.prosody for s in p.segments}
             update(p.id, lambda fresh: [setattr(s, "prosody", measured[s.id]) for s in fresh.segments if s.id in measured and not s.prosody])
+        if not any(s.emotion for s in p.segments):  # projects from before emotion curves
+            measure_emotion(p, job, vocals, 0.01)
+            p = Project.load(p.id)
     bank = tts.VoiceBank(p, vocals)
     if only is not None:
         todo = [s for s in (p.find(i) for i in only) if s]

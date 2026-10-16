@@ -384,6 +384,7 @@ def check_ui(base, fx):
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if only:
         views = {k: v for k, v in views.items() if k in only}
+    pre_scroll = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--at=")), None)
     b = Browser()
     try:
         for w, h in (SIZES[2:3] if only else SIZES):
@@ -392,6 +393,14 @@ def check_ui(base, fx):
                 try:
                     fn(b)
                     issues = b.js(audit) or []
+                    if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
+                        try:
+                            b.until(f"document.querySelector({json.dumps(pre_scroll)})", 8)
+                        except Exception:  # noqa: BLE001  (not on this view: the shot shows where it should be)
+                            pass
+                        b.js(f"(document.querySelector({json.dumps(pre_scroll)}) || document.body).scrollIntoView({{block: 'center'}})")
+                        b.wait(0.3)
+                        b.shot(str(SHOTS / f"{w}x{h}_{name}_at.png"))
                     # scroll every scroll container to the end and audit again: content below the fold counts too
                     b.js("document.querySelectorAll('.inspector, .list, .modal .body').forEach(e => e.scrollTop = e.scrollHeight)")
                     b.wait(0.2)

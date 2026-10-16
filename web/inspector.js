@@ -116,6 +116,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     </div>
 
     <${Direction} p=${p} seg=${seg} patchSeg=${patchSeg} arousal=${arousal[seg.id]}/>
+    <${EmotionCurve} base=${base} seg=${seg}/>
 
     <div class="box">
       <h4>重新翻译</h4>
@@ -245,5 +246,49 @@ export function Direction({ p, seg, patchSeg, arousal }) {
     </div>
     ${d.speaker_hint && html`<div class="hint" style="color:var(--warn)">根据台词内容，此句可能由「${d.speaker_hint}」说出。说话人未作更改。</div>`}
     <div class="hint">翻译按此处的情绪与表达方式选择措辞和标点，修改后需重新翻译。配音的情绪主要取自本句日文原声，可在「情绪参考」中改用其他台词。</div>
+  </div>`;
+}
+
+// The emotion of the original line as a curve over the line (how worked up, against this character's usual
+// voice), the Japanese under it, and the selected take's curve by shape: where the original rises, peaks,
+// breaks off, and whether the English follows.
+export function EmotionCurve({ base, seg }) {
+  const [c, setC] = useState(null);
+  useEffect(() => {
+    setC(null);
+    let gone = false;
+    api.get(`${base}/segments/${seg.id}/curve`).then((r) => !gone && setC(r)).catch(() => {});
+    return () => { gone = true; };
+  }, [seg.id, seg.take_id, (seg.emotion || {}).level]);
+  if (!c || !c.orig) return null;
+  const W = 600, H = 96, LO = -3, HI = 4;
+  const y = (v) => H - 14 - ((Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO)) * (H - 22);
+  const path = (a) => {
+    const n = a.length;
+    let d = "", pen = false;
+    a.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${((i / Math.max(n - 1, 1)) * W).toFixed(1)},${y(v).toFixed(1)}`;
+      pen = true;
+    });
+    return d;
+  };
+  // the Japanese along the time axis (spread evenly, as the measurement places them); long lines show every
+  // few characters so the row fits the narrowest panel
+  const all = [...(seg.src || "")].filter((ch) => !"…・、。，,.!?！？～〜「」『』()（）　 ".includes(ch));
+  const MAXC = 16;
+  const chars = all.length <= MAXC ? all : Array.from({ length: MAXC }, (_, i) => all[Math.round((i * (all.length - 1)) / (MAXC - 1))]);
+  const e = c.emotion || {};
+  const fmt = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
+  return html`<div class="box">
+    <h4>情绪曲线 <span class="faint">原声（实线）与当前配音（虚线），0 为该角色的平常状态</span></h4>
+    <svg class="emo-curve" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="情绪曲线">
+      <line x1="0" x2=${W} y1=${y(0)} y2=${y(0)} class="emo-zero"/>
+      ${c.take && html`<path d=${path(c.take.A)} class="emo-take"/>`}
+      <path d=${path(c.orig.A)} class="emo-orig"/>
+      ${(e.peaks || []).filter((pk) => pk[2] >= 0.8).map((pk) => html`<line x1=${((pk[0] + 1) / 2) * W} x2=${((pk[0] + 1) / 2) * W} y1=${y(pk[1]) - 7} y2=${y(pk[1]) + 7} class="emo-peak"/>`)}
+    </svg>
+    <div class="emo-chars">${chars.map((ch) => html`<span>${ch}</span>`)}</div>
+    <div class="hint">${c.describe || "与该角色平常的状态接近"}${e.level != null ? `（激动程度 ${fmt(e.level)}` + (e.turn != null ? `，相对前后文 ${fmt(e.turn)}）` : "）") : ""}</div>
   </div>`;
 }

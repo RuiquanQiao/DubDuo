@@ -29,6 +29,7 @@ GOOD_SIM = 0.5       # voiceprint similarity considered "sounds like the charact
 GOOD_EMO = 2.0
 EMO_WEIGHT = 0.12    # how much a worse delivery costs against voice similarity when picking among retries
 RETRIES = 2
+RETRIES_KEEN = 4     # turning points and strongly emotional lines (emotion.importance)
 FLOOR = 0.3          # voice similarity below this: not the character any more (flagged "voice_off")
 OWN_MIN_SEC = 8.0    # below this much clean audio in the episode, the timbre also uses other episodes' clips
 
@@ -226,7 +227,11 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "dist": dist,
                 "score": sim - (EMO_WEIGHT * dist if check_emo and dist is not None else 0.0)}
 
-    for attempt in range(1 + RETRIES):
+    # where the delivery matters most (a turning point in the scene, a strongly worked-up line, a voice that
+    # cracks) more draws are made to choose from; calm lines stop at the first good one
+    from . import emotion
+    keen = emotion.importance(seg.emotion) >= 1.0
+    for attempt in range(1 + (RETRIES_KEEN if keen else RETRIES)):
         kind = mode
         wav = _trim(run(kind))
         if kind == "performance" and len(wav) / SR > longest:
@@ -237,7 +242,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         if best is None or cur["score"] > best["score"]:
             best = cur
         good_voice = cur["sim"] >= GOOD_SIM
-        good_emo = not check_emo or cur["dist"] is None or cur["dist"] <= GOOD_EMO
+        good_emo = not check_emo or cur["dist"] is None or cur["dist"] <= (GOOD_EMO * 0.75 if keen else GOOD_EMO)
         if (good_voice and good_emo) or seg.dur < 0.8:
             break
     if best["kind"] == "performance" and best["sim"] < FLOOR and len(best["wav"]) / SR >= 0.8:

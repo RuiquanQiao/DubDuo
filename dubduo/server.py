@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import numpy as np
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -460,7 +461,6 @@ def project_media(pid: str, name: str):
 @app.get("/api/projects/{pid}/peaks/{name}")
 def peaks(pid: str, name: str, per_sec: int = 50):
     """Downsampled waveform envelope for the timeline."""
-    import numpy as np
     p = P(pid)
     f = p.dir / f"{name}.wav"
     if not f.exists():
@@ -750,6 +750,33 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
     return job.to_json()
 
 
+@app.get("/api/projects/{pid}/segments/{sid}/curve")
+def line_curve(pid: str, sid: str):
+    """The emotion curve of the original line and of the selected take, for the chart in the line panel.
+    Arrays over normalised time; the take's curve is shown by shape (its median aligned to the original's)."""
+    from . import emotion
+    p = P(pid)
+    s = p.seg(sid)
+
+    def thin(a, n=120):
+        a = np.asarray(a, dtype=float)
+        if len(a) > n:
+            a = a[np.linspace(0, len(a) - 1, n).astype(int)]
+        return [None if not np.isfinite(x) else round(float(x), 2) for x in a]
+    c = emotion.load_curves(p).get(sid)
+    out = {"emotion": s.emotion, "describe": emotion.describe(s.emotion, "zh"), "orig": None, "take": None}
+    if c is not None:
+        out["orig"] = {"A": thin(c[0]), "pitch": thin(c[1]), "loud": thin(c[2])}
+    t = p.take(s)
+    if t and c is not None and (p.dir / t.file).exists():
+        f = emotion.frames(media.read_mono(p.dir / t.file))
+        tc = emotion.curve(f, None) if f else None
+        if tc:
+            A = tc[1] - np.median(tc[1]) + float(np.nanmedian(c[0]))
+            out["take"] = {"A": thin(A)}
+    return out
+
+
 @app.get("/api/projects/{pid}/segments/{sid}/preview")
 def preview_line(pid: str, sid: str, orig: int = 0):
     p = P(pid)
@@ -813,7 +840,6 @@ def character_sample(pid: str, cid: str):
     """A few of the character's clearest lines back to back, so the user can tell who '角色 A' is."""
     import io
 
-    import numpy as np
     import soundfile as sf
     p = P(pid)
     vocals, _ = pipeline.stems(p)
