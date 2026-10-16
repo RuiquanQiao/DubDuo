@@ -110,10 +110,21 @@ p.segments = [sung_line(i, 60 + 5 * i) for i in range(6)] + [Segment(id="talk", 
 check(songs.by_sound(sorted(p.segments, key=lambda s: s.start)) == {f"s{i}" for i in range(6)}, "a run of melodic lines is a song without a language model")
 check(songs._spoken(p.find("talk")) and not songs._spoken(p.find("s1")), "steadiness separates speech from singing")
 orig = songs.ask
-songs.ask = lambda project, segs: {"s0", "s1", "s3", "s4", "s5", "talk"}  # the model skipped s2 and wrongly took the speech
-got = songs.detect(p)
+songs.ask = lambda project, segs: ({"s0", "s1", "s3", "s4", "s5", "talk"}, {})  # the model skipped s2 and wrongly took the speech
+got, _ = songs.detect(p)
 songs.ask = orig
 check("s2" in got and "talk" not in got, f"song gap filled, spoken line vetoed: {sorted(got)}")
+# the ending played early under the last scene: a melodic line repeating its lyrics is the song; speech is not
+p.segments += [Segment(id="early", start=20, end=24, src="朱に月は暗い、アタマフライ", prosody={"steady": 0.75, "notes": 1.5}),
+               Segment(id="said", start=30, end=33, src="月は暗いね", prosody={"steady": 0.4, "notes": 0.2})]
+p.find("s3").src = "首筋に月は暗い。頭ふらいと"
+songs.ask = lambda project, segs: ({"s0", "s1", "s2", "s3", "s4", "s5"}, {})
+got, _ = songs.detect(p)
+songs.ask = orig
+check("early" in got and "said" not in got, f"a melodic line repeating lyrics is the song played early: {sorted(got)}")
+p.segments = [s for s in p.segments if s.id not in ("early", "said")]
+check(songs._within("いいんでしょうか", "いいんでしょうか、観光なんて。月は暗い") and not songs._within("別の言葉", "いいんでしょうか"),
+      "a mixed line keeps only its own spoken words")
 p.segments[0].flags.append("not_song")
 n = songs.mark(p, got)
 c = songs.character(p)

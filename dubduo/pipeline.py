@@ -305,7 +305,8 @@ def stage_transcribe(p: Project, job: Job):
         if checks.is_nonverbal(s.src):
             s.mode = "original"  # gasps / laughs keep the actor's own breath; switchable per line
     p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
-    find_songs(p, job, vocals, 0.96)
+    find_songs(p, job, vocals, 0.9)
+    separate_songs(p, job, 0.95)
     p.checked = {k: versions.stamp() for k in ("recover", "songs")}
     p.add_usage(translate.take_usage())
     p.stage = "transcribed"
@@ -313,10 +314,36 @@ def stage_transcribe(p: Project, job: Job):
 
 
 def find_songs(p, job, vocals, at=0.0):
-    """Mark sung lines on p (in memory). Returns how many lines became songs."""
+    """Decide which lines are sung and which mix speech with lyric fragments, and apply it to p (in memory).
+    Returns (sung ids, {id: spoken part})."""
     job.say("正在识别歌曲（片头曲、片尾曲、插曲）…", at)
     songs.measure(p, vocals)
-    return songs.mark(p, songs.detect(p, log=job.say))
+    sung, mixed = songs.detect(p, log=job.say)
+    apply_songs(p, sung, mixed)
+    return sung, mixed
+
+
+def separate_songs(p, job, at=0.0):
+    """Speech vs. singing inside song spans (dialogue.py), so dubbed lines there keep the singing.
+    Optional: without it (no download, no GPU memory) those lines take the singing out as before."""
+    if not songs.spans(p):
+        (p.dir / "songsep.npz").unlink(missing_ok=True)
+        return
+    job.say("正在分离歌曲中的对白与歌声…", at)
+    from . import dialogue
+    try:
+        dialogue.run(p, log=job.say)
+    except Exception as e:  # noqa: BLE001  (network, disk, GPU memory: the episode goes on)
+        traceback.print_exc()
+        job.say(f"歌曲中的对白与歌声未能分离，与歌曲重叠的台词配音时歌声会中断：{type(e).__name__}: {e}")
+
+
+def apply_songs(p, sung, mixed):
+    """Returns (lines that became songs, lines whose lyric fragments were cut)."""
+    n = songs.mark(p, sung)
+    cut = songs.trim(p, mixed)
+    songs.flag_overlaps(p)
+    return n, cut
 
 
 def _merge_dupes(segs):
@@ -443,7 +470,10 @@ def split_mixed(p: Project, job, vocals, emb=None):
     again, gets its own speaker and has to be translated and voiced anew. Returns the new line ids."""
     emb = emb if emb is not None else _embeddings(p)
     todo = [s for s in p.segments if not s.locked and not songs.is_song(s) and s.mode != "original"]
-    cuts = diarize.find_splits(vocals, todo, _char_centroids(p, emb))
+    # a voice group of mostly gasps and grunts (JJK S2E03 角色 F: median 0.6 s) has no reliable voiceprint
+    # and split「悟、昨日から…」off Geto; only groups with mostly real lines can take half of a line
+    real = {c.id for c in p.characters if np.mean([s.dur >= 1.0 for s in p.segments if s.speaker == c.id] or [0]) >= 0.5}
+    cuts = diarize.find_splits(vocals, todo, {k: v for k, v in _char_centroids(p, emb).items() if k in real})
     if not cuts:
         _checked(p.id, "split")
         return []
@@ -526,8 +556,7 @@ def stage_review(p: Project, job: Job):
     added = recover_missed(p, job, vocals)
     p = Project.load(p.id)
     job.say("正在识别歌曲…", 0.2)
-    find_songs(p, job, vocals, 0.2)
-    sung = [s.id for s in p.segments if songs.is_song(s)]
+    sung, mixed = find_songs(p, job, vocals, 0.2)
     usage = translate.take_usage()
     prosody_of = {s.id: s.prosody for s in p.segments}
 
@@ -536,16 +565,17 @@ def stage_review(p: Project, job: Job):
         for s in fresh.segments:
             if prosody_of.get(s.id) and "steady" not in (s.prosody or {}):
                 s.prosody = prosody_of[s.id]
-        n = songs.mark(fresh, set(sung))
+        n, cut = apply_songs(fresh, sung, mixed)
         # a voice group that only held the singing (e.g. "Singer") is now empty; user-named ones stay
         fresh.characters = [c for c in fresh.characters if c.name_source not in ("", "ai") or any(s.speaker == c.id for s in fresh.segments)]
         fresh.checked = {**fresh.checked, "songs": versions.stamp()}
-        return n
-    n_song = update(p.id, commit)
+        return n, cut
+    n_song, cut = update(p.id, commit)
+    separate_songs(Project.load(p.id), job, 0.4)
     job.say("正在检查一句中是否有两人说话…", 0.45)
     split = split_mixed(Project.load(p.id), job, vocals)
     p = Project.load(p.id)
-    new = [i for i in added + split if p.find(i)]
+    new = [i for i in added + split + cut if p.find(i)]  # lines with lyrics cut out are translated anew
     if new and stage_index(p.stage) >= stage_index("translated"):
         stage_translate(p, _SubJob(job, 0.55, 0.1), only=set(new))
         p = Project.load(p.id)
@@ -553,7 +583,8 @@ def stage_review(p: Project, job: Job):
         stage_voice(p, _SubJob(job, 0.65, 0.3), only=[i for i in new if p.find(i) and p.find(i).tgt])
     if p.mixed_at or n_song or new:
         stage_mix(Project.load(p.id), _SubJob(job, 0.95, 0.05))
-    job.say(f"复查完成：补充 {len(added)} 句遗漏台词，{n_song} 句识别为歌词并保留原唱，拆分 {len(split) // 2} 句两人台词")
+    job.say(f"复查完成：补充 {len(added)} 句遗漏台词，{n_song} 句识别为歌词并保留原唱，拆分 {len(split) // 2} 句两人台词"
+            + (f"，{len(cut)} 句去除了混入的歌词" if cut else ""))
 
 
 def _embeddings(p: Project):

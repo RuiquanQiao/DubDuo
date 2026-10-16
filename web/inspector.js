@@ -99,6 +99,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           <input type="text" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
       </div>
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
+      ${seg.heard && html`<div class="hint" title="歌曲渐入时，语音识别把台词和歌词识别在了同一句；翻译和配音只使用上方的台词部分">识别原文（含歌词）：${seg.heard}</div>`}
+      ${seg.flags.includes("over_song") && html`<div class="hint">此句与歌曲重叠：配音时只去除说话声，歌声保留。</div>`}
       <label class="field">英文台词
         <textarea rows="2" value=${tgt} onInput=${(e) => setTgt(e.target.value)} onBlur=${saveText}></textarea></label>
       <div class="row hint">

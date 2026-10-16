@@ -65,6 +65,7 @@ class Segment:
     direction: dict = field(default_factory=dict)
     prosody: dict = field(default_factory=dict)  # measured delivery of the original line (prosody.py)
     tgt_ver: str = ""         # version that wrote the current translation
+    heard: str = ""           # full recognised text when lyric fragments were cut from src (songs.trim)
 
     @property
     def dur(self):

@@ -3,7 +3,9 @@
 The track is the original soundtrack, untouched (stereo, every sample), except where a line is dubbed:
 there the Japanese voice (the separated dialogue stem, with short fades) is subtracted and the English
 take added in the centre. Music-only passages, lines kept in Japanese, non-verbal lines and song lyrics
-are therefore exactly the original. (Until 2026-10 the track was rebuilt from mono stems everywhere,
+are therefore exactly the original. Inside songs the dialogue stem also holds the singing; there only
+the speech separated from it (dialogue.py) is subtracted, so a theme fading in under a dubbed line keeps
+its voice. (Until 2026-10 the track was rebuilt from mono stems everywhere,
 which collapsed the stereo image of the music for the whole episode.)
 A dubbed line is muted until the original voice actually stops, not just to the line's end time:
 line timing from speech detection often ends 0.2–0.6 s early, and that tail of Japanese would
@@ -54,6 +56,30 @@ def mute_spans(project, vocals, only=None):
     return out
 
 
+def _stereo(path, a, b):
+    import soundfile as sf
+    x, _ = sf.read(str(path), start=a, stop=b, dtype="float32", always_2d=True)
+    return np.repeat(x, 2, axis=1) if x.shape[1] == 1 else x
+
+
+def _voice(path, lo, hi, sep, line=None):
+    """The original voice to remove for samples lo..hi: the dialogue stem, except inside songs, where it is
+    only the speech separated from the singing (dialogue.run) — if that separation holds enough of the
+    line's voice (line: its samples); where the model took the speech for music, the whole stem is used."""
+    from .dialogue import TRUST
+    stem = _stereo(path, lo, hi)
+    for a, b, sp in sep:
+        x0, x1 = max(lo, int(a * SR)), min(hi, int(a * SR) + len(sp))
+        if x0 >= x1:
+            continue
+        if line:
+            l0, l1 = max(line[0], x0), min(line[1], x1)
+            if l1 > l0 and _rms(sp[l0 - int(a * SR):l1 - int(a * SR)]) < TRUST * _rms(stem[l0 - lo:l1 - lo]):
+                continue
+        stem[x0 - lo:x1 - lo] = sp[x0 - int(a * SR):x1 - int(a * SR)]
+    return stem
+
+
 def render(project, vocals, bgm, out_path, only=None):
     """vocals: the mono dialogue stem (timing and loudness); the stereo original and stereo stem are read
     from the project folder. only: optional set of segment ids to dub (others keep original).
@@ -68,33 +94,31 @@ def render(project, vocals, bgm, out_path, only=None):
     report = []
     fit.apply(project)
     spans = mute_spans(project, vocals[:n], only)
-    with sf.SoundFile(str(project.dir / "vocals.wav")) as vf:
-        for s in project.segments:
-            t = project.take(s)
-            if s.id not in spans:
-                continue
-            a, b = int(s.start * SR), int(s.end * SR)
-            orig_level = _rms(vocals[a:b])
-            # remove the original actor for this line, including the voice running past its edges
-            lo, hi = max(int(spans[s.id][0] * SR) - FADE, 0), min(int(spans[s.id][1] * SR) + FADE, n)
-            vf.seek(lo)
-            stem = vf.read(hi - lo, dtype="float32", always_2d=True)
-            if stem.shape[1] == 1:
-                stem = np.repeat(stem, 2, axis=1)
-            gain = np.ones(hi - lo, dtype=np.float32)
-            gain[:FADE] = np.linspace(0, 1, min(FADE, hi - lo), dtype=np.float32)[: len(gain[:FADE])]
-            gain[-FADE:] = np.minimum(gain[-FADE:], np.linspace(1, 0, len(gain[-FADE:]), dtype=np.float32))
-            out[lo:hi] -= stem[: hi - lo] * gain[:, None]
+    from . import dialogue
+    sep = dialogue.load(project)
+    for s in project.segments:
+        t = project.take(s)
+        if s.id not in spans:
+            continue
+        a, b = int(s.start * SR), int(s.end * SR)
+        orig_level = _rms(vocals[a:b])
+        # remove the original actor for this line, including the voice running past its edges
+        lo, hi = max(int(spans[s.id][0] * SR) - FADE, 0), min(int(spans[s.id][1] * SR) + FADE, n)
+        stem = _voice(project.dir / "vocals.wav", lo, hi, sep, (a, b))
+        gain = np.ones(hi - lo, dtype=np.float32)
+        gain[:FADE] = np.linspace(0, 1, min(FADE, hi - lo), dtype=np.float32)[: len(gain[:FADE])]
+        gain[-FADE:] = np.minimum(gain[-FADE:], np.linspace(1, 0, len(gain[-FADE:]), dtype=np.float32))
+        out[lo:hi] -= stem[: hi - lo] * gain[:, None]
 
-            wav = read_mono(project.dir / t.file)
-            wav = fit.stretch(wav, s.fit.get("speed", 1.0))
-            lvl = _rms(wav)
-            if lvl > 1e-5 and orig_level > 1e-5:
-                wav = wav * min(orig_level / lvl, 6.0)
-            st = int(max(s.fit.get("start", s.start), 0) * SR)
-            en = min(st + len(wav), n)
-            dub[st:en] += wav[: en - st]
-            report.append({"id": s.id, "speed": s.fit.get("speed"), "status": s.fit.get("status")})
+        wav = read_mono(project.dir / t.file)
+        wav = fit.stretch(wav, s.fit.get("speed", 1.0))
+        lvl = _rms(wav)
+        if lvl > 1e-5 and orig_level > 1e-5:
+            wav = wav * min(orig_level / lvl, 6.0)
+        st = int(max(s.fit.get("start", s.start), 0) * SR)
+        en = min(st + len(wav), n)
+        dub[st:en] += wav[: en - st]
+        report.append({"id": s.id, "speed": s.fit.get("speed"), "status": s.fit.get("status")})
     from . import settings
     if settings.load().get("watermark", True) and np.any(dub):
         from . import watermark
@@ -113,12 +137,6 @@ def render(project, vocals, bgm, out_path, only=None):
     return report
 
 
-def _stereo(path, a, b):
-    import soundfile as sf
-    x, _ = sf.read(str(path), start=a, stop=b, dtype="float32", always_2d=True)
-    return np.repeat(x, 2, axis=1) if x.shape[1] == 1 else x
-
-
 def line_preview(project, seg, vocals, bgm, pad=0.6):
     """Short mix around one line (for the editor's ▶ button) without rendering the whole track; built
     the same way as the full track (stereo original, Japanese voice removed only for the line)."""
@@ -133,7 +151,9 @@ def line_preview(project, seg, vocals, bgm, pad=0.6):
         nxt = next((x.start for x in sorted(project.segments, key=lambda x: x.start)
                     if x.start >= seg.end and not dubbed(project, x)), seg.end + TAIL)
         end = max(seg.end, a + tail(db, thr, seg.end - a, min(seg.end + TAIL, nxt) - a))
-        stem = _stereo(project.dir / "vocals.wav", ia, ib)[: len(out)]
+        from . import dialogue
+        stem = _voice(project.dir / "vocals.wav", ia, ib, dialogue.load(project),
+                      (int(seg.start * SR), int(seg.end * SR)))[: len(out)]
         gain = np.zeros(len(out), dtype=np.float32)
         lo, hi = int((seg.start - a) * SR), int((end - a) * SR)
         gain[lo:hi] = 1.0

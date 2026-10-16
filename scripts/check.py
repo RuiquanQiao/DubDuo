@@ -377,7 +377,7 @@ def check_ui(base, fx):
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_to_existing": new_project_to_existing, "add_episode": add_episode, "series_panel": series_panel,
              "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
-             "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5),
+             "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)

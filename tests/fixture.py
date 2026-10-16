@@ -117,6 +117,8 @@ def build(home):
                     s.flags = s.flags + ["recovered", "speaker_guess"]
                 elif i == 8:
                     s.flags = s.flags + ["split"]
+                elif i == 11:  # dialogue under a song, with a lyric fragment cut out of the recognised text
+                    s.flags, s.heard = s.flags + ["over_song", "lyrics_cut"], s.src + "。月は暗い、頭フライト、今日はどこにも行けず"
         (p.dir / "takes").mkdir(exist_ok=True)
         tone = p.dir / "takes" / "_tone.wav"
         ff("-f", "lavfi", "-i", "sine=frequency=440:duration=0.5:sample_rate=44100", str(tone))
