@@ -39,6 +39,7 @@ def media(dirpath, video=True):
     shutil.copy(d / "vocals.wav", d / "audio.wav")
     for n in ("audio", "vocals", "bgm"):
         ff("-i", str(d / f"{n}.wav"), "-c:a", "aac", "-b:a", "64k", str(d / f"{n}.m4a"))
+    shutil.copy(d / "audio.m4a", d / "dub.m4a")  # the dub track of episodes that went through 合成音轨
 
 
 def build(home):
@@ -150,13 +151,34 @@ def build(home):
         (p.dir / "export" / f"{LONG_FILE}.dubduo.mkv").write_bytes(b"x")
         return p
 
-    project("long_names_s1", LONG_FILE + "（全角括号）超长项目名测试", SECONDS, 60, 19, s.id, "S02E16")
+    import time
+    now = time.time()
+    ln = project("long_names_s1", LONG_FILE + "（全角括号）超长项目名测试", SECONDS, 60, 19, s.id, "S02E16")
+    ln.mixed_at = ln.edited_at = now + 600  # every step done, then edited after the export: 需重新导出
+    ln.created = now - 3 * 86400
+    ln.save()
     ep = project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
     ep.checked = {"recover": "0.3.0", "songs": "0.3.0", "split": "0.3.0"}  # went through the line checks
     ep.save()
     project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
+    # one episode per home-card state
     for i in range(5):
-        project(f"more_{i}", LONG_FILE.replace("16", str(20 + i)), SECONDS, 2, 1, s.id, f"S02E{20 + i}", rich=False)
+        m = project(f"more_{i}", LONG_FILE.replace("16", str(20 + i)), SECONDS, 2, 1, s.id, f"S02E{20 + i}", rich=i == 4)
+        m.created = now - (i + 1) * 3600 * 20
+        if i == 0:  # the app was closed while it ran
+            m.stage, m.running = "diarized", {"kind": "auto", "at": now - 7200}
+        elif i == 1:  # the last run failed
+            m.stage = "transcribed"
+            m.failed = {"kind": "auto", "at": now - 600, "error": "LLMError: 翻译模型连接失败（HTTP 401：API Key 无效或已过期，请在设置中检查翻译服务的 API Key）"}
+        elif i == 3:  # the video was moved away
+            m.stage, m.source = "translated", str(src_dir / "已移走的视频.mkv")
+            for s_ in m.segments:
+                s_.tgt = ""
+        elif i == 4:  # done and exported
+            m.mixed_at, m.edited_at = now - 300, now - 400
+        m.save()
+        if i == 4:
+            os.utime(m.dir / "export" / f"{LONG_FILE}.dubduo.mkv", (now - 200, now - 200))
 
     # voice library entries (with clips) for the series panel
     lib = []

@@ -120,6 +120,8 @@ class Project:
     runs: list = field(default_factory=list)    # [{stage, ver, at}] every finished stage run
     scene: str = ""            # script reading: short summary of what happens (context for translation)
     checked: dict = field(default_factory=dict)  # {"recover"|"songs"|"split": version}: line checks this episode went through
+    running: dict = field(default_factory=dict)  # {kind, at} while a job works on it; left behind = the app closed mid-run
+    failed: dict = field(default_factory=dict)   # {kind, error, at} of the last job that failed, until one of that kind succeeds
 
     # ---------- helpers ----------
     @property

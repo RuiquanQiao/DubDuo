@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, STAGES, native, useNow, jobTiming, html, Wait } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -21,6 +21,55 @@ function subSources(info) {
     return { key: "f:" + p, langs, label: `${p.split("\\").pop()}${langs.length ? " · " + langs.map((l) => LANG_NAME[l]).join("、") : ""}` };
   });
   return [...streams, ...files];
+}
+
+const LOW_DISK = 20 * 2 ** 30;
+
+// length of a video: "24:00", "1:02:05"
+const fmtLen = (s) => {
+  s = Math.round(s || 0);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+};
+
+export const fmtSize = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 2 ** 20))} MB`);
+
+// "3 分钟前", "2 小时前", "昨天 21:30", "10-14 15:20", "2025-12-01"
+export function fmtWhen(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000), now = new Date();
+  const s = (now - d) / 1000;
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const md = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86400000);
+  if (days === 0) return `${Math.floor(s / 3600)} 小时前`;
+  if (days === 1) return `昨天 ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) return `${md} ${hm}`;
+  return `${d.getFullYear()}-${md}`;
+}
+
+// What an episode card says when no job is running: one status, whether 「继续处理」 applies, and why.
+export function cardState(p) {
+  if (!p.steps) return { label: "已创建", tone: "blue" };
+  const next = p.steps.find((s) => !s.done);
+  if (p.interrupted) {
+    return { label: "处理中断", tone: "bad", resume: true, bad: true, at: next?.key,
+      detail: `「${p.running.label}」未完成时应用已关闭。继续处理将从「${next ? next.label : "合成音轨"}」开始。` };
+  }
+  if (p.failed && p.failed.kind) {
+    return { label: "处理失败", tone: "bad", resume: !p.complete, bad: true, at: next?.key,
+      detail: `「${p.failed.label}」失败：${p.failed.error}`, full: `「${p.failed.label}」失败（${fmtWhen(p.failed.at)}）：${p.failed.error}` };
+  }
+  if (!p.complete) {
+    const left = next && next.left ? `，尚有 ${next.left} 句` : "";
+    return { label: "未完成", tone: "warn", resume: true, detail: `下一步：${next ? next.label : "合成音轨"}${left}。` };
+  }
+  if (p.export_stale) return { label: "需重新导出", tone: "warn", detail: `导出于 ${fmtWhen(p.exported_at)}，此后又有修改。` };
+  if (p.exported_at) return { label: "已导出", tone: "ok", detail: `导出于 ${fmtWhen(p.exported_at)}。` };
+  return { label: "已完成", tone: "ok", detail: "可在编辑器中试看并导出视频。" };
 }
 
 // First-run checklist: everything a non-technical user needs before the first project.
@@ -55,33 +104,60 @@ export function Home({ openSettings }) {
     return () => clearInterval(id);
   }, [busy]);
   const now = useNow(busy);
-  const stageName = (st) => (STAGES.find((s) => s[0] === st) || [, "已创建"])[1];
+  const [disk, setDisk] = useState(null);
+  useEffect(() => { api.get("/api/storage").then(setDisk).catch(() => {}); }, [list && list.length]);
+  const resume = async (e, p) => {
+    e.stopPropagation();
+    try { await api.post(`/api/projects/${encodeURIComponent(p.id)}/run/all`); toast("已加入处理队列"); loadList(); }
+    catch (err) { toast(err.message, true); }
+  };
   const card = (p) => {
     const vers = [p.created_with, ...(p.voice_versions || [])].filter((v) => v !== undefined);
     const old = ver && vers.some((v) => verOld(v, ver.version));
+    const st = cardState(p);
+    const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
     return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
       <div class="title">${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
-      <div class="dim mono">${fmt(p.duration)}　${p.lines} 句台词</div>
+      <div class="dim mono">${fmtLen(p.duration)}　${p.lines} 句台词${p.size ? `　${fmtSize(p.size)}` : ""}</div>
+      ${p.steps && html`<div class="steps" role="img" aria-label="处理步骤">${p.steps.map((s) => html`<i
+        class=${s.key === curKey ? "cur" : s.skipped ? "skip" : s.done ? "done" : s.left ? "left" : st.bad && s.key === st.at ? "bad" : ""}
+        title=${`${s.label}：${s.key === curKey ? "处理中" : s.skipped ? "未执行（本集早于此功能），可在编辑器中单独执行" : s.done ? "已完成" : s.left ? `尚有 ${s.left} 句未完成` : "未完成"}`}></i>`)}</div>`}
       ${p.job ? (() => {
         const t = jobTiming(p.job, now);
         return html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
           <div class="dim" title=${p.job.message}>${p.job.status === "queued"
             ? `排队中${p.job.wait != null ? `，约 ${fmtSpan(Math.max(0, p.job.wait - (now - p.job._at) / 1000))}后开始` : ""}`
             : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>`;
-      })() : html`<div class="row"><span class="pill ${p.stage === "rendered" ? "ok" : "blue"}">${stageName(p.stage)}</span>
+      })() : html`<div class="row"><span class=${"pill " + st.tone}>${st.label}</span>
+          ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}
+          ${p.export_dir && native() && html`<button class="btn sm ghost" onClick=${(e) => { e.stopPropagation(); native().reveal(p.export_dir); }}>打开导出文件夹</button>`}</div>
+        ${st.detail && html`<div class="hint card-detail" title=${st.full || st.detail}>${st.detail}</div>`}`}
+      ${(p.issues > 0 || p.source_missing || old) && html`<div class="row">
+        ${p.issues > 0 && html`<span class="pill warn" title="有问题标记的台词，打开本集后可用「待处理」筛选">${p.issues} 句待处理</span>`}
+        ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
         ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
+      ${p.created && html`<div class="faint card-dates mono">添加于 ${fmtWhen(p.created)}${p.updated && p.updated - p.created > 60 ? `　更新于 ${fmtWhen(p.updated)}` : ""}</div>`}
     </div>`;
   };
+  const counts = (eps) => {
+    const ps = eps.map((e) => (list || []).find((p) => p.id === e.id)).filter(Boolean);
+    const n = (f) => ps.filter(f).length;
+    return [[n((p) => p.job), "处理中"], [n((p) => !p.job && cardState(p).resume), "未完成"], [n((p) => !p.job && p.complete), "已完成"]]
+      .filter(([k]) => k).map(([k, l]) => `${l} ${k} 集`).join("，");
+  };
+  const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">
     <div class="row"><h1 class="grow">项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}
       <button class="btn primary" onClick=${() => setCreating({})}>新建项目</button></div>
     <div class="lead">将视频对白译为英文，并以原配音演员的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
     <${SetupCheck} openSettings=${openSettings}/>
+    ${disk && used > 0 && html`<div class=${"hint" + (disk.free < LOW_DISK ? " warn-text" : "")}>
+      各集共占用 ${fmtSize(used)}，所在磁盘剩余 ${fmtSize(disk.free)}。${disk.free < LOW_DISK ? "剩余空间不足，处理一整集约需 3～4 GB，导出另需 1～2 GB。可在「项目设置」中删除不再需要的集。" : ""}</div>`}
     ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并打开第一集的视频文件即可开始。</div>`}
     ${series.map((s) => html`<div class="series">
       <div class="series-head">
         <h2>${s.name}</h2>
-        <span class="meta">${s.episodes.length} 集，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</span>
+        <span class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</span>
         <div class="grow"></div>
         <button class="btn sm" onClick=${() => setManaging(s.id)}>项目设置</button>
       </div>
@@ -179,8 +255,14 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>
 
         <div class="section-title">各集</div>
+        <div class="field-help">删除一集会移除其台词、译文、配音和导出文件，原视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode && `${e.episode}　`}${e.name}</a>
-          <span class="faint" style="flex:none;white-space:nowrap">${e.lines} 句，${verName(e.created_with)} 创建</span></div>`)}</div>
+          <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
+          <button class="btn sm ghost" onClick=${async () => {
+            if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文、配音和导出文件将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频与声音库不受影响。`)) return;
+            try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); setS(await api.get(`/api/series/${sid}`)); }
+            catch (err) { toast(err.message, true); }
+          }}>删除</button></div>`)}</div>
       </div>
       <footer>
         ${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {

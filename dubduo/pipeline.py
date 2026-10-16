@@ -3,6 +3,7 @@
 Each stage only fills in what is missing or not locked, so re-running is cheap and never
 clobbers the user's manual edits.
 """
+import os
 import queue
 import shutil
 import threading
@@ -14,6 +15,7 @@ import numpy as np
 
 from . import asr, checks, diarize, eta, fit, llm, media, mix, models, proofread, settings, songs, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
+from .paths import PROJECTS
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
 # ---------------------------------------------------------------- jobs
@@ -101,6 +103,8 @@ def _work():
     while True:
         job = _queue.get()
         job.status, job.started = "running", time.time()
+        if job.kind != "voice-line":
+            _mark(job.pid, lambda p: setattr(p, "running", {"kind": job.kind, "at": round(time.time())}))
         try:
             job.fn(job)
             job.status, job.progress = "done", 1.0
@@ -112,16 +116,26 @@ def _work():
             job.status, job.error = "error", f"{type(e).__name__}: {e}"
             job.say("处理未完成：" + job.error)
             traceback.print_exc()
+            # one line failing is reported in the editor; the home page shows what stopped episode-level work
+            err = {"kind": job.kind, "error": job.error, "at": round(time.time())} if job.kind != "voice-line" else None
+            _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
         job.finished = time.time()
+
+
+def _mark(pid, fn):
+    try:
+        update(pid, fn)
+    except FileNotFoundError:
+        pass  # project deleted while the job ran
 
 
 def _record_run(pid, kind):
     def fn(p):
         p.runs = (p.runs + [{"stage": kind, "ver": versions.stamp(), "at": round(time.time())}])[-60:]
-    try:
-        update(pid, fn)
-    except FileNotFoundError:
-        pass  # project deleted while the job ran
+        p.running = {}
+        # work succeeding again settles an earlier failure; what is still undone shows as 未完成
+        p.failed = {}
+    _mark(pid, fn)
 
 
 def demo_jobs(spec):
@@ -1045,8 +1059,71 @@ AUTO_STEPS = [("prepare", stage_prepare), ("transcribe", stage_transcribe), ("di
 def auto_plan(p: Project):
     """The steps a full run still has to do, with their expected seconds on this machine."""
     minutes = (p.duration or p.clip_dur) / 60
-    return [(name, fn, eta.expect(name, minutes)) for i, (name, fn) in enumerate(AUTO_STEPS)
-            if name in ("qc", "mix") or stage_index(p.stage) <= i]
+    gaps = missing(p)
+    # a step already passed still runs when it left lines undone (stopped mid-way, lines added later); it
+    # then only fills those in, so its time is its share of the lines
+    return [(name, fn, eta.expect(name, minutes, 1.0 if stage_index(p.stage) <= i else gaps[name] / max(gaps["lines"], 1)))
+            for i, (name, fn) in enumerate(AUTO_STEPS)
+            if name in ("qc", "mix") or stage_index(p.stage) <= i or gaps.get(name)]
+
+
+def missing(p: Project):
+    """Lines a finished step left undone (by the same rules stage_translate / stage_voice pick their work):
+    {"lines": spoken lines, "translate": n, "voice": n}."""
+    lines = [s for s in p.segments if s.src and not songs.is_song(s)]
+    return {"lines": len(lines),
+            "translate": sum(1 for s in lines if not s.tgt and not s.locked),
+            "voice": sum(1 for s in lines if s.tgt and not s.locked and not s.takes and s.mode != "original"
+                         and (p.char(s.speaker) is None or p.char(s.speaker).dub))}
+
+
+# flags that describe a line rather than a problem with it (the same list as INFO_FLAGS in web/api.js)
+INFO_FLAGS = {"short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen"}
+_cards = {}
+
+
+def card(pid):
+    """What the home page shows about an episode: when it was added and last changed, which steps are
+    done, what stopped it, what needs a look, whether the export is current, the space it takes."""
+    f = PROJECTS / pid / "project.json"
+    key = f.stat().st_mtime_ns
+    if pid in _cards and _cards[pid][0] == key:
+        return _cards[pid][1]
+    p = Project.load(pid)
+    gaps = missing(p)
+    i = stage_index(p.stage)
+    voiced = [s for s in p.segments if p.take(s) and s.mode != "original"]
+    out_dir = p.dir / "export"
+    exports = [x for x in out_dir.iterdir() if x.is_file()] if out_dir.exists() else []
+    exported_at = max((x.stat().st_mtime for x in exports), default=0.0)
+    directed = any(s.direction for s in p.segments)
+    steps = [
+        ("prepare", "分离人声", i >= 1, 0),
+        ("transcribe", "日语识别", i >= 2, 0),
+        ("diarize", "区分角色", i >= 3, 0),
+        # episodes translated before script reading existed went straight past it (and a full run won't redo it)
+        ("script", "剧本分析", i >= 4 and (directed or i >= 5), 0),
+        ("translate", "翻译", i >= 5 and not gaps["translate"], gaps["translate"] if i >= 5 else 0),
+        ("voice", "配音", i >= 6 and not gaps["voice"], gaps["voice"] if i >= 6 else 0),
+        ("qc", "回听校验", bool(voiced) and all(p.take(s).wer >= 0 for s in voiced), 0),
+        ("mix", "合成音轨", p.mixed_at > 0 and p.mixed_at >= p.edited_at, 0),
+    ]
+    size = 0
+    for root, _, files in os.walk(p.dir):
+        size += sum(os.path.getsize(os.path.join(root, n)) for n in files)
+    out = {
+        "created": p.created, "updated": f.stat().st_mtime,
+        "steps": [{"key": k, "label": l, "done": d, "left": n, "skipped": k == "script" and d and not directed} for k, l, d, n in steps],
+        "complete": all(d for _, _, d, _ in steps),
+        "issues": sum(1 for s in p.segments if any(x not in INFO_FLAGS for x in s.flags)),
+        "dubbed": gaps["lines"], "voiced": len(voiced),
+        "exported_at": exported_at, "export_dir": str(out_dir) if exports else "",
+        "export_stale": bool(exports) and p.edited_at > exported_at,
+        "source_missing": not Path(p.source).exists(),
+        "running": p.running, "failed": p.failed, "size": size,
+    }
+    _cards[pid] = (key, out)
+    return out
 
 
 def stage_all(p: Project, job: Job):

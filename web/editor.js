@@ -225,6 +225,9 @@ export function Editor({ pid }) {
     </div>
     ${active && html`<${JobBar} job=${active}/>`}
     ${!active && jobs.at(-1)?.status === "error" && html`<div class="jobbar" style="color:var(--bad)">处理未完成：${jobs.at(-1).error}</div>`}
+    ${!active && !jobs.length && (p.running?.kind || p.failed?.kind) && html`<div class="banner">
+      <span>${p.running?.kind ? "上次处理在应用关闭时尚未完成。" : `上次处理失败：${p.failed.error}`}继续处理将补全未完成的步骤和台词，已完成的部分保持不变。</span>
+      <button class="btn sm" onClick=${() => run("all")}>继续处理</button></div>`}
     ${versions && (versions.old_voice.length > 0 || versions.old_text.length > 0) && html`<div class="banner">
       <span>本集有${versions.old_voice.length ? ` ${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? ` ${versions.old_text.length} 句翻译` : ""}由 ${versions.used.filter((v) => verOld(v, versions.current)).map(verName).join("、")} 生成，当前版本为 ${verName(versions.current)}。</span>
       <button class="btn sm" onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起" : "查看更新内容"}</button>

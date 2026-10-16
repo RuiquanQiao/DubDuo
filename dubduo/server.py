@@ -3,6 +3,7 @@ import json
 import os
 import string
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
-from .paths import WEB
+from .paths import PROJECTS, WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
@@ -206,7 +207,27 @@ def projects():
     for x in out:
         j = pipeline.active_for(x["id"])
         x["job"] = j and {k: j.get(k) for k in ("status", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
+        try:
+            x.update(pipeline.card(x["id"]))
+        except Exception:
+            traceback.print_exc()  # one unreadable episode must not hide the others
+        # marked as running but no job has it: the app was closed while it ran
+        x["interrupted"] = bool(x.get("running")) and not j
+        for k in ("running", "failed"):
+            if x.get(k):
+                x[k] = {**x[k], "label": JOB_LABELS.get(x[k].get("kind"), x[k].get("kind"))}
     return out
+
+
+JOB_LABELS = {**eta.LABELS, "auto": "整集处理", "all": "整集处理", "voice-line": "单句配音"}
+
+
+@app.get("/api/storage")
+def storage():
+    """Space the episodes take and what is left on their drive (a whole episode needs about 3–4 GB)."""
+    import shutil
+    du = shutil.disk_usage(PROJECTS)
+    return {"free": du.free, "total": du.total}
 
 
 @app.post("/api/projects")
@@ -286,6 +307,8 @@ def redo(pid: str):
 def delete_project(pid: str):
     import shutil
     p = P(pid)
+    if pipeline.active_for(pid):
+        raise HTTPException(409, "本集正在处理或排队，处理结束后才能删除。")
     shutil.rmtree(p.dir)
     return {"ok": True}
 
@@ -316,6 +339,11 @@ def patch_project(pid: str, data: dict = Body(...)):
 
 def _series_json(s):
     eps = [x for x in list_projects() if x["series_id"] == s.id]
+    for x in eps:
+        try:
+            x["size"] = pipeline.card(x["id"])["size"]
+        except Exception:
+            pass
     voices = [voicelib.public(v) for v in voicelib.library() if v.get("series") == s.id]
     return s.to_json() | {"episodes": sorted(eps, key=lambda x: (x["episode"], x["created"])), "voices": voices}
 
