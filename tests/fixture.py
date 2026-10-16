@@ -190,6 +190,11 @@ def build(home):
                     "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
     (home / "workspace" / "library" / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
     (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False}), encoding="utf-8")
+    # downloaded models for 设置 › 存储空间: one in use, one optional, one no longer used (long name)
+    for mid in ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Wespeaker/wespeaker-voxceleb-gemini-DFresnet114-LM-very-long-name"):
+        m = home / ".cache" / "hf" / "hub" / ("models--" + mid.replace("/", "--")) / "blobs"
+        m.mkdir(parents=True)
+        (m / "x").write_bytes(b"0" * 2 ** 20)
     info = {"home": str(home), "videos": str(src_dir), "series": s.id}
     (home / "fixture.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
     return info

@@ -31,7 +31,7 @@ function Storage() {
     <div class="hint">各集共占用 ${fmtSize(u.episodes)}，模型 ${fmtSize(models)}，所在磁盘剩余 ${fmtSize(u.free)}。</div>
     <div class="field-help">处理过程中的中间文件会自动清理：人声与原声以无损 FLAC 保存，背景音乐分轨、导出用的临时音轨和被替换的配音版本不再保留。程序启动时和每次处理完成后自动执行。</div>
     <div class="row"><button class="btn sm" disabled=${busy} onClick=${tidy}>${busy ? "清理中…" : "立即清理"}</button></div>
-    <div class="table">${u.models.map((m) => html`<div class="row">
+    <div class="table storage-models">${u.models.map((m) => html`<div class="row">
       <span class="mono grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${m.id}>${m.id}</span>
       <span class=${"pill " + USE[m.use][1]}>${USE[m.use][0]}</span>
       <span class="faint mono" style="width:64px;text-align:right">${fmtSize(m.size)}</span>

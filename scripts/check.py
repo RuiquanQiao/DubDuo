@@ -120,7 +120,7 @@ def start_server(home):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(OUT / "cache"), PYTHONIOENCODING="utf-8",
+    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(Path(home) / ".cache"), PYTHONIOENCODING="utf-8",
                DUBDUO_CHECK_JOBS="whole_episode_s2:running,standalone_s3:queued")
     log = open(OUT / "server.log", "w", encoding="utf-8")
     proc = subprocess.Popen([PY, "-m", "dubduo", "serve", "--port", str(port)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
