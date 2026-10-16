@@ -30,7 +30,9 @@ def _home():
 def main():
     os.environ.setdefault("DUBDUO_HOME", str(_home()))
     if getattr(sys, "frozen", False):
-        # windowed exe has no console: keep a log file for diagnosing problems
+        # windowed exe has no console: keep a log file for diagnosing problems (at most ~10 MB with the previous one)
+        from .storage import rotate_log
+        rotate_log(Path(os.environ["DUBDUO_HOME"]) / "dubduo.log")
         log = open(Path(os.environ["DUBDUO_HOME"]) / "dubduo.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
         from .winproc import install

@@ -1,7 +1,43 @@
 // Settings window.
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api.js";
+import { fmtSize } from "./home.js";
 import { toast, html, Wait } from "./ui.js";
+
+// ======================================================================= Storage
+
+const USE = { in_use: ["使用中", "ok"], optional: ["可选，未使用", "blue"], unused: ["DubDuo 不使用", "warn"] };
+
+// Disk space: what episodes and models take, the downloaded models that can go (dubduo/storage.py).
+function Storage() {
+  const [u, setU] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get("/api/storage").then(setU).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!u) return null;
+  const models = u.models.reduce((n, m) => n + m.size, 0);
+  const tidy = async () => {
+    setBusy(true);
+    try { const r = await api.post("/api/storage/tidy"); toast(r.freed > 2 ** 20 ? `已释放 ${fmtSize(r.freed)}` : "没有可清理的文件"); load(); }
+    catch (e) { toast(e.message, true); }
+    setBusy(false);
+  };
+  const del = async (m) => {
+    if (!confirm(`删除模型 ${m.id}（${fmtSize(m.size)}）？${m.use === "optional" ? "之后在设置中选用时会重新下载。" : ""}`)) return;
+    try { const r = await api.del(`/api/models/${m.id}`); toast(`已释放 ${fmtSize(r.freed)}`); load(); } catch (e) { toast(e.message, true); }
+  };
+  return html`
+    <div class="section-title">存储空间</div>
+    <div class="hint">各集共占用 ${fmtSize(u.episodes)}，模型 ${fmtSize(models)}，所在磁盘剩余 ${fmtSize(u.free)}。</div>
+    <div class="field-help">处理过程中的中间文件会自动清理：人声与原声以无损 FLAC 保存，背景音乐分轨、导出用的临时音轨和被替换的配音版本不再保留。程序启动时和每次处理完成后自动执行。</div>
+    <div class="row"><button class="btn sm" disabled=${busy} onClick=${tidy}>${busy ? "清理中…" : "立即清理"}</button></div>
+    <div class="table">${u.models.map((m) => html`<div class="row">
+      <span class="mono grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title=${m.id}>${m.id}</span>
+      <span class=${"pill " + USE[m.use][1]}>${USE[m.use][0]}</span>
+      <span class="faint mono" style="width:64px;text-align:right">${fmtSize(m.size)}</span>
+      <button class="btn sm ghost" disabled=${m.use === "in_use"} title=${m.use === "in_use" ? "当前设置正在使用此模型" : "删除此模型"} onClick=${() => del(m)}>删除</button>
+    </div>`)}</div>`;
+}
 
 // ======================================================================= Settings
 
@@ -72,6 +108,7 @@ export function Settings({ onClose }) {
         <div class="section-title">AI 水印</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.watermark} onChange=${(e) => upd("watermark", e.target.checked)}/>
           在配音中嵌入人耳不可闻的 AI 水印（Meta AudioSeal），用于识别 AI 生成的声音</label>
+        <${Storage}/>
       </div>
       <footer><button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
     </div></div>`;

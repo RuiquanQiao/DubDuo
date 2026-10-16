@@ -156,6 +156,31 @@ def to_m4a(wav, dst):
     _run_to(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "160k"], dst)
 
 
+def stem(d, name):
+    """An episode's working audio ("audio" = the original soundtrack, "vocals" = separated voices):
+    <name>.flac (lossless, about half the size), or <name>.wav in episodes made before FLAC.
+    The .flac path when neither exists yet."""
+    f = Path(d) / f"{name}.flac"
+    w = Path(d) / f"{name}.wav"
+    return w if not f.exists() and w.exists() else f
+
+
+def peaks(f, per_sec=50, cache=None):
+    """Waveform envelope for the timeline (0–255 per bucket), cached as JSON next to the audio. The cache
+    outlives the audio: the music stem is only kept as this envelope."""
+    cache = Path(cache or Path(f).with_name(f"{Path(f).stem}.peaks{per_sec}.json"))
+    if cache.exists() and (not Path(f).exists() or cache.stat().st_mtime >= Path(f).stat().st_mtime):
+        return cache.read_text()
+    x = read_mono(f)
+    hop = SR // per_sec
+    n = len(x) // hop
+    env = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
+    env = (env / (env.max() + 1e-9) * 255).astype(int).tolist()
+    data = json.dumps({"per_sec": per_sec, "peaks": env})
+    write_atomic(cache, data.encode())
+    return data
+
+
 def read_mono(path, sr=SR):
     x, file_sr = sf.read(str(path), dtype="float32", always_2d=True)
     x = x.mean(axis=1)
@@ -175,8 +200,10 @@ def write(path, x, sr=SR):
 AI_TAGS = ["-metadata", "comment=English dub generated with AI voice cloning (DubDuo)", "-metadata", "encoded_by=DubDuo"]
 
 
-def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
+def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None):
     """MKV: original video + English dub track (default) + original Japanese track + subtitle tracks.
+    The video and the Japanese track are copied from the source as they are (no quality lost, no larger
+    than the source); the dub is AAC 256 kbps. orig_stream: the source's audio stream number.
     subs: list of (path, lang, title). Set burn to a subtitle path to produce an MP4 with burned subs instead."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
     if burn:
@@ -185,13 +212,13 @@ def mux_final(src, start, dur, dub_wav, orig_wav, subs, dst, burn=None):
         _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
                  "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *AI_TAGS], dst)
         return
-    args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-i", str(orig_wav)]
+    args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav)]
     for p, _, _ in subs:
         args += ["-i", str(p)]
-    args += ["-map", "0:v:0", "-map", "1:a", "-map", "2:a"]
+    args += ["-map", "0:v:0", "-map", "1:a", "-map", f"0:a:{orig_stream}"]
     for i in range(len(subs)):
-        args += ["-map", f"{i + 3}:s"]
-    args += ["-c:v", "copy", "-c:a", "flac", "-c:s", "ass" if dst.suffix == ".mkv" else "mov_text",
+        args += ["-map", f"{i + 2}:s"]
+    args += ["-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "256k", "-c:a:1", "copy", "-c:s", "ass" if dst.suffix == ".mkv" else "mov_text",
              "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English (DubDuo AI dub)",
              "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese (original)",
              "-disposition:a:0", "default", "-disposition:a:1", "0"]

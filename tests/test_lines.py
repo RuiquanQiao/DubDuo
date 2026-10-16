@@ -100,6 +100,34 @@ with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent / ".
     at = lambda f: spec[int(round(f * len(rest) / SR))]
     check(at(330) > 20 * at(220), f"in the dubbed line the Japanese voice is replaced by the English take ({at(220):.1f} vs {at(330):.1f})")
 
+    # ---- disk space: waste removed, stems converted to lossless FLAC, the dub track unchanged by it
+    import json
+    import os
+    import time
+    from dubduo import storage
+    d = Path(tmp)
+    (d / "takes").mkdir()
+    sf.write(d / "takes" / "listed.wav", tone(0.5), SR)
+    sf.write(d / "takes" / "orphan.wav", tone(0.5), SR)
+    os.utime(d / "takes" / "orphan.wav", (time.time() - 2 * 86400,) * 2)
+    sf.write(d / "takes" / "orphan_new.wav", tone(0.5), SR)  # may be a take being generated right now
+    sf.write(d / "bgm.wav", music, SR)
+    (d / "vocals.m4a").write_bytes(b"x")
+    (d / "project.json").write_text(json.dumps({"segments": [{"takes": [{"file": "takes/listed.wav"}]}]}), encoding="utf-8")
+    before = out.copy()
+    storage.tidy(d)
+    check((d / "audio.flac").exists() and (d / "vocals.flac").exists() and not (d / "audio.wav").exists() and not (d / "vocals.wav").exists(),
+          "stems are kept as FLAC")
+    check(not (d / "bgm.wav").exists() and (d / "bgm.peaks50.json").exists(), "the music stem is kept only as its waveform")
+    check(not (d / "dub.wav").exists() and not (d / "vocals.m4a").exists(), "the export's temporary track and unused previews are removed")
+    check((d / "takes" / "listed.wav").exists() and (d / "takes" / "orphan_new.wav").exists() and not (d / "takes" / "orphan.wav").exists(),
+          "take files no longer listed are removed, recent ones and listed ones kept")
+    settings.load = lambda: {**keep(), "watermark": False}
+    mix.render(p, (music + voice).mean(1), None, d / "dub.wav")
+    settings.load = keep
+    after, _ = sf.read(d / "dub.wav", dtype="float32", always_2d=True)
+    check(np.abs(after - before).max() < 1e-4, f"the dub track is the same from FLAC stems ({np.abs(after - before).max():.2e})")
+
 # ---- song lyrics: gaps inside a song are filled, clearly spoken lines are vetoed, sound-only fallback
 def sung_line(i, start, steady=0.8, notes=1.8, dur=4.0):
     return Segment(id=f"s{i}", start=start, end=start + dur, src="歌", prosody={"steady": steady, "notes": notes})

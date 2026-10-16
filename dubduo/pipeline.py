@@ -3,7 +3,6 @@
 Each stage only fills in what is missing or not locked, so re-running is cheap and never
 clobbers the user's manual edits.
 """
-import os
 import queue
 import shutil
 import threading
@@ -13,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, eta, fit, llm, media, mix, models, proofread, settings, songs, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, eta, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .paths import PROJECTS
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -106,7 +105,8 @@ def _work():
         if job.kind != "voice-line":
             _mark(job.pid, lambda p: setattr(p, "running", {"kind": job.kind, "at": round(time.time())}))
         try:
-            job.fn(job)
+            with storage.LOCK:  # storage.tidy never converts or removes a file a job is reading
+                job.fn(job)
             job.status, job.progress = "done", 1.0
             job.say("完成")
             if job.learn:
@@ -120,6 +120,10 @@ def _work():
             err = {"kind": job.kind, "error": job.error, "at": round(time.time())} if job.kind != "voice-line" else None
             _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
         job.finished = time.time()
+        try:  # what this run left behind (a failed export's dub.wav, superseded takes…)
+            storage.tidy(PROJECTS / job.pid, busy=bool(active_for(job.pid)))
+        except Exception:
+            traceback.print_exc()
 
 
 def _mark(pid, fn):
@@ -173,10 +177,13 @@ _stems = {}
 
 
 def stems(p: Project):
-    key = (p.id, (p.dir / "vocals.wav").stat().st_mtime if (p.dir / "vocals.wav").exists() else 0)
+    """(vocals, None): the separated voices, mono. The second slot is where the music stem used to be;
+    nothing uses it (the dub track starts from the original soundtrack)."""
+    f = media.stem(p.dir, "vocals")
+    key = (p.id, str(f), f.stat().st_mtime if f.exists() else 0)
     if key not in _stems:
         _stems.clear()
-        _stems[key] = (media.read_mono(p.dir / "vocals.wav"), media.read_mono(p.dir / "bgm.wav"))
+        _stems[key] = (media.read_mono(f), None)
     return _stems[key]
 
 
@@ -216,9 +223,9 @@ def _inputs(p):
 def stage_prepare(p: Project, job: Job):
     inp = _inputs(p)
     cfg = settings.load()
-    if not (p.dir / "audio.wav").exists():
+    if not media.stem(p.dir, "audio").exists():
         job.say("正在提取音轨…", 0.02)
-        media.extract_audio(p.source, p.dir / "audio.wav", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
+        media.extract_audio(p.source, p.dir / "audio.flac", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
     # Two independent chains run side by side, each about as long as the video: the preview video and
     # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
     state = {"video": 0.0, "error": None}
@@ -238,9 +245,9 @@ def stage_prepare(p: Project, job: Job):
 
     def separation():
         try:
-            if not ((p.dir / "vocals.wav").exists() and (p.dir / "bgm.wav").exists()):
+            if not media.stem(p.dir, "vocals").exists():
                 from . import separate
-                separate.run(p.dir / "audio.wav", p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: None)
+                separate.run(media.stem(p.dir, "audio"), p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: None)
                 models.release()
         except Exception as e:
             state["error"] = e
@@ -260,9 +267,8 @@ def stage_prepare(p: Project, job: Job):
     if state["error"]:
         raise state["error"]
     job.say("正在生成试听音频…", 0.92)
-    for name in ("audio", "vocals", "bgm"):
-        if not (p.dir / f"{name}.m4a").exists():
-            media.to_m4a(p.dir / f"{name}.wav", p.dir / f"{name}.m4a")
+    if not (p.dir / "audio.m4a").exists():  # the editor plays the original from this
+        media.to_m4a(media.stem(p.dir, "audio"), p.dir / "audio.m4a")
     # reference subtitles (embedded stream or external file)
     if inp.get("sub_ref_stream") is not None and not (p.dir / "ref.ass").exists():
         media.extract_subtitle(p.source, inp["sub_ref_stream"], p.dir / "ref.ass")
@@ -996,16 +1002,27 @@ def mark_misread(p: Project):
         s.flags = [f for f in s.flags if f != "misread"] + (["misread"] if bad else [])
 
 
-def stage_mix(p: Project, job: Job):
+def stage_mix(p: Project, job: Job, keep_wav=False):
+    """The dub track for the editor (dub.m4a). The full-quality WAV it is made from is only kept for an
+    export that follows right away (stage_render); it is 250 MB per episode and rebuilt in seconds."""
     vocals, bgm = stems(p)
     job.say("正在合成配音音轨…", 0.2)
     mix.render(p, vocals, bgm, p.dir / "dub.wav")
     media.to_m4a(p.dir / "dub.wav", p.dir / "dub.m4a")
+    if not keep_wav:
+        (p.dir / "dub.wav").unlink(missing_ok=True)
     update(p.id, lambda fresh: setattr(fresh, "mixed_at", time.time()))
 
 
 def stage_render(p: Project, job: Job, kind="mkv"):
-    stage_mix(p, job)
+    stage_mix(p, job, keep_wav=True)
+    try:
+        _render(p, job, kind)
+    finally:
+        (p.dir / "dub.wav").unlink(missing_ok=True)
+
+
+def _render(p: Project, job: Job, kind):
     p = Project.load(p.id)
     out = p.dir / "export"
     out.mkdir(exist_ok=True)
@@ -1015,7 +1032,7 @@ def stage_render(p: Project, job: Job, kind="mkv"):
     job.say("正在封装视频…", 0.5)
     name = slug(p.name)
     if kind in ("mkv", "all"):
-        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", p.dir / "audio.wav",
+        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", _inputs(p).get("audio_stream", 0),
                         [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], out / f"{name}.dubduo.mkv")
     if kind in ("mp4", "all"):
         job.say("正在压制双语字幕 MP4…", 0.7)
@@ -1108,9 +1125,7 @@ def card(pid):
         ("qc", "回听校验", bool(voiced) and all(p.take(s).wer >= 0 for s in voiced), 0),
         ("mix", "合成音轨", p.mixed_at > 0 and p.mixed_at >= p.edited_at, 0),
     ]
-    size = 0
-    for root, _, files in os.walk(p.dir):
-        size += sum(os.path.getsize(os.path.join(root, n)) for n in files)
+    size = storage._size(p.dir)
     out = {
         "created": p.created, "updated": f.stat().st_mtime,
         "steps": [{"key": k, "label": l, "done": d, "left": n, "skipped": k == "script" and d and not directed} for k, l, d, n in steps],

@@ -15,7 +15,7 @@ over the music/effects stem.
 """
 import numpy as np
 
-from . import fit
+from . import fit, media
 from .media import SR, read_mono, write
 
 FADE = int(0.025 * SR)
@@ -85,7 +85,7 @@ def render(project, vocals, bgm, out_path, only=None):
     from the project folder. only: optional set of segment ids to dub (others keep original).
     Returns per-line report."""
     import soundfile as sf
-    orig, _ = sf.read(str(project.dir / "audio.wav"), dtype="float32", always_2d=True)
+    orig, _ = sf.read(str(media.stem(project.dir, "audio")), dtype="float32", always_2d=True)
     n = min(len(orig), len(vocals))
     out = orig[:n]
     if out.shape[1] == 1:
@@ -104,7 +104,7 @@ def render(project, vocals, bgm, out_path, only=None):
         orig_level = _rms(vocals[a:b])
         # remove the original actor for this line, including the voice running past its edges
         lo, hi = max(int(spans[s.id][0] * SR) - FADE, 0), min(int(spans[s.id][1] * SR) + FADE, n)
-        stem = _voice(project.dir / "vocals.wav", lo, hi, sep, (a, b))
+        stem = _voice(media.stem(project.dir, "vocals"), lo, hi, sep, (a, b))
         gain = np.ones(hi - lo, dtype=np.float32)
         gain[:FADE] = np.linspace(0, 1, min(FADE, hi - lo), dtype=np.float32)[: len(gain[:FADE])]
         gain[-FADE:] = np.minimum(gain[-FADE:], np.linspace(1, 0, len(gain[-FADE:]), dtype=np.float32))
@@ -143,7 +143,7 @@ def line_preview(project, seg, vocals, bgm, pad=0.6):
     a = max(seg.start - pad, 0)
     b = seg.end + pad + 1.2
     ia, ib = int(a * SR), min(int(b * SR), len(vocals))
-    out = _stereo(project.dir / "audio.wav", ia, ib)
+    out = _stereo(media.stem(project.dir, "audio"), ia, ib)
     t = project.take(seg)
     if t and seg.mode != "original":
         from .asr import loudness, tail
@@ -152,7 +152,7 @@ def line_preview(project, seg, vocals, bgm, pad=0.6):
                     if x.start >= seg.end and not dubbed(project, x)), seg.end + TAIL)
         end = max(seg.end, a + tail(db, thr, seg.end - a, min(seg.end + TAIL, nxt) - a))
         from . import dialogue
-        stem = _voice(project.dir / "vocals.wav", ia, ib, dialogue.load(project),
+        stem = _voice(media.stem(project.dir, "vocals"), ia, ib, dialogue.load(project),
                       (int(seg.start * SR), int(seg.end * SR)))[: len(out)]
         gain = np.zeros(len(out), dtype=np.float32)
         lo, hi = int((seg.start - a) * SR), int((end - a) * SR)

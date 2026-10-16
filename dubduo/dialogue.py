@@ -23,7 +23,7 @@ import urllib.request
 
 import numpy as np
 
-from . import models, paths
+from . import media, models, paths
 from .media import SR
 
 URL = "https://zenodo.org/records/12701995/files/checkpoint-multi.ckpt?download=1"
@@ -124,14 +124,15 @@ def run(project, log=None):
         return []
     _download(log)
     data = {}
-    with sf.SoundFile(str(project.dir / "audio.wav")) as vf:  # the mix: what the model was trained on
+    with sf.SoundFile(str(media.stem(project.dir, "audio"))) as vf:  # the mix: what the model was trained on
         for a, b in spans:
             vf.seek(int(a * SR))
             x = vf.read(int((b - a) * SR), dtype="float32", always_2d=True)
-            data[f"{a:.3f}_{b:.3f}"] = speech(x).astype(np.float32)
+            # float16 keeps the error around -66 dB below the speech, inaudible once subtracted; half the space
+            data[f"{a:.3f}_{b:.3f}"] = speech(x).astype(np.float16)
     models.release()
     tmp = project.dir / "songsep.part.npz"
-    np.savez(tmp, **data)
+    np.savez_compressed(tmp, **data)
     os.replace(tmp, project.dir / "songsep.npz")
     return spans
 
@@ -145,5 +146,5 @@ def load(project):
     out = []
     for k in d.files:
         a, b = (float(v) for v in k.split("_"))
-        out.append((a, b, d[k]))
+        out.append((a, b, d[k].astype(np.float32)))
     return sorted(out, key=lambda r: r[0])

@@ -2,6 +2,7 @@
 import json
 import os
 import string
+import threading
 import time
 import traceback
 from contextlib import contextmanager
@@ -18,6 +19,17 @@ from .paths import PROJECTS, WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
+
+
+@app.on_event("startup")
+def _tidy_storage():
+    """Clear what earlier runs left on disk, in the background, after start-up has settled (storage.py)."""
+    from . import storage
+
+    def run():
+        time.sleep(15)
+        storage.tidy_all(active=lambda pid: bool(pipeline.active_for(pid)))
+    threading.Thread(target=run, daemon=True, name="dubduo-tidy").start()
 
 
 @app.middleware("http")
@@ -224,10 +236,24 @@ JOB_LABELS = {**eta.LABELS, "auto": "整集处理", "all": "整集处理", "voic
 
 @app.get("/api/storage")
 def storage():
-    """Space the episodes take and what is left on their drive (a whole episode needs about 3–4 GB)."""
-    import shutil
-    du = shutil.disk_usage(PROJECTS)
-    return {"free": du.free, "total": du.total}
+    """Space left on the drive, what the episodes take, the downloaded models (storage.py)."""
+    from . import storage as st
+    return st.usage()
+
+
+@app.post("/api/storage/tidy")
+def storage_tidy():
+    from . import storage as st
+    return {"freed": st.tidy_all(active=lambda pid: bool(pipeline.active_for(pid)))}
+
+
+@app.delete("/api/models/{mid:path}")
+def delete_model(mid: str):
+    from . import storage as st
+    try:
+        return {"freed": st.delete_model(mid)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/projects")
@@ -490,20 +516,13 @@ def project_media(pid: str, name: str):
 def peaks(pid: str, name: str, per_sec: int = 50):
     """Downsampled waveform envelope for the timeline."""
     p = P(pid)
-    f = p.dir / f"{name}.wav"
-    if not f.exists():
+    if name not in ("audio", "vocals", "bgm"):
         raise HTTPException(404)
+    f = media.stem(p.dir, name) if name != "bgm" else p.dir / "bgm.wav"
     cache = p.dir / f"{name}.peaks{per_sec}.json"
-    if cache.exists() and cache.stat().st_mtime >= f.stat().st_mtime:
-        return Response(cache.read_text(), media_type="application/json")
-    x = media.read_mono(f)
-    hop = media.SR // per_sec
-    n = len(x) // hop
-    env = np.abs(x[: n * hop]).reshape(n, hop).max(axis=1)
-    env = (env / (env.max() + 1e-9) * 255).astype(int).tolist()
-    data = json.dumps({"per_sec": per_sec, "peaks": env})
-    cache.write_text(data)
-    return Response(data, media_type="application/json")
+    if not f.exists() and not cache.exists():
+        raise HTTPException(404)
+    return Response(media.peaks(f, per_sec, cache), media_type="application/json")
 
 
 # ------------------------------------------------------------------ jobs
