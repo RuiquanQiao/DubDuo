@@ -139,7 +139,7 @@ export function Home({ openSettings }) {
         ${p.issues > 0 && html`<span class="pill warn" title="有问题标记的台词，打开本集后可用「待处理」筛选">${p.issues} 句待处理</span>`}
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
         ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
-      ${p.created && html`<div class="card-foot"><span class="faint card-dates mono">添加于 ${fmtWhen(p.created)}${p.updated && p.updated - p.created > 60 ? `　更新于 ${fmtWhen(p.updated)}` : ""}</span>
+      ${p.created && html`<div class="card-foot"><div class="faint card-dates mono"><div>添加于 ${fmtWhen(p.created)}</div>${p.updated && p.updated - p.created > 60 && html`<div>更新于 ${fmtWhen(p.updated)}</div>`}</div>
         ${p.export_dir && native() && html`<button class="btn sm ghost" title="在资源管理器中打开导出的视频" onClick=${(e) => { e.stopPropagation(); native().reveal(p.export_dir); }}>导出文件夹</button>`}</div>`}
     </div>`;
   };
