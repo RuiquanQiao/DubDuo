@@ -217,6 +217,11 @@ def projects():
     series_mod.adopt_loose()
     out = list_projects()
     for x in out:
+        # episodes added before 2026-10-17 had their name cut at 60 characters: restore it from the file name
+        stem = Path(x.get("source") or "").stem
+        if len(x["name"]) == 60 and len(stem) > 60 and stem.startswith(x["name"]):
+            update(x["id"], lambda p, n=stem: setattr(p, "name", n))
+            x["name"] = stem
         j = pipeline.active_for(x["id"])
         x["job"] = j and {k: j.get(k) for k in ("status", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
         try:

@@ -54,8 +54,41 @@ def main():
     global _window
     _window = webview.create_window("DubDuo", f"http://127.0.0.1:{port}/", width=1500, height=940, min_size=(1100, 700),
                                     background_color="#0f1115", js_api=Bridge())
+    _window.events.shown += _dark_titlebar
     webview.start(private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     server.should_exit = True
+
+
+def _dark_titlebar():
+    """Windows draws the title bar white by default, above a dark app. Ask for the dark one, coloured like
+    the app's top bar (Windows 11; Windows 10 takes the dark mode only). Found by title and process, not
+    through the Window object (see below)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
+        pid = os.getpid()
+        found = []
+
+        def each(hwnd, _):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            buf = ctypes.create_unicode_buffer(64)
+            user32.GetWindowTextW(hwnd, buf, 64)
+            if owner.value == pid and buf.value == "DubDuo" and user32.IsWindowVisible(hwnd):
+                found.append(hwnd)
+            return True
+        user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
+        for hwnd in found:
+            on = ctypes.c_int(1)
+            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 20H1)
+                if dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), 4) == 0:
+                    break
+            for attr, rgb in ((35, 0x232323), (36, 0xE6E6E6), (34, 0x383838)):  # caption, caption text, border (COLORREF)
+                c = ctypes.c_int(rgb)
+                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(c), 4)
+    except Exception as e:  # cosmetic: never stop the app
+        print("dark title bar:", e)
 
 
 # Kept at module level on purpose: pywebview walks every attribute of the js_api object to expose

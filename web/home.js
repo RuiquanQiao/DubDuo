@@ -63,12 +63,14 @@ export function cardState(p) {
     return { label: "处理失败", tone: "bad", resume: !p.complete, bad: true, at: next?.key,
       detail: `「${p.failed.label}」失败：${p.failed.error}`, full: `「${p.failed.label}」失败（${fmtWhen(p.failed.at)}）：${p.failed.error}` };
   }
-  if (!p.complete) {
-    const left = next && next.left ? `，尚有 ${next.left} 句` : "";
-    return { label: "未完成", tone: "warn", resume: true, detail: `下一步：${next ? next.label : "合成音轨"}${left}。` };
+  const left = next && next.left ? `，尚有 ${next.left} 句` : "";
+  const rest = next ? `「${next.label}」尚未完成${left}。` : "";
+  // an exported episode is 已导出 even when a later step (回听校验…) has not run: that is a note, not its state
+  if (p.exported_at) {
+    const when = `导出于 ${fmtWhen(p.exported_at)}${p.export_stale ? "，此后又有修改" : ""}。`;
+    return { label: p.export_stale ? "需重新导出" : "已导出", tone: p.export_stale ? "warn" : "ok", resume: !p.complete, detail: when + rest };
   }
-  if (p.export_stale) return { label: "需重新导出", tone: "warn", detail: `导出于 ${fmtWhen(p.exported_at)}，此后又有修改。` };
-  if (p.exported_at) return { label: "已导出", tone: "ok", detail: `导出于 ${fmtWhen(p.exported_at)}。` };
+  if (!p.complete) return { label: "未完成", tone: "warn", resume: true, detail: `下一步：${next ? next.label : "合成音轨"}${left}。` };
   return { label: "已完成", tone: "ok", detail: "可在编辑器中试看并导出视频。" };
 }
 
@@ -117,11 +119,13 @@ export function Home({ openSettings }) {
     const st = cardState(p);
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
     return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
-      <div class="title">${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
+      <div class="title" title=${(p.episode ? p.episode + " " : "") + p.name}>${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
       <div class="dim mono">${fmtLen(p.duration)}　${p.lines} 句台词${p.size ? `　${fmtSize(p.size)}` : ""}</div>
-      ${p.steps && html`<div class="steps" role="img" aria-label="处理步骤">${p.steps.map((s) => html`<i
+      ${p.steps && html`<div class="steps-row">
+        <div class="steps" role="img" aria-label="处理步骤">${p.steps.map((s) => html`<i
         class=${s.key === curKey ? "cur" : s.skipped ? "skip" : s.done ? "done" : s.left ? "left" : st.bad && s.key === st.at ? "bad" : ""}
-        title=${`${s.label}：${s.key === curKey ? "处理中" : s.skipped ? "未执行（本集早于此功能），可在编辑器中单独执行" : s.done ? "已完成" : s.left ? `尚有 ${s.left} 句未完成` : "未完成"}`}></i>`)}</div>`}
+        title=${`${s.label}：${s.key === curKey ? "处理中" : s.skipped ? "未执行（本集早于此功能），可在编辑器中单独执行" : s.done ? "已完成" : s.left ? `尚有 ${s.left} 句未完成` : "未完成"}`}></i>`)}</div>
+        <span class="faint mono" title="已完成的处理步骤，悬停在色块上可查看每一步">${p.steps.filter((s) => s.done).length}/${p.steps.length} 步</span></div>`}
       ${p.job ? (() => {
         const t = jobTiming(p.job, now);
         return html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
@@ -337,7 +341,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       const subs = subSources(i);
       const ja = subs.find((s) => s.langs[0] === "ja") || subs.find((s) => s.langs.includes("ja"));
       const ref = subs.find((s) => s.langs[0] === "en") || subs.find((s) => s.langs.includes("zh"));
-      setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, "").slice(0, 60), ref: ref ? ref.key : "",
+      setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, ""), ref: ref ? ref.key : "",
         audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja ? ja.key : "",
         new_series: f.new_series || i.title_guess || "", episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));

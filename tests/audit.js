@@ -6,6 +6,7 @@
 //   page       the whole page is wider than the window
 //   overlap    two controls (buttons, inputs, pills …) cover each other
 //   cramped    a main editor region got too small to use
+//   float-scrollbar  a page-wide scroll area's scrollbar is not at the edge of its region
 (() => {
   const TOL = 2;
   const HSCROLL_OK = ".tl-scroll, .fs";              // meant to scroll sideways
@@ -56,6 +57,13 @@
     // clipped text / content
     if (hides(s) && !scrolls(s, "x") && !["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) && el.scrollWidth > el.clientWidth + TOL + 2 && s.textOverflow !== "ellipsis" && !el.matches(CLIP_OK) && !el.closest(".tl-canvas"))
       add("clipped", el, `${el.scrollWidth - el.clientWidth}px hidden`);
+    // a scroll area narrower than the region it sits in: its scrollbar floats in the middle of the window
+    // (2026-10-17: the home page scrolled its centred column, the bar sat 330px from the window's edge)
+    if (scrolls(s, "y") && el.scrollHeight > el.clientHeight + TOL && el.parentElement && el.parentElement !== document.body) {
+      const r = el.getBoundingClientRect(), pr = el.parentElement.getBoundingClientRect();
+      if (pr.right - r.right > 24 && pr.width > innerWidth * 0.6)
+        add("float-scrollbar", el, `scrollbar ${Math.round(pr.right - r.right)}px left of its region's edge`);
+    }
     // unexpected sideways scrolling
     if (scrolls(s, "x") && el.scrollWidth > el.clientWidth + TOL && !el.matches(HSCROLL_OK) && !["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
       add("hscroll", el, `${el.scrollWidth - el.clientWidth}px`);

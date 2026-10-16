@@ -30,7 +30,7 @@ function App() {
       <${SystemBadge}/>
       <button class="btn ghost" onClick=${() => setShowSettings(true)}>设置</button>
     </div>
-    ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<${Home} openSettings=${() => setShowSettings(true)} key=${showSettings}/>`}
+    ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<div class="page"><${Home} openSettings=${() => setShowSettings(true)} key=${showSettings}/></div>`}
     ${showSettings && html`<${Settings} onClose=${() => setShowSettings(false)}/>`}
     <${Toast}/>
   `;
