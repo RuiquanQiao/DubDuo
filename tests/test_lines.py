@@ -65,6 +65,41 @@ p.segments = [line, Segment(id="k", start=1.9, end=2.5, speaker="c", src="…", 
 span = mix.mute_spans(p, v)["l"]
 check(span[1] <= 1.9 + 1e-6, f"muting stops where a kept-original line starts: {span}")
 
+# ---- the dub track is the original (stereo, every sample) except where a line is dubbed
+import tempfile  # noqa: E402
+
+import soundfile as sf  # noqa: E402
+
+from dubduo import settings  # noqa: E402
+
+with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent / ".cache") as tmp:
+    class P(Project):
+        @property
+        def dir(self):
+            return Path(tmp)
+    rng = np.random.default_rng(0)
+    music = (0.1 * rng.standard_normal((6 * SR, 2))).astype(np.float32)  # wide stereo music
+    voice = np.zeros((6 * SR, 2), dtype=np.float32)
+    voice[SR:2 * SR] = tone(1.0)[:, None]
+    sf.write(Path(tmp) / "audio.wav", music + voice, SR)
+    sf.write(Path(tmp) / "vocals.wav", voice, SR)
+    sf.write(Path(tmp) / "take.wav", tone(0.8, f=330), SR)
+    p = P(id="t", name="t", source="")
+    p.characters = [Character(id="c", name="A", color="#fff")]
+    p.segments = [Segment(id="l", start=1.0, end=2.0, speaker="c", src="x", tgt="Hi", take_id="t1",
+                          takes=[Take(id="t1", file="take.wav", text="Hi", duration=0.8, mode="performance")])]
+    keep = settings.load
+    settings.load = lambda: {**keep(), "watermark": False}
+    mix.render(p, (music + voice).mean(1), None, Path(tmp) / "dub.wav")
+    settings.load = keep
+    out, _ = sf.read(Path(tmp) / "dub.wav", dtype="float32", always_2d=True)
+    check(out.shape[1] == 2, "the dub track is stereo")
+    check(np.abs(out[3 * SR:] - (music + voice)[3 * SR:]).max() < 1e-4, "outside the dubbed line the track is the original")
+    rest = (out - music)[int(1.2 * SR):int(1.7 * SR)].mean(1)  # what is left on top of the music in the line
+    spec = np.abs(np.fft.rfft(rest))
+    at = lambda f: spec[int(round(f * len(rest) / SR))]
+    check(at(330) > 20 * at(220), f"in the dubbed line the Japanese voice is replaced by the English take ({at(220):.1f} vs {at(330):.1f})")
+
 # ---- song lyrics: gaps inside a song are filled, clearly spoken lines are vetoed, sound-only fallback
 def sung_line(i, start, steady=0.8, notes=1.8, dur=4.0):
     return Segment(id=f"s{i}", start=start, end=start + dur, src="歌", prosody={"steady": steady, "notes": notes})

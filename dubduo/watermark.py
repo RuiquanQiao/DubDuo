@@ -46,11 +46,21 @@ def apply(wav, sr):
         with torch.no_grad():
             wm = gen.get_watermark(torch.from_numpy(x16)[None, None].to(dev), WM_SR)[0, 0].float().cpu().numpy()
         wm = librosa.resample(wm, orig_sr=WM_SR, target_sr=sr)[: len(part)]
-        out[a:a + len(wm)] += wm
+        out[a:a + len(wm)] += wm * _active(part, sr)[: len(wm)]
     if dev == "cuda":
         gen.to("cpu")
         torch.cuda.empty_cache()
     return out
+
+
+def _active(x, sr, pad=0.1):
+    """1 where the English take is sounding (± pad, with soft edges), 0 elsewhere: the mark goes on the
+    dubbed speech only, so music and kept-original passages stay identical to the source."""
+    from scipy.ndimage import maximum_filter1d, uniform_filter1d
+    k = max(int(pad * sr), 1)
+    on = maximum_filter1d((np.abs(x) > 1e-4).astype(np.float32), size=2 * k)
+    ramp = uniform_filter1d(on, size=k)
+    return np.clip(ramp, 0.0, 1.0)
 
 
 def detect(wav, sr):
