@@ -752,8 +752,8 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
 
 @app.get("/api/projects/{pid}/segments/{sid}/curve")
 def line_curve(pid: str, sid: str):
-    """The emotion curve of the original line and of the selected take, for the chart in the line panel.
-    Arrays over normalised time; the take's curve is shown by shape (its median aligned to the original's)."""
+    """The emotion curve of the original line, for the chart in the line panel (arrays over normalised time).
+    The take's curve is not drawn next to it: the English is not meant to follow the Japanese contour."""
     from . import emotion
     p = P(pid)
     s = p.seg(sid)
@@ -764,16 +764,9 @@ def line_curve(pid: str, sid: str):
             a = a[np.linspace(0, len(a) - 1, n).astype(int)]
         return [None if not np.isfinite(x) else round(float(x), 2) for x in a]
     c = emotion.load_curves(p).get(sid)
-    out = {"emotion": s.emotion, "describe": emotion.describe(s.emotion, "zh"), "orig": None, "take": None}
+    out = {"emotion": s.emotion, "describe": emotion.describe(s.emotion, "zh"), "orig": None}
     if c is not None:
         out["orig"] = {"A": thin(c[0]), "pitch": thin(c[1]), "loud": thin(c[2])}
-    t = p.take(s)
-    if t and c is not None and (p.dir / t.file).exists():
-        f = emotion.frames(media.read_mono(p.dir / t.file))
-        tc = emotion.curve(f, None) if f else None
-        if tc:
-            A = tc[1] - np.median(tc[1]) + float(np.nanmedian(c[0]))
-            out["take"] = {"A": thin(A)}
     return out
 
 

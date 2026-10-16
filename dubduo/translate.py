@@ -99,9 +99,9 @@ Hard rules:
 - A line may come with "acting" (emotion, delivery, who it is said to) from the voice director. Word and punctuate it so
   an actor would naturally deliver it that way: short and clipped when shouting or in pain, trailing off ("…") when
   hesitant, "!" only when the voice is actually raised. The voice is generated from your text, so punctuation matters.
-- When the original actor stresses a word, put the English word carrying that meaning where English puts its stress:
-  at the end of the phrase ("In that case… no merging!"), so the line peaks where the original peaks. When the original
-  builds up toward the end, keep the strongest words last; when it breaks off, end the English abruptly too ("—").
+- "the original actor" says what was measured in the Japanese performance (stress, build-up, breaking off…). Use it to
+  understand what the line means to the character in this moment, then write what an English actor would say to carry
+  the same nuance. English word order differs: do not copy where the Japanese puts its stress or rise.
 
 Characters in this scene:
 {chars}

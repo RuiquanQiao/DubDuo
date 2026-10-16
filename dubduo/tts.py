@@ -10,8 +10,9 @@ whatever the reference audio sounds like):
 2. The character sample before it: the cleanest clips (from other episodes of the series too when
    the character barely speaks here, voicelib.py). Picking it by emotion was measured to hurt.
 3. The text: translation words and punctuates the line by the script reading's emotion/delivery.
-4. Every take is measured (prosody.py) and compared with the original line; when retrying, the take
-   that sounds like the character AND is delivered most like the original wins.
+Takes are NOT picked by how closely their pitch/loudness follow the original: English word order differs,
+so fitting the Japanese contour is the wrong target (docs/vision.md §6). Retries only guard against
+accidents: a voice that is not the character's, a take that runs away.
 
 Every generation becomes a new Take; old takes are kept so the user can compare and pick.
 """
@@ -24,13 +25,8 @@ from .project import Take, new_id
 
 TOKENS_PER_SEC = 12  # Qwen3-TTS 12 Hz codec
 GOOD_SIM = 0.5       # voiceprint similarity considered "sounds like the character"
-# prosody distance above which a take is retried for delivery. Matched take/original pairs average ≈1.6
-# and random pairs ≈1.9 (AoT, 241 lines), so only clearly-off takes cost an extra generation.
-GOOD_EMO = 2.0
-EMO_WEIGHT = 0.12    # how much a worse delivery costs against voice similarity when picking among retries
 RETRIES = 2
-RETRIES_KEEN = 4     # turning points and strongly emotional lines (emotion.importance)
-FLOOR = 0.3          # voice similarity below this: not the character any more (flagged "voice_off")
+FLOOR = 0.3         # voice similarity below this: not the character any more (flagged "voice_off")
 OWN_MIN_SEC = 8.0    # below this much clean audio in the episode, the timbre also uses other episodes' clips
 
 
@@ -160,24 +156,13 @@ class VoiceBank:
             self._take_base[char.id] = prosody.baseline(feats)
         return self._take_base[char.id] or self.base.get(char.id)
 
-    def judge(self, char, seg, wav):
-        """(features, arousal, distance to the original's delivery) of a generated take."""
+    def judge(self, char, wav):
+        """(features, arousal) of a generated take: how worked-up it is against the character's other takes,
+        only used to warn when a strongly emotional line came out flat (pipeline.mark_emotion)."""
         f = prosody.features(wav)
         if not f:
-            return {}, None, None
-        rel_t = prosody.relative(f, self.take_base(char))
-        if not seg.prosody:
-            seg.prosody = prosody.features(self.clip(seg)) or {"none": True}
-        rel_o = prosody.relative(seg.prosody, self.base.get(char.id)) if "pitch" in seg.prosody else None
-        return f, prosody.arousal(rel_t), prosody.distance(rel_o, rel_t)
-
-
-def emotional(seg, bank):
-    """Is delivery worth checking for this line? (calm lines: any take that sounds like the character is fine)"""
-    from . import script
-    d = seg.direction or {}
-    a = script.line_arousal(seg, bank.base) if seg.prosody else None
-    return d.get("intensity", 0) >= 2 or d.get("delivery", "normal") not in ("normal", "") or (a is not None and abs(a) >= 0.7)
+            return {}, None
+        return f, prosody.arousal(prosody.relative(f, self.take_base(char)))
 
 
 def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed=None):
@@ -216,22 +201,16 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         return _resample(wavs[0], sr, SR)
 
     # Sampling is random and some draws drift away from the character's voice (seen as voiceprint
-    # similarity collapsing to ~0.1) or come out flat. Generate, score, retry a couple of times; keep the best.
-    check_emo = emotional(seg, bank)
+    # similarity collapsing to ~0.1). Generate, retry a couple of times; keep the one most like the character.
     longest = max(seg.dur * 1.3, *_expected(text))
     best = None
 
     def score(wav, kind):
         sim = voiceprint.cos(voiceprint.embed(wav, SR), bank.centroid[char.id]) if char.id in bank.centroid else 0.0
-        feats, aro, dist = bank.judge(char, seg, wav)
-        return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "dist": dist,
-                "score": sim - (EMO_WEIGHT * dist if check_emo and dist is not None else 0.0)}
+        feats, aro = bank.judge(char, wav)
+        return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "score": sim}
 
-    # where the delivery matters most (a turning point in the scene, a strongly worked-up line, a voice that
-    # cracks) more draws are made to choose from; calm lines stop at the first good one
-    from . import emotion
-    keen = emotion.importance(seg.emotion) >= 1.0
-    for attempt in range(1 + (RETRIES_KEEN if keen else RETRIES)):
+    for attempt in range(1 + RETRIES):
         kind = mode
         wav = _trim(run(kind))
         if kind == "performance" and len(wav) / SR > longest:
@@ -241,9 +220,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         cur = score(wav, kind)
         if best is None or cur["score"] > best["score"]:
             best = cur
-        good_voice = cur["sim"] >= GOOD_SIM
-        good_emo = not check_emo or cur["dist"] is None or cur["dist"] <= (GOOD_EMO * 0.75 if keen else GOOD_EMO)
-        if (good_voice and good_emo) or seg.dur < 0.8:
+        if cur["sim"] >= GOOD_SIM or seg.dur < 0.8:
             break
     if best["kind"] == "performance" and best["sim"] < FLOOR and len(best["wav"]) / SR >= 0.8:
         # every performance draw lost the character's voice (a scream copied from the original): the plain
@@ -253,7 +230,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
             best = cur
     take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, duration=len(best["wav"]) / SR, mode=best["kind"],
                 perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(),
-                emo_dist=-1.0 if best["dist"] is None else best["dist"], arousal=best["aro"], prosody=best["feats"])
+                arousal=best["aro"], prosody=best["feats"])
     (project.dir / "takes").mkdir(exist_ok=True)
     write(project.dir / take.file, best["wav"])
     seg.takes.append(take)

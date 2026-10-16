@@ -30,7 +30,6 @@ class Take:
     speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)
     heard: str = ""           # what an English ASR heard in this take (qc.py)
     wer: float = -1.0         # word error rate of `heard` vs `text`; -1 = not checked
-    emo_dist: float = -1.0    # how differently it is delivered from the original line (prosody.py); -1 = not measured
     arousal: Optional[float] = None  # how worked up the take sounds vs the character's other takes (prosody.arousal)
     prosody: dict = field(default_factory=dict)
     ver: str = ""             # DubDuo version that generated it ("" = before versions were recorded → 0.1.0)

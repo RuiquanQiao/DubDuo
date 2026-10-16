@@ -150,7 +150,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         </div>
         <div class="grow"></div>
         <button class="btn primary" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined)}>${take ? "重新配音" : "生成配音"}</button>
-        <button class="btn" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined, 3)} title="生成 3 个版本，自动选出最接近原句的一个">生成 3 个</button>
+        <button class="btn" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined, 3)} title="生成 3 个版本，自动选出音色最像角色的一个，其余保留可试听比较">生成 3 个</button>
       </div>
       <div class="hint">「音色与情绪」以本句日文原声作为表演参考，喊叫、哽咽和耳语会随之保留。若生成的声音与角色不符，请改用「仅音色」。</div>
       <label class="field">情绪参考
@@ -160,7 +160,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         </select></label>`}
       ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听校验识别为「${take.heard}」，与台词不一致。可生成多个版本择优，或简化台词。</div>`}
       ${seg.flags.includes("voice_off") && take && html`<div class="hint" style="color:var(--warn)">此版本与角色音色的相似度为 ${Math.round(take.similarity * 100)}%，听起来不像该角色（常见于模仿原句的嘶喊）。可重新生成，或将配音方式改为「仅音色」。</div>`}
-      ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句情绪强烈，此版本明显平淡。可生成多个版本（自动选出情绪最接近的），或在「情绪参考」中改用一句同样强烈的台词。</div>`}
+      ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句情绪强烈，此版本明显平淡。可重新生成，或在「情绪参考」中改用一句同样强烈的台词。</div>`}
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
@@ -250,8 +250,8 @@ export function Direction({ p, seg, patchSeg, arousal }) {
 }
 
 // The emotion of the original line as a curve over the line (how worked up, against this character's usual
-// voice), the Japanese under it, and the selected take's curve by shape: where the original rises, peaks,
-// breaks off, and whether the English follows.
+// voice) with the Japanese under it: where the original rises, peaks, breaks off. It helps understanding the
+// performance; the English take is not drawn against it, since it is not meant to copy the Japanese contour.
 export function EmotionCurve({ base, seg }) {
   const [c, setC] = useState(null);
   useEffect(() => {
@@ -259,7 +259,7 @@ export function EmotionCurve({ base, seg }) {
     let gone = false;
     api.get(`${base}/segments/${seg.id}/curve`).then((r) => !gone && setC(r)).catch(() => {});
     return () => { gone = true; };
-  }, [seg.id, seg.take_id, (seg.emotion || {}).level]);
+  }, [seg.id, (seg.emotion || {}).level]);
   if (!c || !c.orig) return null;
   const W = 600, H = 96, LO = -3, HI = 4;
   const y = (v) => H - 14 - ((Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO)) * (H - 22);
@@ -281,10 +281,9 @@ export function EmotionCurve({ base, seg }) {
   const e = c.emotion || {};
   const fmt = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
   return html`<div class="box">
-    <h4>情绪曲线 <span class="faint">原声（实线）与当前配音（虚线），0 为该角色的平常状态</span></h4>
-    <svg class="emo-curve" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="情绪曲线">
+    <h4>原声情绪曲线 <span class="faint">0 为该角色的平常状态</span></h4>
+    <svg class="emo-curve" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="原声情绪曲线">
       <line x1="0" x2=${W} y1=${y(0)} y2=${y(0)} class="emo-zero"/>
-      ${c.take && html`<path d=${path(c.take.A)} class="emo-take"/>`}
       <path d=${path(c.orig.A)} class="emo-orig"/>
       ${(e.peaks || []).filter((pk) => pk[2] >= 0.8).map((pk) => html`<line x1=${((pk[0] + 1) / 2) * W} x2=${((pk[0] + 1) / 2) * W} y1=${y(pk[1]) - 7} y2=${y(pk[1]) + 7} class="emo-peak"/>`)}
     </svg>

@@ -102,7 +102,7 @@ def build(home):
                 for t in range(3 if i % 2 == 0 else 1):
                     tk = Take(id=f"t{i}_{t}", file=f"takes/s{i}_{t}.wav", text=seg.tgt, duration=step * (0.7 + 0.3 * t), mode="performance" if t % 2 == 0 else "timbre",
                               similarity=0.4 + 0.1 * t, speaker=seg.speaker, heard="something completely different " * 2, wer=0.6 if t == 0 else 0.1,
-                              emo_dist=1.5, arousal=(-1.5 if t == 0 else 0.3), prosody={"pitch": 30.0, "range": 4.0, "bright": 0.5, "loud": -20},
+                              arousal=(-1.5 if t == 0 else 0.3), prosody={"pitch": 30.0, "range": 4.0, "bright": 0.5, "loud": -20},
                               ver="" if t == 0 else "0.2.0+abc1234")
                     seg.takes.append(tk)
                 seg.take_id = seg.takes[-1].id

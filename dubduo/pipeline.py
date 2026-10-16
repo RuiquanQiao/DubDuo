@@ -960,7 +960,6 @@ def measure_takes(p: Project, job=None):
                 if t and feats[s.id][1]:
                     t.prosody = feats[s.id][1]
         # arousal needs every take of the character measured first (their baseline)
-        bases = script.baselines(fresh)
         tb = {}
         for s in fresh.segments:
             t = fresh.take(s)
@@ -970,11 +969,7 @@ def measure_takes(p: Project, job=None):
         for s in fresh.segments:
             t = fresh.take(s)
             if s.id in feats and t and t.prosody and tb.get(s.speaker):
-                rel_t = prosody.relative(t.prosody, tb[s.speaker])
-                t.arousal = prosody.arousal(rel_t)
-                if s.prosody and "pitch" in s.prosody and bases.get(s.speaker):
-                    d = prosody.distance(prosody.relative(s.prosody, bases[s.speaker]), rel_t)
-                    t.emo_dist = -1.0 if d is None else d
+                t.arousal = prosody.arousal(prosody.relative(t.prosody, tb[s.speaker]))
         mark_emotion(fresh)
     update(p.id, commit)
 

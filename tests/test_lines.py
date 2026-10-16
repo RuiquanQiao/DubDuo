@@ -219,8 +219,6 @@ xs, slope, nu = emotion.smooth([0, 3, 6, 9, 12, 15], [0.0, 0.1, -0.1, 0.0, 2.5, 
 check(nu[4] > 2 and abs(nu[2]) < 1 and xs[5] > xs[1], f"an outburst after calm lines is a turning point: {np.round(nu, 2)}")
 xs, _, nu = emotion.smooth([0, 3, 100], [0.0, 0.0, 2.5])
 check(abs(nu[2]) < 1.5, f"after a long gap (new scene) a different level is not a surprise: {np.round(nu, 2)}")
-check(emotion.importance({"turn": 2.5, "level": 0.2}) >= 1 and emotion.importance({"turn": 0.3, "level": 0.2}) < 1,
-      "turning points get more takes to choose from")
 check(emotion.sentence_type("いいのかい?") == "q" and emotion.sentence_type("同化はなし！") == "s", "questions are told from statements")
 
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

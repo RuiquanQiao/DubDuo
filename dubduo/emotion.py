@@ -330,15 +330,6 @@ def load_curves(project):
     return {k: d[k].astype(np.float32) for k in d.files}
 
 
-# ---------------------------------------------------------------- generation
-
-def importance(e):
-    """How much the delivery of this line matters: a turning point or a strong state."""
-    if not e:
-        return 0.0
-    return max(abs(e.get("turn", 0)) / 2.0, abs(e.get("level", 0)) / 1.5, (e.get("breaks", 0) > 0) * 0.8)
-
-
 # ---------------------------------------------------------------- words
 
 def describe(e, lang="en"):
