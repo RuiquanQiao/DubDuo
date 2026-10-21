@@ -9,14 +9,24 @@ export const html = htm.bind(h);
 export const Logo = () => html`<svg viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/><circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg>`;
 
 export let toastSet = () => {};
-export const toast = (msg, err = false) => toastSet({ msg, err, t: Date.now() });
+// actions: [{label, fn}] buttons under the message (it then stays longer)
+export const toast = (msg, err = false, actions = []) => toastSet({ msg, err, actions, t: Date.now() });
 
 export function Toast() {
   const [t, set] = useState(null);
   toastSet = set;
-  useEffect(() => { if (t) { const id = setTimeout(() => set(null), t.err ? 7000 : 3000); return () => clearTimeout(id); } }, [t]);
-  return t && html`<div class=${"toast" + (t.err ? " err" : "")} onClick=${() => set(null)}>${t.msg}</div>`;
+  useEffect(() => { if (t) { const id = setTimeout(() => set(null), t.actions?.length ? 15000 : t.err ? 7000 : 3000); return () => clearTimeout(id); } }, [t]);
+  return t && html`<div class=${"toast" + (t.err ? " err" : "")} onClick=${() => set(null)}>${t.msg}
+    ${t.actions?.length > 0 && html`<div class="row toast-actions">${t.actions.map((a) => html`<button class="btn sm" onClick=${a.fn}>${a.label}</button>`)}</div>`}</div>`;
 }
+
+// ======================================================================= exported videos
+
+export const KIND_LABEL = { mkv: "MKV", mp4: "MP4" };
+
+// play / show in folder for an exported video; a download link where there is no desktop window (Docker)
+export function openExport(base, f) { native() ? native().open(f.path) : window.open(`${base}/exports/${f.kind}?v=${f.at}`); }
+export function revealExport(f) { native() && native().reveal(f.path); }
 
 export const STAGES = [
   ["separated", "分离人声", "prepare"],

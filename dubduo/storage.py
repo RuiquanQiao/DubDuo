@@ -7,11 +7,11 @@ What an episode keeps (everything else is removed by tidy()):
 - video.mp4    the editor's preview video; audio.m4a / dub.m4a for playback
 - songsep.npz  speech separated from songs (float16, compressed)
 - takes/       the generated takes still listed in project.json (at most 8 per line)
-- export/      what the user exported
+Exported videos are not here: they go to the export folder the user chose (exports.py).
 
 Removed or never written:
 - the music stem (bgm): the dub track starts from the original soundtrack; only its waveform is kept
-- dub.wav: rebuilt in seconds for each export, deleted right after
+- dub.wav and render.part/ (the subtitle files muxed into an export): made for each export, deleted right after
 - unused previews (vocals.m4a, bgm.m4a), leftovers of interrupted writes (*.part.*), take files no
   longer listed (beyond the last 8 versions of a line, deleted lines)
 Episodes from before this (WAV stems) are converted to FLAC when idle: lossless, about half the size.
@@ -50,6 +50,7 @@ def tidy(project_dir, busy=False):
             _rm(d / n)
         if not busy:
             shutil.rmtree(d / "separate.part", ignore_errors=True)
+            shutil.rmtree(d / "render.part", ignore_errors=True)
             _rm(d / "dub.wav")
             bgm = d / "bgm.wav"
             if bgm.exists():
@@ -89,7 +90,7 @@ def usage():
     """{free, total, episodes, models: [...]}: bytes, for the settings page."""
     du = shutil.disk_usage(paths.PROJECTS if paths.PROJECTS.exists() else paths.ROOT)
     episodes = sum(_size(d) for d in paths.PROJECTS.glob("*/")) if paths.PROJECTS.exists() else 0
-    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models()}
+    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models(), "projects": str(paths.PROJECTS)}
 
 
 def _in_use():

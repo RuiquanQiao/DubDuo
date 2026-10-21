@@ -106,8 +106,23 @@ class Bridge:
         r = _window.create_file_dialog(webview.FileDialog.OPEN, file_types=types)
         return r[0] if r else ""
 
+    def pick_folder(self, start=""):
+        import webview
+        r = _window.create_file_dialog(webview.FileDialog.FOLDER, directory=start if start and os.path.isdir(start) else "")
+        return r[0] if r else ""
+
     def reveal(self, path):
-        os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
+        """A folder opens; a file is shown selected in its folder."""
+        if os.path.isfile(path):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            os.startfile(path)
+        return True
+
+    def open(self, path):
+        """Open a file with its default program (an exported video: the user's player)."""
+        os.startfile(path)
         return True
 
 

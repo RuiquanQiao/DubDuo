@@ -122,6 +122,7 @@ class Project:
     checked: dict = field(default_factory=dict)  # {"recover"|"songs"|"split": version}: line checks this episode went through
     running: dict = field(default_factory=dict)  # {kind, at} while a job works on it; left behind = the app closed mid-run
     failed: dict = field(default_factory=dict)   # {kind, error, at} of the last job that failed, until one of that kind succeeds
+    exports: list = field(default_factory=list)  # [{kind, path, at, sig}] the exported videos (exports.py)
 
     # ---------- helpers ----------
     @property

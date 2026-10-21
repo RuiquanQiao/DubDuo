@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, eta, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, eta, exports, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .paths import PROJECTS
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -1015,34 +1015,51 @@ def stage_mix(p: Project, job: Job, keep_wav=False):
 
 
 def stage_render(p: Project, job: Job, kind="mkv"):
+    """kind: "mkv", "mp4", or both ("all", or a list). The videos go to the export folder (exports.py);
+    the dub track and subtitle files they are made from are temporary."""
+    kinds = [k for k in exports.KINDS if kind == "all" or k == kind or (isinstance(kind, list) and k in kind)] or ["mkv"]
+    if not Path(p.source).exists():
+        raise RuntimeError(f"找不到原视频：{p.source}。导出需要原视频，请将其放回原处。")
     stage_mix(p, job, keep_wav=True)
+    tmp = p.dir / "render.part"
     try:
-        _render(p, job, kind)
+        _render(p, job, kinds, tmp)
     finally:
         (p.dir / "dub.wav").unlink(missing_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _render(p: Project, job: Job, kind):
+def _render(p: Project, job: Job, kinds, tmp):
     p = Project.load(p.id)
-    out = p.dir / "export"
-    out.mkdir(exist_ok=True)
-    en = subtitles.export(p, out / "en.ass", "tgt")
-    ja = subtitles.export(p, out / "ja.ass", "src")
-    both = subtitles.export(p, out / "bilingual.ass", "both")
-    job.say("正在封装视频…", 0.5)
-    name = slug(p.name)
-    if kind in ("mkv", "all"):
-        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", _inputs(p).get("audio_stream", 0),
-                        [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], out / f"{name}.dubduo.mkv")
-    if kind in ("mp4", "all"):
-        job.say("正在压制双语字幕 MP4…", 0.7)
-        media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], out / f"{name}.dubduo.mp4", burn=both)
-    update(p.id, lambda fresh: setattr(fresh, "stage", "rendered"))
-    job.say(f"已导出至 {out}")
+    sig, at = exports.signature(p), time.time()
+    tmp.mkdir(exist_ok=True)
+    en = subtitles.export(p, tmp / "en.ass", "tgt")
+    ja = subtitles.export(p, tmp / "ja.ass", "src")
+    both = subtitles.export(p, tmp / "bilingual.ass", "both")
+    exports.folder().mkdir(parents=True, exist_ok=True)
+    made = []
+    for i, kind in enumerate(kinds):
+        dst = exports.target(p, kind)
+        if kind == "mkv":
+            job.say("正在封装 MKV…", 0.5)
+            media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", _inputs(p).get("audio_stream", 0),
+                            [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], dst)
+        else:
+            job.say("正在压制双语字幕 MP4…", 0.5 + 0.4 * i / len(kinds))
+            media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], dst, burn=both)
+        made.append((kind, dst))
+
+    def done(fresh):
+        fresh.stage = "rendered"
+        for kind, dst in made:
+            exports.record(fresh, kind, dst, sig, at)
+    update(p.id, done)
+    where = "、".join(str(d) for _, d in made)
+    job.say(f"已导出：{where}")
     if p.series_id:
         job.say("正在将角色声音存入声音库…", 0.95)
         n = sync_library(Project.load(p.id), job)
-        job.say(f"已导出至 {out}；{n} 个角色已存入声音库")
+        job.say(f"已导出：{where}；{n} 个角色已存入声音库")
 
 
 def sync_library(p: Project, job=None):
@@ -1104,15 +1121,14 @@ def card(pid):
     done, what stopped it, what needs a look, whether the export is current, the space it takes."""
     f = PROJECTS / pid / "project.json"
     key = f.stat().st_mtime_ns
-    if pid in _cards and _cards[pid][0] == key:
+    # an exported video the user deleted or moved changes the card without touching project.json
+    if pid in _cards and _cards[pid][0] == key and all(Path(e["path"]).is_file() for e in _cards[pid][1]["exports"]):
         return _cards[pid][1]
     p = Project.load(pid)
     gaps = missing(p)
     i = stage_index(p.stage)
     voiced = [s for s in p.segments if p.take(s) and s.mode != "original"]
-    out_dir = p.dir / "export"
-    exports = [x for x in out_dir.iterdir() if x.is_file()] if out_dir.exists() else []
-    exported_at = max((x.stat().st_mtime for x in exports), default=0.0)
+    done = exports.status(p)
     directed = any(s.direction for s in p.segments)
     steps = [
         ("prepare", "分离人声", i >= 1, 0),
@@ -1132,8 +1148,8 @@ def card(pid):
         "complete": all(d for _, _, d, _ in steps),
         "issues": sum(1 for s in p.segments if any(x not in INFO_FLAGS for x in s.flags)),
         "dubbed": gaps["lines"], "voiced": len(voiced),
-        "exported_at": exported_at, "export_dir": str(out_dir) if exports else "",
-        "export_stale": bool(exports) and p.edited_at > exported_at,
+        "exported_at": done[0]["at"] if done else 0.0, "exports": done,
+        "export_stale": bool(done) and not any(e["current"] for e in done),
         "source_missing": not Path(p.source).exists(),
         "running": p.running, "failed": p.failed, "size": size,
     }

@@ -71,7 +71,8 @@ def check_syntax():
         fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
     # unit tests on simulated inputs: remaining-time estimate, language-model retries
     for test, what in (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures"),
-                       ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong")):
+                       ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong"),
+                       ("test_exports.py", "exported videos: folder, naming, up-to-date check or moving old exports is wrong")):
         r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode:
             fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])

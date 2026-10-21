@@ -1,7 +1,7 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, verName, hasIssue } from "./api.js";
-import { toast, native, html, takeStale, Wait } from "./ui.js";
+import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
@@ -41,6 +41,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       ${issues.length > 0 && html`<div class="hint">${issues.length} 句待处理。<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>筛选这些台词</a></div>`}
       <div class="hint">在右侧选择一句台词，即可修改原文、按要求重新翻译、重新配音、选择配音版本或调整时长。</div>
     </div>
+    <${ExportBox} p=${p} base=${base}/>
     <${ArcBox} p=${p} onJump=${onJump}/>
     <div class="box">
       <h4>角色 <div class="grow"></div>
@@ -127,7 +128,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
     <${VocabBox} p=${p} base=${base} setP=${setP} onJump=${onJump}/>
     ${(p.usage.calls || 0) > 0 && html`<div class="hint">本集调用语言模型 ${p.usage.calls} 次，输入 ${((p.usage.prompt_tokens || 0) / 1000).toFixed(1)}k token，输出 ${((p.usage.completion_tokens || 0) / 1000).toFixed(1)}k token。本地识别与配音不产生费用。</div>`}
     ${lib.length > 0 && html`<div class="box"><h4>声音库</h4><div class="chips">${lib.map((v) => html`<span class="pill">${v.name}，${v.n} 句</span>`)}</div></div>`}
-    <${ExportBox} p=${p} base=${base}/>`;
+`;
 }
 
 // lines the recogniser may have got wrong as a whole: missed lines, song lyrics, two speakers in one line
@@ -223,12 +224,18 @@ export function VocabBox({ p, base, setP, onJump }) {
 
 export function ExportBox({ p, base }) {
   const [files, setFiles] = useState(null);
-  useEffect(() => { api.get(`/api/export/${encodeURIComponent(p.id)}`).then(setFiles); }, [p.stage]);
-  if (!files || !files.files.length) return null;
-  return html`<div class="box"><h4>导出文件 <div class="grow"></div>${native() && html`<button class="btn sm" onClick=${() => native().reveal(files.dir)}>在资源管理器中打开</button>`}</h4>
-    <div class="path">${files.dir}</div>
-    ${files.files.map((f) => html`<div class="row"><a href=${`${base}/media/export/${f.name}`} download>${f.name}</a><span class="faint">${(f.size / 2 ** 20).toFixed(1)} MB</span></div>`)}
-    <div class="hint">MKV：英文配音与日文原声两条音轨（可在播放器中切换），附英文、日文和双语字幕。MP4：英文配音，双语字幕嵌入画面，适合移动设备。</div>
+  useEffect(() => { api.get(`/api/export/${encodeURIComponent(p.id)}`).then(setFiles); }, [p.stage, p.exports?.length, p.exports?.[0]?.at]);
+  const fmtMB = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${(b / 2 ** 20).toFixed(0)} MB`);
+  return html`<div class="box"><h4>导出视频</h4>
+    ${files && files.files.map((f) => html`<div class="row">
+      <span class="grow" style="min-width:0"><div>${KIND_LABEL[f.kind]}　<span class="faint">${fmtMB(f.size)}，${new Date(f.at * 1000).toLocaleString()}</span>
+        <span class=${"pill " + (f.current ? "ok" : "warn")} style="margin-left:6px">${f.current ? "最新" : "导出后有修改"}</span></div>
+        <div class="path">${f.path}</div></span>
+      <button class="btn sm" onClick=${() => openExport(base, f)}>${native() ? "播放" : "下载"}</button>
+      ${native() && html`<button class="btn sm" onClick=${() => revealExport(f)}>在文件夹中显示</button>`}</div>`)}
+    ${files && !files.files.length && html`<div class="hint">尚未导出。导出的视频保存在 ${files.dir}，可在「设置 › 导出」中更改。</div>`}
+    ${files && html`<div class="hint">本集的工作文件（台词、配音、音轨、预览视频）占用 ${fmtMB(files.work_size)}，删除本集时一并删除；导出的视频不受影响。
+      ${native() && html` <a href="#" onClick=${(e) => { e.preventDefault(); native().reveal(files.work_dir); }}>打开工作文件夹</a>`}</div>`}
   </div>`;
 }
 

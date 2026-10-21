@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
 import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue } from "./api.js";
 import { Timeline } from "./timeline.js";
-import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale } from "./ui.js";
+import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport } from "./ui.js";
 import { Inspector } from "./inspector.js";
 import { Overview, GlossaryButton } from "./overview.js";
 
@@ -15,11 +15,11 @@ export function useProject(pid) {
   const [merge, setMerge] = useState([]);
   const [hist, setHist] = useState({ undo: "", redo: "" });
   const [report, setReport] = useState({});
-  const [extra, setExtra] = useState({ versions: null, series: null, arousal: {} });
+  const [extra, setExtra] = useState({ versions: null, series: null, arousal: {}, exports: null });
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
     setP(r.project); setJobs(r.jobs.map((j) => ({ ...j, _at: Date.now() }))); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
-    setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {} });
+    setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {}, exports: r.exports });
     return r;
   }, [pid]);
   useEffect(() => { load().catch((e) => toast(e.message, true)); }, [load]);
@@ -34,7 +34,8 @@ export function useProject(pid) {
 
 // ticks once a second between polls, so the clock and the countdown move smoothly
 export function Editor({ pid }) {
-  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal } = useProject(pid);
+  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
+  const [exporting, setExporting] = useState(false);
   useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", episode: p.episode, name: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
   const [sel, setSel] = useState(null);
@@ -78,7 +79,15 @@ export function Editor({ pid }) {
     if (!last) return;
     if (lastJob.current && lastJob.current.id === last.id && lastJob.current.status !== last.status) {
       if (last.status === "error") toast(last.error, true);
-      else if (last.status === "done") toast(last.kind === "render" ? "已导出" : "处理完成");
+      else if (last.status === "done" && last.kind === "render") {
+        // say where the video is and offer it right away, instead of a bare 已导出
+        load().then((r) => {
+          const files = (r.exports?.files || []).filter((f) => f.current);
+          toast(html`已导出${files.map((f) => html`<div class="path">${f.path}</div>`)}`, false,
+            files.flatMap((f) => [{ label: `播放 ${KIND_LABEL[f.kind]}`, fn: () => openExport(base, f) }])
+              .concat(native() && files.length ? [{ label: "在文件夹中显示", fn: () => revealExport(files[0]) }] : []));
+        });
+      } else if (last.status === "done") toast("处理完成");
     }
     lastJob.current = last;
   }, [jobs]);
@@ -221,7 +230,15 @@ export function Editor({ pid }) {
       <button class="btn sm ghost" disabled=${!hist.undo} onClick=${() => undoRedo("undo")} title=${hist.undo ? `撤销：${hist.undo}（Ctrl+Z）` : "无可撤销的操作"}>撤销</button>
       <button class="btn sm ghost" disabled=${!hist.redo} onClick=${() => undoRedo("redo")} title=${hist.redo ? `重做：${hist.redo}（Ctrl+Y）` : "无可重做的操作"}>重做</button>
       <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load} series=${series}/>
-      <button class="btn" disabled=${!!active || !hasDub} onClick=${() => run("render", { kind: "all" })}>导出视频</button>
+      ${(() => {
+        // an export that still matches the episode is opened, not made again; 重新导出 stays available
+        const cur = (exports?.files || []).filter((f) => f.current);
+        const old = (exports?.files || []).length > 0 && !cur.length;
+        return cur.length ? html`<button class="btn primary" title=${cur.map((f) => f.path).join("\n")} onClick=${() => openExport(base, cur[0])}>播放导出视频</button>
+            <button class="btn" disabled=${!!active} onClick=${() => setExporting(true)}>重新导出</button>`
+          : html`<button class="btn" disabled=${!!active || !hasDub} title=${old ? "导出后本集又有修改，导出的视频已不是最新" : ""}
+            onClick=${() => setExporting(true)}>${old ? "重新导出" : "导出视频"}</button>`;
+      })()}
     </div>
     ${active && html`<${JobBar} job=${active}/>`}
     ${!active && jobs.at(-1)?.status === "error" && html`<div class="jobbar" style="color:var(--bad)">处理未完成：${jobs.at(-1).error}</div>`}
@@ -313,7 +330,46 @@ export function Editor({ pid }) {
 
     <${Timeline} p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
       onSelect=${(id) => setSel(id)} patchSeg=${patchSeg} folded=${!!layout.timelineFolded} onFold=${(v) => setLayout((l) => ({ ...l, timelineFolded: v }))}/>
+    ${exporting && html`<${ExportDialog} p=${p} exports=${exports} onClose=${() => setExporting(false)} onExport=${(kind) => { setExporting(false); run("render", { kind }); }}/>`}
   </div>`;
+}
+
+// 导出视频: the formats, where the files go (设置 › 导出), and what this episode already exported
+function ExportDialog({ p, exports, onClose, onExport }) {
+  const [cfg, setCfg] = useState(null);
+  const [kinds, setKinds] = useState(null);
+  useEffect(() => { api.get("/api/settings").then((d) => { setCfg(d); setKinds(d.settings.export_kinds?.length ? d.settings.export_kinds : ["mkv"]); }); }, []);
+  if (!cfg) return null;
+  const dir = cfg.settings.export_dir || cfg.export_default;
+  const toggle = (k) => setKinds(kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k]);
+  const pick = async () => {
+    const d = await native().pick_folder(dir);
+    if (!d) return;
+    try { const r = await api.put("/api/settings", { export_dir: d }); setCfg({ ...cfg, settings: r.settings }); } catch (e) { toast(e.message, true); }
+  };
+  const go = async () => {
+    await api.put("/api/settings", { export_kinds: kinds }).catch(() => {});
+    onExport(kinds.length === 2 ? "all" : kinds[0]);
+  };
+  const prev = exports?.files || [];
+  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal" style="width:min(620px,94vw)">
+      <header>导出视频<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <div class="body">
+        <div class="section-title">格式</div>
+        <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mkv")} onChange=${() => toggle("mkv")}/>MKV</label>
+        <div class="field-help">英文配音与日文原声两条音轨，附英文、日文和双语字幕，可在播放器中切换。画面直接复制，不损失画质，约 1 分钟完成。</div>
+        <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mp4")} onChange=${() => toggle("mp4")}/>MP4</label>
+        <div class="field-help">英文配音，双语字幕嵌入画面，适合手机和不支持切换字幕的播放器。需要重新编码画面，一集约需数分钟。</div>
+        <div class="section-title">保存位置</div>
+        <div class="row"><span class="path grow">${dir}</span>${native() && html`<button class="btn sm" onClick=${pick}>更改</button>`}</div>
+        <div class="field-help">${cfg.settings.export_dir ? "可在「设置 › 导出」中更改。" : "默认保存到「下载」文件夹，可在此处或「设置 › 导出」中更改。"}再次导出同一集时替换上次导出的同格式文件。</div>
+        ${prev.length > 0 && html`<div class="section-title">本集已导出</div>
+          ${prev.map((f) => html`<div class="row"><span class="path grow">${f.path}</span>
+            <span class=${"pill " + (f.current ? "ok" : "warn")}>${f.current ? "最新" : "导出后有修改"}</span></div>`)}`}
+      </div>
+      <footer><button class="btn" onClick=${onClose}>取消</button><button class="btn primary" disabled=${!kinds.length} onClick=${go}>导出</button></footer>
+    </div></div>`;
 }
 
 export function EmoTag({ d }) {

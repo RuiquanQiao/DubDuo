@@ -13,7 +13,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, eta, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, eta, exports, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
 from .paths import PROJECTS, WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -29,6 +29,10 @@ def _tidy_storage():
     def run():
         time.sleep(15)
         storage.tidy_all(active=lambda pid: bool(pipeline.active_for(pid)))
+        for d in sorted(PROJECTS.glob("*/")):  # videos exported before the export folder existed
+            if not pipeline.active_for(d.name):
+                exports.migrate(d)
+        exports.tidy()
     threading.Thread(target=run, daemon=True, name="dubduo-tidy").start()
 
 
@@ -104,7 +108,8 @@ def version():
 
 @app.get("/api/settings")
 def get_settings():
-    return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS}
+    return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS,
+            "export_default": str(exports.downloads())}
 
 
 @app.put("/api/settings")
@@ -112,6 +117,14 @@ def put_settings(data: dict = Body(...)):
     key = data.get("llm", {}).get("api_key")
     if key is not None and key.startswith("•"):
         data["llm"].pop("api_key")  # masked value sent back unchanged
+    d = (data.get("export_dir") or "").strip()
+    if d:
+        if not Path(d).is_absolute():
+            raise HTTPException(400, "导出位置须为完整路径，例如 D:\\Videos。")
+        try:
+            Path(d).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(400, f"无法使用该文件夹作为导出位置：{e.strerror or e}")
     return {"settings": settings.public(settings.save(data))}
 
 
@@ -206,8 +219,20 @@ def preview_envelope(path: str, stream: int = 0):
 
 @app.get("/api/export/{pid}")
 def list_export(pid: str):
-    d = P(pid).dir / "export"
-    return {"dir": str(d), "files": [{"name": f.name, "size": f.stat().st_size} for f in sorted(d.iterdir())] if d.exists() else []}
+    """The episode's exported videos ({kind, path, name, size, at, current}), the export folder, and the
+    episode's own working folder with the space it takes."""
+    from . import storage as st
+    p = P(pid)
+    return {"dir": str(exports.folder()), "files": exports.status(p), "work_dir": str(p.dir), "work_size": st._size(p.dir)}
+
+
+@app.get("/api/projects/{pid}/exports/{kind}")
+def get_export(pid: str, kind: str):
+    """An exported video as a download (the web UI without a desktop window: servers, Docker)."""
+    f = next((e for e in exports.status(P(pid)) if e["kind"] == kind), None)
+    if not f:
+        raise HTTPException(404, "尚未导出该格式，或导出的文件已被移动或删除。")
+    return FileResponse(f["path"], filename=f["name"])
 
 
 # ------------------------------------------------------------------ projects
@@ -297,6 +322,7 @@ def get_project(pid: str):
             "report": qc.report(p),
             "history": history.labels(pid),
             "versions": version_report(p),
+            "exports": {"dir": str(exports.folder()), "files": exports.status(p)},
             "series": s.to_json() if s else None}
 
 

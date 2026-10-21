@@ -146,9 +146,12 @@ def build(home):
         p.usage = {"prompt_tokens": 123456, "completion_tokens": 45678, "calls": 42}
         p.scene = "剧情摘要。" * 30
         p.runs = [{"stage": "auto", "ver": "0.1.0", "at": 1760000000}, {"stage": "script", "ver": "0.2.0+abc1234", "at": 1760500000}]
+        out = home / "exports"  # the export folder (settings below), never the real Downloads folder
+        out.mkdir(exist_ok=True)
+        f = out / f"{name} [英文配音].mkv"
+        f.write_bytes(b"x")
+        p.exports = [{"kind": "mkv", "path": str(f), "at": __import__("time").time(), "sig": None}]
         p.save()
-        (p.dir / "export").mkdir(exist_ok=True)
-        (p.dir / "export" / f"{LONG_FILE}.dubduo.mkv").write_bytes(b"x")
         return p
 
     import time
@@ -178,7 +181,8 @@ def build(home):
             m.mixed_at, m.edited_at = now - 300, now - 400
         m.save()
         if i == 4:
-            os.utime(m.dir / "export" / f"{LONG_FILE}.dubduo.mkv", (now - 200, now - 200))
+            m.exports[0]["at"] = now - 200
+            m.save()
 
     # voice library entries (with clips) for the series panel
     lib = []
@@ -189,7 +193,7 @@ def build(home):
         lib.append({"id": vid, "name": NAMES[k], "series": s.id, "emb": [0.1] * 256, "n": 120, "episodes": ["long_names_s1", "whole_episode_s2"],
                     "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
     (home / "workspace" / "library" / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
-    (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False}), encoding="utf-8")
+    (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False, "export_dir": str(home / "exports")}), encoding="utf-8")
     # downloaded models for 设置 › 存储空间: one in use, one optional, one no longer used (long name)
     for mid in ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Wespeaker/wespeaker-voxceleb-gemini-DFresnet114-LM-very-long-name"):
         m = home / ".cache" / "hf" / "hub" / ("models--" + mid.replace("/", "--")) / "blobs"

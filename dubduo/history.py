@@ -67,7 +67,7 @@ def _restore(pid, src, dst):
                 ids = {t.id for t in s.takes}
                 s.takes = s.takes + [t for t in takes[s.id] if t.id not in ids]
         # job-owned fields always come from the current state
-        old.stage, old.mixed_at = cur.stage, cur.mixed_at
+        old.stage, old.mixed_at, old.exports = cur.stage, cur.mixed_at, cur.exports
         import time
         old.edited_at = time.time()
         old.save()

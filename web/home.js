@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -140,7 +140,8 @@ export function Home({ openSettings }) {
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
         ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
       ${p.created && html`<div class="card-foot"><div class="faint card-dates mono"><div>添加于 ${fmtWhen(p.created)}</div>${p.updated && p.updated - p.created > 60 && html`<div>更新于 ${fmtWhen(p.updated)}</div>`}</div>
-        ${p.export_dir && native() && html`<button class="btn sm ghost" title="在资源管理器中打开导出的视频" onClick=${(e) => { e.stopPropagation(); native().reveal(p.export_dir); }}>导出文件夹</button>`}</div>`}
+        ${p.exports?.length > 0 && native() && html`<button class="btn sm ghost" title=${"在资源管理器中显示导出的视频：" + p.exports[0].path}
+          onClick=${(e) => { e.stopPropagation(); revealExport(p.exports[0]); }}>导出的视频</button>`}</div>`}
     </div>`;
   };
   const counts = (eps) => {
@@ -260,11 +261,11 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>
 
         <div class="section-title">各集</div>
-        <div class="field-help">删除一集会移除其台词、译文、配音和导出文件，原视频与声音库不受影响。</div>
+        <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode && `${e.episode}　`}${e.name}</a>
           <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
           <button class="btn sm ghost" onClick=${async () => {
-            if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文、配音和导出文件将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频与声音库不受影响。`)) return;
+            if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return;
             try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); setS(await api.get(`/api/series/${sid}`)); }
             catch (err) { toast(err.message, true); }
           }}>删除</button></div>`)}</div>

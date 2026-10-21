@@ -29,6 +29,8 @@ DEFAULTS = {
     "watermark": True,
     "llm_ok": None,   # result of the last "测试连接"
     "hf_endpoint": "",  # model download mirror; "" = huggingface.co (takes effect after restart)
+    "export_dir": "",   # where exported videos go; "" = the user's Downloads folder (exports.py)
+    "export_kinds": ["mkv"],  # formats ticked in the export dialog last time
 }
 
 
