@@ -28,7 +28,7 @@ function Storage() {
   };
   return html`
     <div class="section-title">存储空间</div>
-    <div class="hint">各集共占用 ${fmtSize(u.episodes)}，模型 ${fmtSize(models)}，所在磁盘剩余 ${fmtSize(u.free)}。</div>
+    <div class="hint">各集共占用 ${fmtSize(u.episodes)}${u.downloads ? `，下载的视频 ${fmtSize(u.downloads)}` : ""}，模型 ${fmtSize(models)}，所在磁盘剩余 ${fmtSize(u.free)}。</div>
     <div class="field-help">处理过程中的中间文件会自动清理：人声与原声以无损 FLAC 保存，背景音乐分轨、导出用的临时音轨和字幕、被替换的配音版本不再保留。程序启动时和每次处理完成后自动执行。</div>
     <div class="row"><span class="path grow">各集工作文件：${u.projects}</span>${native() && html`<button class="btn sm" onClick=${() => native().reveal(u.projects)}>打开</button>`}</div>
     <div class="row"><button class="btn sm" disabled=${busy} onClick=${tidy}>${busy ? "清理中…" : "立即清理"}</button></div>
@@ -114,6 +114,15 @@ export function Settings({ onClose }) {
           ${s.export_dir && html`<button class="btn ghost" style="align-self:flex-end" onClick=${() => upd("export_dir", "")}>恢复默认</button>`}
         </div>
         <div class="field-help">导出的视频保存在此文件夹，留空则保存到「下载」文件夹。更改后，已导出的视频保留在原处，主页和编辑器仍可找到。</div>
+        <div class="section-title">下载</div>
+        <label class="row" style="gap:8px"><input type="checkbox" checked=${s.download_cleanup} onChange=${(e) => upd("download_cleanup", e.target.checked)}/>
+          导出后删除从链接下载的原视频</label>
+        <div class="field-help">导出的 MKV 已包含原画面和日文原声。删除后若再次导出或重新处理，会从原链接重新下载。</div>
+        <label class="field">登录信息来源
+          <select value=${s.download_cookies} onChange=${(e) => upd("download_cookies", e.target.value)}>
+            ${Object.entries(d.browsers).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
+          </select></label>
+        <div class="field-help">需要登录才能观看的视频（会员视频、年龄限制等），下载时使用你在该浏览器中的登录状态。登录信息只在本机读取。</div>
         <div class="section-title">AI 水印</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.watermark} onChange=${(e) => upd("watermark", e.target.checked)}/>
           在配音中嵌入人耳不可闻的 AI 水印（Meta AudioSeal），用于识别 AI 生成的声音</label>

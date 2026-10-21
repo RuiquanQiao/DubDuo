@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, eta, exports, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, download, eta, exports, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from .paths import PROJECTS
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -189,7 +189,7 @@ def stems(p: Project):
 
 # ---------------------------------------------------------------- create
 
-def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None, skip=(), series_id="", episode=""):
+def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None, skip=(), series_id="", episode="", source_url=""):
     """dur 0 = to the end. skip: [(a, b)] in source time; lines there are left in the original language."""
     src = Path(source)
     if not src.exists():
@@ -198,7 +198,8 @@ def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_r
     full = info["duration"]
     dur = min(dur or full, full - start)
     p = Project(id=f"{slug(name or src.stem)}_{new_id()}", name=name or src.stem, source=str(src), clip_start=start, clip_dur=dur, duration=dur,
-                series_id=series_id, episode=episode or series_mod.guess_episode(src), created_with=versions.stamp())
+                series_id=series_id, episode=episode or series_mod.guess_episode(src), created_with=versions.stamp(),
+                source_url=source_url if download.owns(src) else "")
     s = series_mod.load(series_id)
     if s:
         p.honorifics = s.honorifics
@@ -220,9 +221,17 @@ def _inputs(p):
 
 # ---------------------------------------------------------------- stages
 
+def _need_source(p, job):
+    """The source video, downloaded again from its link if it was deleted after an export (download.py)."""
+    if not Path(p.source).exists() and p.source_url:
+        download.ensure(p, say=lambda m, x=None: job.say(m))
+
+
 def stage_prepare(p: Project, job: Job):
     inp = _inputs(p)
     cfg = settings.load()
+    if not (media.stem(p.dir, "audio").exists() and (p.dir / "video.mp4").exists()):
+        _need_source(p, job)
     if not media.stem(p.dir, "audio").exists():
         job.say("正在提取音轨…", 0.02)
         media.extract_audio(p.source, p.dir / "audio.flac", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
@@ -1019,7 +1028,9 @@ def stage_render(p: Project, job: Job, kind="mkv"):
     the dub track and subtitle files they are made from are temporary."""
     kinds = [k for k in exports.KINDS if kind == "all" or k == kind or (isinstance(kind, list) and k in kind)] or ["mkv"]
     if not Path(p.source).exists():
-        raise RuntimeError(f"找不到原视频：{p.source}。导出需要原视频，请将其放回原处。")
+        if not p.source_url:
+            raise RuntimeError(f"找不到原视频：{p.source}。导出需要原视频，请将其放回原处。")
+        download.ensure(p, say=lambda m, x=None: job.say(m, None if x is None else 0.15 * x))
     stage_mix(p, job, keep_wav=True)
     tmp = p.dir / "render.part"
     try:
@@ -1027,6 +1038,10 @@ def stage_render(p: Project, job: Job, kind="mkv"):
     finally:
         (p.dir / "dub.wav").unlink(missing_ok=True)
         shutil.rmtree(tmp, ignore_errors=True)
+    # a video downloaded from a link was only a working file: the export holds its picture and Japanese track
+    freed = download.release(Project.load(p.id), busy=lambda pid: any(j.pid == pid and j.status in ("running", "queued") for j in _jobs.values()))
+    if freed:
+        job.say(f"{job.message}；已删除下载的原视频（{freed / 2 ** 30:.1f} GB），需要时会从原链接重新下载")
 
 
 def _render(p: Project, job: Job, kinds, tmp):
@@ -1150,7 +1165,9 @@ def card(pid):
         "dubbed": gaps["lines"], "voiced": len(voiced),
         "exported_at": done[0]["at"] if done else 0.0, "exports": done,
         "export_stale": bool(done) and not any(e["current"] for e in done),
-        "source_missing": not Path(p.source).exists(),
+        # a downloaded video deleted after export is fetched again when needed: not a problem to show
+        "source_missing": not Path(p.source).exists() and not p.source_url,
+        "source_url": p.source_url,
         "running": p.running, "failed": p.failed, "size": size,
     }
     _cards[pid] = (key, out)

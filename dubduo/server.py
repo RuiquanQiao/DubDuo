@@ -1,6 +1,7 @@
 """HTTP API + static web UI. Run: python -m dubduo  (then open http://localhost:7860)."""
 import json
 import os
+import re
 import string
 import threading
 import time
@@ -13,7 +14,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, eta, exports, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, download, eta, exports, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
 from .paths import PROJECTS, WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -33,6 +34,7 @@ def _tidy_storage():
             if not pipeline.active_for(d.name):
                 exports.migrate(d)
         exports.tidy()
+        download.tidy()
     threading.Thread(target=run, daemon=True, name="dubduo-tidy").start()
 
 
@@ -109,7 +111,7 @@ def version():
 @app.get("/api/settings")
 def get_settings():
     return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS,
-            "export_default": str(exports.downloads())}
+            "export_default": str(exports.downloads()), "browsers": download.BROWSERS}
 
 
 @app.put("/api/settings")
@@ -180,8 +182,33 @@ def probe(path: str):
             guess = s.id
     if not guess:  # another episode from the same folder is already in a series
         guess = next((x["series_id"] for x in list_projects() if x["series_id"] and Path(x["source"]).parent == p.parent), "")
+    stem = re.sub(r" \[[\w-]+\]$", "", p.stem) if download.owns(p) else p.stem  # downloads are named "<title> [<site id>]"
     return info | {"sidecars": sidecars, "sidecar_langs": langs, "series_guess": guess, "episode_guess": series_mod.guess_episode(p),
-                   "title_guess": series_mod.title_from(p.stem)}
+                   "title_guess": series_mod.title_from(stem), "name_guess": stem}
+
+
+# ------------------------------------------------------------------ videos from a link (download.py)
+
+@app.post("/api/download")
+def start_download(data: dict = Body(...)):
+    try:
+        return download.start(data.get("url", "")).to_json()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/download/{tid}")
+def get_download(tid: str):
+    t = download.get(tid)
+    if not t:
+        raise HTTPException(404, "该下载任务已不存在。")
+    return t.to_json()
+
+
+@app.delete("/api/download/{tid}")
+def cancel_download(tid: str):
+    t = download.cancel(tid)
+    return t.to_json() if t else {"ok": True}
 
 
 @app.get("/api/estimate")
@@ -297,7 +324,7 @@ def create_project(data: dict = Body(...)):
     skip = [(float(a), float(b)) for a, b in data.get("skip") or [] if float(b) > float(a)]
     p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
                         int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"),
-                        skip=skip, series_id=sid, episode=data.get("episode", ""))
+                        skip=skip, series_id=sid, episode=data.get("episode", ""), source_url=data.get("source_url", ""))
     if "honorifics" in data:
         p.honorifics = data.get("honorifics", "adapt")
     p.purpose = data.get("purpose", "private")
@@ -367,6 +394,7 @@ def delete_project(pid: str):
     if pipeline.active_for(pid):
         raise HTTPException(409, "本集正在处理或排队，处理结束后才能删除。")
     shutil.rmtree(p.dir)
+    download.forget(p)  # a video downloaded for this episode only
     return {"ok": True}
 
 

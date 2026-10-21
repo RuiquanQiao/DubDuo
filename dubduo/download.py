@@ -1,0 +1,314 @@
+"""Videos from a link (yt-dlp: YouTube, Bilibili, Niconico and well over a thousand other sites, plus any
+page that plays an ordinary HTML5 / HLS video).
+
+A downloaded video is a working file, not the user's own copy:
+- It lives in workspace/downloads/<id>/ with the subtitles the site offers (Japanese, English, Chinese,
+  as .srt next to it, where the new-episode window finds them like any sidecar file).
+- The episode records the link (Project.source_url). After an export the download is deleted (设置 ›
+  下载 can keep it instead): the exported MKV already holds the original picture and Japanese track,
+  untouched. When a step needs the video again (another export after edits), ensure() downloads it
+  once more to the same place.
+- A download no episode uses (the window was closed before 添加) is removed after a day (tidy()).
+
+Downloads run on their own threads, beside the GPU job queue: a 1 GB download must not hold up voicing.
+"""
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from . import settings
+from .paths import DOWNLOADS
+from .project import list_projects, new_id
+
+# at most 1080p: the export copies the picture as it is, and a 4K source only makes every step slower
+FORMAT = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
+SUB_LANGS = ["ja", "ja-.*", "jpn", "en", "en-.*", "eng", "zh.*", "chi", "-live_chat", "-danmaku"]
+ORPHAN_AGE = 24 * 3600
+# browsers whose sign-in a download can use (设置 › 下载), as yt-dlp names them
+BROWSERS = {"": "不使用", "edge": "Microsoft Edge", "chrome": "Google Chrome", "firefox": "Firefox", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
+
+_tasks = {}
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Task:
+    def __init__(self, url):
+        self.id = new_id("d")
+        self.url = url
+        self.status, self.progress, self.message, self.error = "running", 0.0, "正在读取链接…", ""
+        self.title, self.path, self.cancel = "", "", False
+        self.started = time.time()
+
+    def to_json(self):
+        return {k: getattr(self, k) for k in ("id", "url", "status", "progress", "message", "error", "title", "path")}
+
+
+def start(url):
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("请输入以 http:// 或 https:// 开头的视频链接。")
+    t = Task(url)
+    _tasks[t.id] = t
+    for old in [x for x in _tasks.values() if x.status != "running" and time.time() - x.started > 6 * 3600]:
+        _tasks.pop(old.id, None)
+
+    def run():
+        try:
+            t.path = str(fetch(url, DOWNLOADS / new_id(), t.id, say=lambda m, p=None: _say(t, m, p), stop=lambda: t.cancel))
+            t.status, t.progress, t.message = "done", 1.0, "已下载"
+        except Cancelled:
+            t.status, t.message = "cancelled", "已取消"
+        except Exception as e:  # noqa: BLE001  (shown in the window)
+            t.status, t.error = "error", explain(e)
+            t.message = t.error
+    threading.Thread(target=run, daemon=True, name=f"dubduo-download-{t.id}").start()
+    return t
+
+
+def _say(t, msg, progress):
+    t.message = msg
+    if progress is not None:
+        t.progress = progress
+
+
+def get(tid):
+    return _tasks.get(tid)
+
+
+def cancel(tid):
+    """Stop a download; what it wrote so far is removed."""
+    t = _tasks.get(tid)
+    if t and t.status == "running":
+        t.cancel = True
+    return t
+
+
+def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, stem=None):
+    """Download the video at `url` (and its subtitles) into `folder`. Returns the video's path (.mkv).
+    stem: the file name without extension (a download made again goes back to the same path)."""
+    import yt_dlp
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    state = {"title": "", "file": 0}
+
+    def hook(d):
+        if stop():
+            raise Cancelled()
+        if d["status"] == "downloading":
+            done, total = d.get("downloaded_bytes") or 0, d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            frac = done / total if total else 0.0
+            # a separate picture and sound file are downloaded one after the other: the picture is most of it
+            share = (0.0, 0.85) if state["file"] == 0 else (0.85, 0.13)
+            parts = [f"{done / 2 ** 20:.0f} / {total / 2 ** 20:.0f} MB" if total else f"{done / 2 ** 20:.0f} MB"]
+            if d.get("speed"):
+                parts.append(f"{d['speed'] / 2 ** 20:.1f} MB/s")
+            if d.get("eta"):
+                parts.append(f"剩余约 {_span(d['eta'])}")
+            say(f"正在下载{('「' + state['title'] + '」') if state['title'] else ''}：{'，'.join(parts)}",
+                min(0.98, share[0] + share[1] * frac))
+        elif d["status"] == "finished":
+            state["file"] += 1
+
+    def post(d):
+        if d["status"] == "started" and d.get("postprocessor") in ("Merger", "FFmpegVideoRemuxer"):
+            say("正在合并画面与声音…", 0.98)
+
+    opts = {
+        "format": FORMAT,
+        "merge_output_format": "mkv",
+        "outtmpl": {"default": str(folder / ((stem or "%(title).120B [%(id)s]") + ".%(ext)s"))},
+        "windowsfilenames": True,
+        "noplaylist": True,
+        "playlist_items": "1",  # a playlist link: its first video
+        "writesubtitles": True,
+        "subtitleslangs": SUB_LANGS,
+        "subtitlesformat": "srt/ass/vtt/best",
+        "postprocessors": [{"key": "FFmpegSubtitlesConvertor", "format": "srt", "when": "before_dl"},
+                           {"key": "FFmpegVideoRemuxer", "preferedformat": "mkv"}],  # one container whatever the site serves: a later download lands on the same path
+        "ignoreerrors": False,
+        "retries": 5, "fragment_retries": 10,
+        "concurrent_fragment_downloads": 4,
+        "progress_hooks": [hook], "postprocessor_hooks": [post],
+        "quiet": True, "no_warnings": True, "noprogress": True,
+        "js_runtimes": _js_runtimes(),
+        "logger": _Log(),
+    }
+    browser = settings.load().get("download_cookies") or ""
+    if browser:
+        opts["cookiesfrombrowser"] = (browser,)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info.get("entries") is not None:
+                info = next((e for e in info["entries"] if e), None)
+                if not info:
+                    raise RuntimeError("该链接中没有可下载的视频。")
+            state["title"] = (info.get("title") or "")[:60]
+            say(f"正在下载「{state['title']}」…", 0.0)
+            info = ydl.process_ie_result(info, download=True)
+            files = [Path(r["filepath"]) for r in info.get("requested_downloads") or [] if r.get("filepath")]
+    except BaseException:
+        if not stem:  # a fresh download that failed or was cancelled leaves nothing behind
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    video = next((f for f in files if f.exists()), None) or next(iter(sorted(folder.glob("*.mkv"))), None)
+    if not video:
+        raise RuntimeError("下载完成，但未找到视频文件。")
+    for f in folder.glob("*.vtt"):  # subtitles the converter could not turn into srt are no use here
+        f.unlink(missing_ok=True)
+    return video
+
+
+def ensure(p, say=lambda m, p=None: None):
+    """The episode's source video, downloaded again from its link when it was deleted after an export.
+    Raises when it is missing and cannot be fetched."""
+    src = Path(p.source)
+    if src.exists():
+        return src
+    if not p.source_url:
+        raise RuntimeError(f"找不到原视频：{p.source}。请将其放回原处。")
+    say("原视频已在导出后删除，正在从原链接重新下载…", 0.0)
+    try:
+        fetch(p.source_url, src.parent, stem=src.stem, say=say)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"无法重新下载原视频：{explain(e)}") from e
+    if not src.exists():
+        raise RuntimeError("重新下载完成，但视频文件与原先不一致，请重新添加本集。")
+    return src
+
+
+def owns(path):
+    """Is this a video DubDuo downloaded (and may delete)?"""
+    try:
+        return Path(path).resolve().is_relative_to(DOWNLOADS.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def release(p, busy=lambda pid: False):
+    """After an export: delete the episode's downloaded video, unless the settings keep it, the episode
+    has no current export, another
+    episode made from the same download still needs it (no current export, or work in progress), or
+    there is no link to fetch it again. Returns bytes freed."""
+    from . import exports
+    from .project import Project
+    if not p.source_url or not owns(p.source) or not settings.load().get("download_cleanup", True):
+        return 0
+    if not any(e["current"] for e in exports.status(p)):
+        return 0
+    folder = Path(p.source).parent
+    for x in list_projects():
+        if x["id"] == p.id or not x.get("source") or Path(x["source"]).parent != folder:
+            continue
+        other = Project.load(x["id"])
+        if busy(x["id"]) or not any(e["current"] for e in exports.status(other)):
+            return 0
+    return _remove_video(folder)
+
+
+def _remove_video(folder):
+    """The video files only: the subtitle files stay (small, and an episode may still read them)."""
+    freed = 0
+    for f in Path(folder).glob("*"):
+        if f.is_file() and f.suffix.lower() not in (".srt", ".ass", ".ssa"):
+            freed += f.stat().st_size
+            f.unlink(missing_ok=True)
+    return freed
+
+
+def forget(p):
+    """An episode is deleted: its download goes too, unless another episode uses it."""
+    if not owns(p.source):
+        return
+    folder = Path(p.source).parent
+    if not any(x["id"] != p.id and x.get("source") and Path(x["source"]).parent == folder for x in list_projects()):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def tidy():
+    """Downloads no episode uses, a day after they were made (never one still downloading)."""
+    if not DOWNLOADS.exists():
+        return 0
+    used = {Path(x["source"]).parent.resolve() for x in list_projects() if x.get("source")}
+    live = any(t.status == "running" for t in _tasks.values())
+    freed = 0
+    for d in DOWNLOADS.glob("*/"):
+        if d.resolve() in used or live or time.time() - d.stat().st_mtime < ORPHAN_AGE:
+            continue
+        freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+        shutil.rmtree(d, ignore_errors=True)
+    return freed
+
+
+def size():
+    return sum(f.stat().st_size for f in DOWNLOADS.rglob("*") if f.is_file()) if DOWNLOADS.exists() else 0
+
+
+def _js_runtimes():
+    """YouTube's player must run JavaScript to give out its video links. deno ships with DubDuo (the
+    'deno' pip package; in the exe, next to it); Node is used when the user has it installed."""
+    import sys
+    out = {}
+    for f in (Path(getattr(sys, "_MEIPASS", "")) / "deno.exe" if getattr(sys, "frozen", False) else None,
+              Path(sys.executable).parent / "deno.exe"):
+        if f and f.is_file():
+            out["deno"] = {"path": str(f)}
+            break
+    else:
+        try:
+            import deno
+            out["deno"] = {"path": deno.find_deno_bin()}
+        except Exception:  # noqa: BLE001
+            pass
+    if shutil.which("node"):
+        out["node"] = {}
+    return out or {"deno": {}}
+
+
+def explain(e):
+    """What went wrong, in the window's words: the common failures get a reason and what to do."""
+    msg = str(e)
+    low = msg.lower()
+    for keys, text in (
+        (("unsupported url",), "该网址不是可识别的视频页面。请打开视频的播放页面，复制地址栏中的链接。"),
+        (("drm",), "该视频受数字版权保护（DRM），无法下载。"),
+        (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot"),
+         "该视频需要登录后才能观看。请在浏览器中登录该网站，然后在「设置 › 下载」中选择该浏览器后重试。"),
+        (("geo", "not available in your country", "region"), "该视频在当前地区不可观看。"),
+        (("private video", "video unavailable", "has been removed", "404"), "该视频不存在或已被删除，或未公开。"),
+        (("ffmpeg",), "合并画面与声音需要 ffmpeg，请确认已安装 ffmpeg。"),
+        (("timed out", "connection", "network", "getaddrinfo", "ssl"), "网络连接失败，请检查网络后重试。"),
+        (("could not copy", "cookie"), "无法读取浏览器的登录信息。请关闭该浏览器后重试，或在「设置 › 下载」中改用 Firefox。"),
+    ):
+        if any(k in low for k in keys):
+            return text
+    return "下载失败：" + msg.replace("ERROR: ", "")[:300]
+
+
+def _span(sec):
+    sec = int(sec)
+    return f"{sec} 秒" if sec < 60 else f"{round(sec / 60)} 分钟"
+
+
+class _Log:
+    """yt-dlp talks through this: errors go to the log (the window shows explain()), the rest is dropped."""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        try:
+            print("download:", msg)
+        except UnicodeEncodeError:  # a console in the system code page (GBK) and a title it cannot show
+            print("download:", msg.encode("ascii", "replace").decode())

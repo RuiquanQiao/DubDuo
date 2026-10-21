@@ -322,8 +322,41 @@ export function WebFileBrowser({ value, onPick, accept = "video" }) {
   </div>`;
 }
 
+// A video from a link (dubduo/download.py): downloaded into the app's working folder, then used like a picked file.
+function LinkDownload({ onDone }) {
+  const [url, setUrl] = useState("");
+  const [task, setTask] = useState(null);
+  useEffect(() => {
+    if (!task || task.status !== "running") return;
+    const id = setTimeout(() => api.get("/api/download/" + task.id).then((t) => {
+      setTask(t);
+      if (t.status === "done") onDone(t.path, t.url);
+    }).catch((e) => { toast(e.message, true); setTask(null); }), 700);
+    return () => clearTimeout(id);
+  }, [task]);
+  useEffect(() => () => { if (task && task.status === "running") api.del("/api/download/" + task.id).catch(() => {}); }, [task && task.id]);
+  const go = async () => {
+    try { setTask(await api.post("/api/download", { url })); } catch (e) { toast(e.message, true); }
+  };
+  const running = task && task.status === "running";
+  return html`<div class="col" style="gap:6px">
+    <div class="row">
+      <input type="text" class="grow mono" placeholder="https://…" value=${url} disabled=${running}
+        onInput=${(e) => setUrl(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && url.trim() && !running && go()}/>
+      ${running ? html`<button class="btn" onClick=${() => api.del("/api/download/" + task.id).then(setTask).catch(() => {})}>取消下载</button>`
+        : html`<button class="btn primary" disabled=${!url.trim()} onClick=${go}>${task && task.status === "done" ? "重新下载" : "下载"}</button>`}
+    </div>
+    ${running && html`<div class="wait"><div class="progress"><i style=${{ width: Math.round(task.progress * 100) + "%" }}></i></div><span>${task.message}</span></div>`}
+    ${task && task.status === "error" && html`<div class="hint" style="color:var(--bad)">${task.error}</div>`}
+    ${task && task.status === "done" && html`<div class="hint">已下载：${task.path.split("\\").pop()}</div>`}
+    <div class="field-help">支持 YouTube、哔哩哔哩、niconico 等上千个网站，以及大多数直接播放视频的网页。视频最高下载 1080p，网站提供的日文、英文和中文字幕一并下载。下载的视频在本集导出后自动删除，需要时从原链接重新下载。</div>
+  </div>`;
+}
+
 export function NewProject({ onClose, preset = {}, series = [] }) {
   const [src, setSrc] = useState("");
+  const [from, setFrom] = useState(localStorage.addFrom || "file"); // "file" | "link"
+  const [srcUrl, setSrcUrl] = useState("");
   const [info, setInfo] = useState(null);
   // two jobs, never mixed: "新建项目" = a new show with its first episode; "添加一集" = one more episode of the show `series_id`
   const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", honorifics: "adapt", context: "", purpose: "private",
@@ -343,7 +376,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       const subs = subSources(i);
       const ja = subs.find((s) => s.langs[0] === "ja") || subs.find((s) => s.langs.includes("ja"));
       const ref = subs.find((s) => s.langs[0] === "en") || subs.find((s) => s.langs.includes("zh"));
-      setF((f) => ({ ...f, name: src.split("\\").pop().replace(/\.[^.]+$/, ""), ref: ref ? ref.key : "",
+      setF((f) => ({ ...f, name: i.name_guess || src.split("\\").pop().replace(/\.[^.]+$/, ""), ref: ref ? ref.key : "",
         audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja ? ja.key : "",
         new_series: f.new_series || i.title_guess || "", episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));
@@ -352,7 +385,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
     setBusy(true);
     try {
       const whole = range.start <= 0.05 && range.end >= info.duration - 0.05;
-      const body = { ...f, source: src, start: range.start, duration: whole ? 0 : range.end - range.start, skip: range.skip,
+      const body = { ...f, source: src, source_url: from === "link" ? srcUrl : "", start: range.start, duration: whole ? 0 : range.end - range.start, skip: range.skip,
         sub_ja: f.sub_ja.startsWith("s:") ? "stream:" + f.sub_ja.slice(2) : f.sub_ja.replace(/^f:/, ""),
         sub_ref_stream: f.ref.startsWith("s:") ? Number(f.ref.slice(2)) : null, sub_ref: f.ref.startsWith("f:") ? f.ref.slice(2) : "",
         series_id: inSeries ? inSeries.id : "",
@@ -375,7 +408,11 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       <header>${inSeries ? "添加一集" : "新建项目"}${inSeries && html`<span class="faint" style="font-weight:400">${inSeries.name}</span>`}<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
       <div class="body">
         <div class="section-title">${inSeries ? "视频" : "第一集的视频"}</div>
-        <${FileBrowser} value=${src} onPick=${setSrc}/>
+        <div class="seg-toggle" style="align-self:flex-start">
+          ${[["file", "本地文件"], ["link", "视频链接"]].map(([k, l]) => html`<button class=${from === k ? "on" : ""}
+            onClick=${() => { setFrom(k); localStorage.addFrom = k; setSrc(""); setInfo(null); setSrcUrl(""); }}>${l}</button>`)}
+        </div>
+        ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
         ${src && !info && html`<div class="dim">正在读取视频信息…</div>`}
         ${guessed && html`<div class="notice"><span>此视频可能是项目「${guessed.name}」的一集。添加到该项目后，可共用其角色表、术语表和声音库。</span>
           <button class="btn sm" onClick=${() => setF({ ...f, series_id: guessed.id })}>添加到该项目</button></div>`}

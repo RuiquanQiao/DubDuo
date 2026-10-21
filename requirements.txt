@@ -21,4 +21,6 @@ hf_xet
 audioseal
 omegaconf
 pywebview
+# videos from a link (dubduo/download.py); deno runs YouTube's player script, curl-cffi gets past sites that block plain clients
+yt-dlp[default,curl-cffi,deno]
 pyinstaller

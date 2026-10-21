@@ -90,7 +90,9 @@ def usage():
     """{free, total, episodes, models: [...]}: bytes, for the settings page."""
     du = shutil.disk_usage(paths.PROJECTS if paths.PROJECTS.exists() else paths.ROOT)
     episodes = sum(_size(d) for d in paths.PROJECTS.glob("*/")) if paths.PROJECTS.exists() else 0
-    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models(), "projects": str(paths.PROJECTS)}
+    from . import download
+    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models(), "projects": str(paths.PROJECTS),
+            "downloads": download.size()}
 
 
 def _in_use():

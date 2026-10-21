@@ -8,7 +8,7 @@ datas, binaries, hiddenimports = [("web", "web"), ("dubduo", "dubduo")], [], []
 
 # packages that load data files / submodules dynamically
 for pkg in ["qwen_tts", "audio_separator", "silero_vad", "audioseal", "librosa", "webview", "uvicorn",
-            "onnxruntime", "transformers", "tokenizers", "sklearn", "audiotsm", "pysubs2", "omegaconf", "julius",
+            "onnxruntime", "transformers", "tokenizers", "sklearn", "audiotsm", "pysubs2", "omegaconf", "julius", "yt_dlp", "yt_dlp_ejs", "curl_cffi",
             "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2", "rapidocr"]:
     d, b, h = collect_all(pkg)
     datas += d
@@ -23,6 +23,12 @@ for pkg in ["torch", "torchaudio", "transformers", "tokenizers", "huggingface_hu
         datas += copy_metadata(pkg)
     except Exception:
         pass
+
+# deno runs YouTube's player script for yt-dlp (dubduo/download.py looks for it next to the bundle)
+import shutil as _sh, sys as _sys, os as _os
+_deno = _os.path.join(_os.path.dirname(_sys.executable), "deno.exe")
+if _os.path.isfile(_deno):
+    binaries.append((_deno, "."))
 
 a = Analysis(
     ["launcher.py"],

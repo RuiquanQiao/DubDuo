@@ -11,6 +11,7 @@ ROOT = Path(os.environ.get("DUBDUO_HOME", Path(__file__).resolve().parent.parent
 WORKSPACE = ROOT / "workspace"
 PROJECTS = WORKSPACE / "projects"
 LIBRARY = WORKSPACE / "library"  # 角色声音库（各集共用，按项目区分）
+DOWNLOADS = WORKSPACE / "downloads"  # videos added from a link (download.py): working files
 SETTINGS_FILE = WORKSPACE / "settings.json"
 WEB = BUNDLE / "web"
 

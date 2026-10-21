@@ -95,6 +95,7 @@ class Project:
     id: str
     name: str
     source: str               # absolute path of the source video
+    source_url: str = ""      # the link it was downloaded from (download.py): fetched again when needed
     clip_start: float = 0.0
     clip_dur: float = 0.0
     duration: float = 0.0
