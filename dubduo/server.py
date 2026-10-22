@@ -457,7 +457,7 @@ def _series_json(s):
             x["size"] = pipeline.card(x["id"])["size"]
         except Exception:
             pass
-    voices = [voicelib.public(v) for v in voicelib.library() if v.get("series") == s.id]
+    voices = [voicelib.public(v) for v in voicelib.library(s.id)]
     return s.to_json() | {"episodes": sorted(eps, key=lambda x: (x["episode"], x["created"])), "voices": voices}
 
 
@@ -503,13 +503,16 @@ def patch_series(sid: str, data: dict = Body(...)):
 
 @app.delete("/api/series/{sid}")
 def delete_series(sid: str):
-    """Splits the project up: each of its episodes becomes a project of its own. Nothing is deleted
-    (episodes, voice clips stay); an empty project simply disappears."""
+    """Splits the project up: each of its episodes becomes a project of its own and takes the voices it
+    contributed to the voice library. Nothing is deleted; an empty project simply disappears."""
+    lib = voicelib.folder(sid)
     for x in list_projects():
         if x["series_id"] == sid:
             update(x["id"], lambda p: setattr(p, "series_id", ""))
     series_mod.delete(sid)
-    series_mod.adopt_loose()
+    new = series_mod.adopt_loose()
+    if lib:
+        voicelib.split(lib, new)
     _sync()
     return {"ok": True}
 
@@ -541,7 +544,7 @@ def suggest_cast(sid: str):
 
 @app.post("/api/projects/{pid}/library-sync")
 def library_sync(pid: str):
-    """Store every named character of this episode in the voice library (the series' if it has one)."""
+    """Store every named character of this episode in its project's voice library."""
     p = P(pid)
     with timed("library"):
         n = pipeline.sync_library(p)
@@ -1007,7 +1010,7 @@ def stale_voices(pid: str):
 
 @app.post("/api/projects/{pid}/characters/{cid}/save-to-library")
 def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
-    """Store this character's voiceprint + best reference lines in the voice library (the series' if any)."""
+    """Store this character's voiceprint + best reference lines in its project's voice library."""
     p = P(pid)
     c = p.char(cid)
     if not c:
@@ -1015,7 +1018,7 @@ def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
     vocals, _ = pipeline.stems(p)
     try:
         with timed("save_char"):
-            item = voicelib.save_character(p, c, vocals, p.series_id)
+            item = voicelib.save_character(p, c, vocals)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if p.series_id:
@@ -1027,35 +1030,37 @@ def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
     return {"library": voicelib.public(item)}
 
 
-@app.get("/api/library")
-def get_library():
-    return [voicelib.public(x) for x in voicelib.library()]
+# each project has its own voice library (voicelib.py): /api/series/{sid}/voices
+
+@app.get("/api/series/{sid}/voices")
+def get_voices(sid: str):
+    return [voicelib.public(x) for x in voicelib.library(sid)]
 
 
-@app.get("/api/library/{vid}/sample")
-def library_sample(vid: str):
+@app.get("/api/series/{sid}/voices/{vid}/sample")
+def voice_sample(sid: str, vid: str):
     import io
 
     import soundfile as sf
-    item = voicelib.get(vid)
+    item = voicelib.get(sid, vid)
     if not item:
         raise HTTPException(404, "声音库中没有该角色。")
     buf = io.BytesIO()
-    sf.write(buf, voicelib.sample(item), media.SR, format="WAV")
+    sf.write(buf, voicelib.sample(sid, item), media.SR, format="WAV")
     return Response(buf.getvalue(), media_type="audio/wav")
 
 
-@app.patch("/api/library/{vid}")
-def patch_library(vid: str, data: dict = Body(...)):
-    item = voicelib.rename(vid, data["name"]) if "name" in data else voicelib.get(vid)
+@app.patch("/api/series/{sid}/voices/{vid}")
+def patch_voice(sid: str, vid: str, data: dict = Body(...)):
+    item = voicelib.rename(sid, vid, data["name"]) if "name" in data else voicelib.get(sid, vid)
     if not item:
         raise HTTPException(404, "声音库中没有该角色。")
     return voicelib.public(item)
 
 
-@app.delete("/api/library/{vid}")
-def delete_library(vid: str):
-    voicelib.remove(vid)
+@app.delete("/api/series/{sid}/voices/{vid}")
+def delete_voice(sid: str, vid: str):
+    voicelib.remove(sid, vid)
     return {"ok": True}
 
 

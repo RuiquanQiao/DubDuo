@@ -5,7 +5,7 @@ Two places:
   downloaded models (CACHE) and other caches. Machine things, not the user's work.
 - the data folder (data(), 设置 › 数据文件夹, by default 视频/DubDuo for the desktop app): the user's
   work, one subfolder per project (series.py) holding its episodes' working files, 导出/ (exported
-  videos) and 下载/ (videos downloaded from a link), plus 声音库/ (the voice library) beside them.
+  videos), 下载/ (videos downloaded from a link) and 声音库/ (its voice library, voicelib.py).
   Intermediate files inside it are still tidied away (storage.py, download.py).
 """
 import os
@@ -75,10 +75,6 @@ def data():
 def set_data(folder):
     global _data
     _data = Path(folder)
-
-
-def library():
-    return data() / LIBRARY_NAME
 
 
 # Models (10+ GB). Default next to the data so a rebuilt exe never re-downloads; override with

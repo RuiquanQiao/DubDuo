@@ -85,9 +85,9 @@ class VoiceBank:
                         "arousal": script.line_arousal(s, self.base), "q": q, "own": True, "id": s.id})
         if char.library_id:
             from . import voicelib
-            item = voicelib.get(char.library_id)
+            item = voicelib.get(self.p.series_id, char.library_id)
             if item:
-                lib = voicelib.clips(item, exclude_ep=self.p.id)
+                lib = voicelib.clips(self.p.series_id, item, exclude_ep=self.p.id)
                 lb = prosody.baseline([r.get("prosody") for _, r in lib if r.get("prosody")])
                 for audio, r in lib:
                     out.append({"audio": audio, "seg": None, "text": r.get("text", ""), "dur": len(audio) / SR, "emotion": r.get("emotion", ""),

@@ -83,7 +83,7 @@ class Character:
     name: str
     color: str
     ref_segments: list = field(default_factory=list)  # segment ids used as voice reference
-    library_id: str = ""      # link to cross-project voice library entry
+    library_id: str = ""      # its entry in the project's voice library (voicelib.py)
     dub: bool = True          # False = keep original Japanese for this character
     name_source: str = ""     # where the name came from: "" placeholder | user | ai | library | subs
     name_evidence: str = ""   # why the AI thinks this is the name (shown to the user)

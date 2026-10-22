@@ -202,13 +202,13 @@ export function SeriesPanel({ sid, onClose }) {
     setBusy("");
   };
   const voice = async (v, act) => {
-    if (act === "play") return new Audio(`/api/library/${v.id}/sample?t=${Date.now()}`).play();
+    if (act === "play") return new Audio(`/api/series/${sid}/voices/${v.id}/sample?t=${Date.now()}`).play();
     if (act === "del" && confirm(`从声音库删除「${v.name}」？已生成的配音不受影响。`)) {
-      await api.del(`/api/library/${v.id}`); setS(await api.get(`/api/series/${sid}`));
+      await api.del(`/api/series/${sid}/voices/${v.id}`); setS(await api.get(`/api/series/${sid}`));
     }
     if (act === "rename") {
       const name = prompt("新名称", v.name);
-      if (name) { await api.patch(`/api/library/${v.id}`, { name }); setS(await api.get(`/api/series/${sid}`)); }
+      if (name) { await api.patch(`/api/series/${sid}/voices/${v.id}`, { name }); setS(await api.get(`/api/series/${sid}`)); }
     }
   };
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>

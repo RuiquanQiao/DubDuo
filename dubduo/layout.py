@@ -6,7 +6,7 @@
         S02E01_教室_9e8ad3ff/     an episode's working files (project.json, stems, takes …)
         导出/                     its exported videos (exports.py)
         下载/                     videos downloaded from a link (download.py), deleted after export
-      声音库/                     the voice library, shared by every project (voicelib.py)
+        声音库/                   its voice library (voicelib.py): characters' voiceprints and clips
 
 Files are found by scanning, not by remembered paths: an episode is wherever its project.json is, a
 project wherever its series.json is. Folders follow the data: an episode moved to another project, a
@@ -15,7 +15,8 @@ download, a player holding a file open); otherwise at the next sync() (start-up,
 Paths stored in episodes (a downloaded source video, exported videos) are rewritten when they move.
 
 Before the data folder (2026-10-22) the work lived in <program>/workspace/{projects,series,library,
-downloads} and exports in a chosen export folder: migrate() moves it all once.
+downloads} and exports in a chosen export folder: migrate() moves it all once. On 2026-10-22 the voice
+library was one <data>/声音库 shared by every project; migrate() hands each project its own entries.
 """
 import json
 import os
@@ -237,7 +238,7 @@ def _drop_if_empty(d):
     """Remove a project folder left with nothing in it (empty 导出 / 下载 included)."""
     if d == paths.data() or not d.is_dir() or (d / SERIES_FILE).exists():
         return
-    for sub in (EXPORTS_NAME, DOWNLOADS_NAME):
+    for sub in (EXPORTS_NAME, DOWNLOADS_NAME, LIBRARY_NAME):
         try:
             (d / sub).rmdir()
         except OSError:
@@ -355,6 +356,7 @@ def migrate(log=print):
               if d.is_dir() and any(d.iterdir())]
     if cfg.get("data_dir") and not legacy:
         _adopt_exports(Path(cfg.get("export_dir") or paths.data()), log)
+        _adopt_library(log)
         return
     if not cfg.get("data_dir"):
         root = Path(os.environ.get("DUBDUO_DATA") or (cfg.get("export_dir") if legacy else "") or paths.default_data())
@@ -387,8 +389,9 @@ def migrate(log=print):
             log(f"episode {d.name} not moved yet: {e}")
     forget()
     # the voice library
+    shared = root / LIBRARY_NAME  # voicelib.adopt_shared() below hands it out to the projects
     if paths.LEGACY_LIBRARY.is_dir():
-        _merge(paths.LEGACY_LIBRARY, paths.library()) if paths.library().exists() else _move(paths.LEGACY_LIBRARY, paths.library())
+        _merge(paths.LEGACY_LIBRARY, shared) if shared.exists() else _move(paths.LEGACY_LIBRARY, shared)
     # downloaded videos: into the 下载 folder of the project of the episode that uses them. Episodes are read
     # straight from their files (an episode list that skipped one must not orphan its video); one nobody
     # uses goes to the data folder's own 下载, where download.tidy() removes it after a day
@@ -417,4 +420,13 @@ def migrate(log=print):
         except OSError:
             pass
     forget()
+    _adopt_library(log)
     log("data folder ready")
+
+
+def _adopt_library(log=print):
+    """The voice library shared by every project (<data>/声音库) into each project's own folder."""
+    if (paths.data() / LIBRARY_NAME / "characters.json").is_file():
+        from . import series, voicelib
+        series.adopt_loose()  # an entry learned from an episode without a project goes with that episode
+        voicelib.adopt_shared(log)

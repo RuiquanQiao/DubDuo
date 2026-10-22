@@ -7,18 +7,21 @@ per line, so what matters is *which* 10 s. A bigger pool lets DubDuo
 - find a clip whose emotion matches the line being dubbed (a scream for a scream),
 - recognise the character by voice in a new episode (voiceprint centroid).
 
-Stored as workspace/library/characters.json plus one folder of wav clips per character.
-Entry: {id, name, series, emb, n, episodes, refs: [{file, text, dur, ep, emotion, intensity, prosody, sim}]}
+Each project (series.py) has its own: <project folder>/声音库/characters.json plus one folder of wav clips
+per character, so it goes wherever the project's folder goes (renamed, moved, another data folder).
+Projects never see each other's voices; every function takes the project's id (`sid`).
+Entry: {id, name, emb, n, episodes, contrib, refs: [{file, text, dur, ep, emotion, intensity, prosody, sim}]}
 """
 import json
+import shutil
 import threading
 import time
 
 import numpy as np
 
-from . import media, prosody, voiceprint
+from . import layout, media, prosody, voiceprint
 from .media import SR
-from . import paths
+from .paths import LIBRARY_NAME
 from .project import new_id
 
 MATCH_THRESHOLD = 0.6     # cluster-to-library similarity to auto-name a character
@@ -26,23 +29,38 @@ CLEAN_SIM = 0.45          # a clip further than this from the character's voicep
 PER_EPISODE = 14          # reference clips kept per character per episode
 MAX_REFS = 90
 LOCK = threading.RLock()  # every read-modify-write of characters.json (jobs and editor requests run in parallel)
+NO_PROJECT = "本集不属于任何项目，无法存入声音库。"
 
 
-def library():
-    f = paths.library() / "characters.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+def folder(sid):
+    """The project's voice library folder; None without a (still existing) project."""
+    f = layout.series_file(sid) if sid else None
+    return f.parent / LIBRARY_NAME if f and f.exists() else None
 
 
-def save_library(items):
-    f = paths.library() / "characters.json"
+def library(sid):
+    d = folder(sid)
+    f = d / "characters.json" if d else None
+    return json.loads(f.read_text(encoding="utf-8")) if f and f.exists() else []
+
+
+def save_library(sid, items):
+    d = folder(sid)
+    if d is None:
+        raise ValueError(NO_PROJECT)
+    _write(d, items)
+
+
+def _write(d, items):
+    f = d / "characters.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(f)
 
 
-def get(vid):
-    return next((x for x in library() if x["id"] == vid), None)
+def get(sid, vid):
+    return next((x for x in library(sid) if x["id"] == vid), None)
 
 
 def public(item):
@@ -50,12 +68,10 @@ def public(item):
     return {k: v for k, v in item.items() if k not in ("emb", "contrib")} | {"clips": len(item.get("refs", []))}
 
 
-def match(centroid, series=""):
-    """Best library entry for a voice. Within a series only that series' characters are considered."""
+def match(centroid, sid):
+    """Best entry of the project's library for a voice."""
     best, best_sim = None, 0.0
-    for item in library():
-        if series and item.get("series") != series:
-            continue
+    for item in library(sid):
         if not item.get("emb"):
             continue
         sim = voiceprint.cos(centroid, np.array(item["emb"]))
@@ -89,8 +105,11 @@ def _pick(lines, embs, centroid, n):
     return out
 
 
-def save_character(project, char, vocals, series=""):
-    """Add (or refresh) this episode's contribution for one character. Returns the library entry."""
+def save_character(project, char, vocals):
+    """Add (or refresh) this episode's contribution for one character to its project's library.
+    Returns the library entry."""
+    if folder(project.series_id) is None:
+        raise ValueError(NO_PROJECT)
     own = [s for s in project.segments if s.speaker == char.id and s.dur >= 0.8 and "song" not in s.flags]  # singing is not their voice
     lines = [s for s in own if "speaker_guess" not in s.flags] or own
     if not lines:
@@ -100,16 +119,17 @@ def save_character(project, char, vocals, series=""):
     if not embs:
         raise ValueError(f"「{char.name}」缺少足够长的台词")
     with LOCK:  # read-modify-write of characters.json: the editor may rename or delete entries meanwhile
-        return _merge(project, char, vocals, series, lines, embs)
+        return _merge(project, char, vocals, lines, embs)
 
 
-def _merge(project, char, vocals, series, lines, embs):
-    lib = library()
+def _merge(project, char, vocals, lines, embs):
+    sid = project.series_id
+    lib = library(sid)
     item = next((x for x in lib if x["id"] == char.library_id), None) if char.library_id else None
     if item is None:
-        item = next((x for x in lib if x["name"] == char.name and x.get("series", "") == series and series), None)
+        item = next((x for x in lib if x["name"] == char.name), None)
     if item is None:
-        item = {"id": new_id("v"), "name": char.name, "series": series, "emb": [], "n": 0, "refs": [], "episodes": []}
+        item = {"id": new_id("v"), "name": char.name, "emb": [], "n": 0, "refs": [], "episodes": []}
         lib.append(item)
     ep_cent = np.mean(list(embs.values()), axis=0)
     ep_cent /= np.linalg.norm(ep_cent) + 1e-9
@@ -127,10 +147,9 @@ def _merge(project, char, vocals, series, lines, embs):
     if project.id not in eps:
         eps.append(project.id)
     item["name"] = char.name
-    item["series"] = series or item.get("series", "")
     item["updated"] = time.time()
 
-    vdir = paths.library() / item["id"]
+    vdir = folder(sid) / item["id"]
     vdir.mkdir(parents=True, exist_ok=True)
     for r in [r for r in item["refs"] if r.get("ep") == project.id]:
         (vdir / r["file"]).unlink(missing_ok=True)
@@ -151,49 +170,133 @@ def _merge(project, char, vocals, series, lines, embs):
         item["refs"] = item["refs"][:MAX_REFS]
         for r in drop:
             (vdir / r["file"]).unlink(missing_ok=True)
-    save_library(lib)
+    save_library(sid, lib)
     char.library_id = item["id"]
     return item
 
 
-def clips(item, exclude_ep=""):
+def clips(sid, item, exclude_ep=""):
     """Reference clips of a library entry from other episodes: [(audio, ref_dict)]."""
-    out = []
-    for r in item.get("refs", []):
+    out, d = [], folder(sid)
+    for r in item.get("refs", []) if d else []:
         if r.get("ep") == exclude_ep:
             continue
-        f = paths.library() / item["id"] / r["file"]
+        f = d / item["id"] / r["file"]
         if f.exists():
             out.append((media.read_mono(f), r))
     return out
 
 
-def sample(item, n=3):
+def sample(sid, item, n=3):
     """A few clips back to back (to hear who a library character is)."""
     refs = sorted(item.get("refs", []), key=lambda r: -r.get("sim", 0))[:n]
     gap = np.zeros(int(0.35 * SR), dtype=np.float32)
-    parts = []
-    for r in refs:
-        f = paths.library() / item["id"] / r["file"]
+    parts, d = [], folder(sid)
+    for r in refs if d else []:
+        f = d / item["id"] / r["file"]
         if f.exists():
             parts += [media.read_mono(f), gap]
     return np.concatenate(parts) if parts else gap
 
 
-def rename(vid, name):
+def rename(sid, vid, name):
     with LOCK:
-        lib = library()
+        lib = library(sid)
         item = next((x for x in lib if x["id"] == vid), None)
         if item:
             item["name"] = name
-            save_library(lib)
+            save_library(sid, lib)
         return item
 
 
-def remove(vid):
-    import shutil
+def remove(sid, vid):
+    d = folder(sid)
+    if d is None:
+        return
     with LOCK:
-        save_library([x for x in library() if x["id"] != vid])
-    d = paths.library() / vid
-    if d.exists() and d.parent == paths.library():
-        shutil.rmtree(d)
+        save_library(sid, [x for x in library(sid) if x["id"] != vid])
+    if vid and (d / vid).is_dir():
+        shutil.rmtree(d / vid)
+
+
+# ---------------------------------------------------------------- entries changing project
+
+def _part(item, eps):
+    """The share of an entry learned from the episodes `eps`, or None if they gave it nothing."""
+    refs = [r for r in item.get("refs", []) if r.get("ep") in eps]
+    contrib = {e: c for e, c in (item.get("contrib") or {}).items() if e in eps}
+    if not refs and not contrib and not (set(item.get("episodes") or []) & eps):
+        return None
+    out = {k: v for k, v in item.items() if k not in ("refs", "contrib", "episodes", "series")}
+    out |= {"refs": refs, "episodes": [e for e in item.get("episodes") or [] if e in eps], "contrib": contrib}
+    if contrib:
+        tot = sum(c["n"] for c in contrib.values())
+        out["emb"] = (np.sum([np.array(c["emb"]) * c["n"] for c in contrib.values()], axis=0) / tot).tolist()
+        out["n"] = tot
+    return out
+
+
+def _add(src_dir, item, sid):
+    """Copy an entry (and its clips from `src_dir`) into the project's library; an entry with the same id is replaced."""
+    dst = folder(sid)
+    (dst / item["id"]).mkdir(parents=True, exist_ok=True)
+    for r in item.get("refs", []):
+        f = src_dir / item["id"] / r["file"]
+        if f.is_file() and not (dst / item["id"] / r["file"]).exists():
+            shutil.copy2(f, dst / item["id"] / r["file"])
+    save_library(sid, [x for x in library(sid) if x["id"] != item["id"]] + [item])
+
+
+def split(lib_dir, sid_of):
+    """A project was split up (its series.json is gone): each episode takes what it contributed to the
+    voices of the old library at `lib_dir` into its new project's. `sid_of` {episode id: new project}.
+    The old library goes once everything has a new home."""
+    f = lib_dir / "characters.json"
+    if not f.is_file():
+        return
+    with LOCK:
+        items = json.loads(f.read_text(encoding="utf-8"))
+        for ep, sid in sid_of.items():
+            if folder(sid) is None:
+                continue
+            for item in items:
+                part = _part(item, {ep})
+                if part is not None:
+                    _add(lib_dir, part, sid)
+        shutil.rmtree(lib_dir, ignore_errors=True)
+
+
+def adopt_shared(log=print):
+    """The voice library shared by every project (<data>/声音库, 2026-10-22, and before it <program>/workspace/
+    library) into each project's own: an entry goes to the project it names, else to the project of the
+    episodes it was learned from. Entries no project claims stay where they are. Safe to run again."""
+    from . import paths
+    from . import series as series_mod
+    from .project import list_projects
+    src = paths.data() / LIBRARY_NAME
+    f = src / "characters.json"
+    if not f.is_file():
+        return
+    with LOCK:
+        items = json.loads(f.read_text(encoding="utf-8"))
+        have = {s.id for s in series_mod.all_series()}
+        ep_sid = {x["id"]: x["series_id"] for x in list_projects() if x["series_id"] in have}
+        left = []
+        for item in items:
+            sids = {item["series"]} if item.get("series") in have else {ep_sid[e] for e in item.get("episodes") or [] if e in ep_sid}
+            if not sids:
+                left.append(item)
+                continue
+            for sid in sids:  # learned in episodes now in different projects: each takes its own part
+                part = {k: v for k, v in item.items() if k != "series"} if len(sids) == 1 else \
+                    _part(item, {e for e, s in ep_sid.items() if s == sid})
+                if part is not None:
+                    _add(src, part, sid)
+        if left:
+            log(f"{len(left)} voice library entries belong to no project; kept in {src}")
+            for item in items:
+                if item not in left and (src / item["id"]).is_dir():
+                    shutil.rmtree(src / item["id"], ignore_errors=True)
+            _write(src, left)
+        else:
+            shutil.rmtree(src, ignore_errors=True)

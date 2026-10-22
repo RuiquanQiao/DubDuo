@@ -156,8 +156,8 @@ def check_api(base, fx):
     say("3/4 api")
     q = urllib.parse.quote
     src = str(Path(fx["videos"]) / next(p.name for p in Path(fx["videos"]).glob("*.mp4")))
-    gets = ["/api/system", "/api/version", "/api/settings", "/api/projects", "/api/series", f"/api/series/{q(fx['series'])}", "/api/library",
-            "/api/library/v0/sample", f"/api/fs?path={q(fx['videos'])}", f"/api/probe?path={q(src)}",
+    gets = ["/api/system", "/api/version", "/api/settings", "/api/projects", "/api/series", f"/api/series/{q(fx['series'])}", f"/api/series/{q(fx['series'])}/voices",
+            f"/api/series/{q(fx['series'])}/voices/v0/sample", f"/api/fs?path={q(fx['videos'])}", f"/api/probe?path={q(src)}",
             f"/api/preview/frame?path={q(src)}&t=10", f"/api/preview/envelope?path={q(src)}", f"/api/preview/snippet?path={q(src)}&t=5"]
     for pid in ("long_names_s1", "whole_episode_s2", "standalone_s3"):
         gets += [f"/api/projects/{pid}", f"/api/projects/{pid}/history", f"/api/projects/{pid}/peaks/vocals", f"/api/projects/{pid}/peaks/bgm",

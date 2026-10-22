@@ -47,7 +47,7 @@ def build(home):
     if home.exists():
         shutil.rmtree(home)
     (home / "workspace").mkdir(parents=True)
-    data = home / "data"  # the data folder (paths.data): a project's folder each, the voice library beside them
+    data = home / "data"  # the data folder (paths.data): a project's folder each, with its voice library
     (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False, "data_dir": str(data)}), encoding="utf-8")
     # real folders look like this: spaces, full-width and ASCII brackets, parentheses (which break an unquoted CSS url())
     src_dir = home / "videos" / "进击的巨人 S4 (2020.12)" / "[Spade][BDrip][1080p][简日双语] it's 100% (test)"
@@ -185,15 +185,16 @@ def build(home):
             m.exports[0]["at"] = now - 200
             m.save()
 
-    # voice library entries (with clips) for the series panel
-    lib = []
+    # voice library entries (with clips) for the series panel, in the project's own 声音库
+    from dubduo import voicelib
+    lib, ld = [], voicelib.folder(s.id)
     for k in range(4):
         vid = f"v{k}"
-        (paths.library() / vid).mkdir(parents=True)
-        shutil.copy(Project.load("long_names_s1").dir / "vocals.wav", paths.library() / vid / "a.wav")
-        lib.append({"id": vid, "name": NAMES[k], "series": s.id, "emb": [0.1] * 256, "n": 120, "episodes": ["long_names_s1", "whole_episode_s2"],
+        (ld / vid).mkdir(parents=True)
+        shutil.copy(Project.load("long_names_s1").dir / "vocals.wav", ld / vid / "a.wav")
+        lib.append({"id": vid, "name": NAMES[k], "emb": [0.1] * 256, "n": 120, "episodes": ["long_names_s1", "whole_episode_s2"],
                     "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
-    (paths.library() / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
+    (ld / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
     # downloaded models for 设置 › 存储空间: one in use, one optional, one no longer used (long name)
     for mid in ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Wespeaker/wespeaker-voxceleb-gemini-DFresnet114-LM-very-long-name"):
         m = home / ".cache" / "hf" / "hub" / ("models--" + mid.replace("/", "--")) / "blobs"

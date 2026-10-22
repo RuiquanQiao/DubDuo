@@ -59,7 +59,8 @@ old_episode("e1", "jjk_1", video, old_exports / "e1 [英文配音].mkv")
 (old_exports / "e3 [英文配音].mkv").write_bytes(b"moved by hand")  # recorded in Downloads, moved by the user afterwards
 old_episode("e2", "jjk_1", dl / "ep [BV1].mkv")
 old_episode("e3", "aot_2", video, home / "Downloads" / "e3 [英文配音].mkv")
-(ws / "library" / "characters.json").write_text("[]", encoding="utf-8")
+(ws / "library" / "characters.json").write_text(json.dumps([{"id": "v1", "name": "Gojo", "series": "jjk_1", "episodes": ["e1"],
+                                                          "refs": [{"file": "a.wav", "ep": "e1"}]}]), encoding="utf-8")
 (ws / "library" / "v1").mkdir()
 (ws / "library" / "v1" / "a.wav").write_bytes(b"w")
 
@@ -84,7 +85,8 @@ check(Path(e1.source) == video, "a video of the user's own is not moved")
 e3 = Project.load("e3")
 check(Path(e3.exports[0]["path"]) == data / "进击的巨人" / "导出" / "e3 [英文配音].mkv" and Path(e3.exports[0]["path"]).is_file(),
       f"an export the user moved into the export folder is found by name: {e3.exports[0]['path']}")
-check((paths.library() / "v1" / "a.wav").is_file() and (paths.library() / "characters.json").is_file(), "the voice library moves")
+check((jjk / "声音库" / "v1" / "a.wav").is_file() and (jjk / "声音库" / "characters.json").is_file(), "the voice library goes into its project's folder")
+check(not (data / "声音库").exists(), "no voice library is left shared by every project")
 check(not any((ws / d).exists() for d in ("projects", "series", "library", "downloads")), "nothing is left in the old places")
 check((data / "下载" / "unused").is_dir(), "a download no episode uses is kept for tidy(), not deleted")
 check({x["id"] for x in list_projects()} == {"e1", "e2", "e3"} and len(series_mod.all_series()) == 2, "everything is found again")
@@ -135,7 +137,7 @@ check({x["id"] for x in list_projects()} == {"e1", "e2", "e3", "f1"}, "every epi
 e1, e2 = Project.load("e1"), Project.load("e2")
 check(e1.dir == other / "葬送的芙莉莲" / "e1" and Path(e1.exports[0]["path"]).is_file() and Path(e2.source).is_file(),
       f"with its exports and downloads: {e1.exports[0]['path']}")
-check((paths.library() / "v1" / "a.wav").is_file(), "the voice library moves")
+check(any((d / "声音库" / "v1" / "a.wav").is_file() for d in other.iterdir()), "the voice library moves with its project")
 check((data / "my notes.txt").is_file(), "a file of the user's own stays in the old folder")
 try:
     layout.move_data(other / "inside")

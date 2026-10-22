@@ -1080,14 +1080,14 @@ def _render(p: Project, job: Job, kinds, tmp):
 
 
 def sync_library(p: Project, job=None):
-    """Store every named character of this episode in the series' voice library. Returns how many."""
+    """Store every named character of this episode in its project's voice library. Returns how many."""
     vocals, _ = stems(p)
     done = {}
     for c in p.characters:
         if is_placeholder(c.name) or c.name_source == "song" or not any(s.speaker == c.id for s in p.segments):
             continue
         try:
-            item = voicelib.save_character(p, c, vocals, p.series_id)
+            item = voicelib.save_character(p, c, vocals)
             done[c.id] = item["id"]
         except ValueError as e:
             if job:

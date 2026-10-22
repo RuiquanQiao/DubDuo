@@ -4,8 +4,8 @@ episode (集); the code keeps the old names: Series = 项目, Project = 集. Eve
 What the episodes share:
 - the cast: names, how each character talks (fed to script reading and translation)
 - the glossary and series notes (fix "領域展開 → Domain Expansion" once, every episode uses it)
-- the voice library entries (voicelib.py): each character's voiceprint and reference clips, collected
-  from every episode, so episode 5 can borrow a scream recorded in episode 2
+- the voice library (voicelib.py, the project folder's 声音库): each character's voiceprint and
+  reference clips, collected from every episode, so episode 5 can borrow a scream recorded in episode 2
 
 An episode's own glossary/notes still exist and win over the series' for that episode.
 Stored as series.json in the project's own folder in the data folder (layout.py), which is named after it.
@@ -99,24 +99,16 @@ _adopting = threading.Lock()
 def adopt_loose():
     """Give every episode without a (still existing) series one of its own, so nothing sits outside a
     project: episodes from before projects existed, or those of a project that was split up.
-    Voice-library entries learned only from that episode move with it. Returns the number adopted."""
-    from . import voicelib
-    with _adopting, voicelib.LOCK:
+    Returns {episode id: its new project}."""
+    with _adopting:
         have = {s.id for s in all_series()}
         loose = [x for x in list_projects() if x["series_id"] not in have]
-        if not loose:
-            return 0
-        lib, moved = voicelib.library(), False
+        out = {}
         for x in loose:
             s = create(title_from(x["name"]))
             update(x["id"], lambda p, sid=s.id: setattr(p, "series_id", sid))
-            for item in lib:
-                eps = set(item.get("episodes") or [])
-                if not item.get("series") and eps and eps <= {x["id"]}:
-                    item["series"], moved = s.id, True
-        if moved:
-            voicelib.save_library(lib)
-        return len(loose)
+            out[x["id"]] = s.id
+        return out
 
 
 # ---------------------------------------------------------------- what an episode actually uses

@@ -6,7 +6,9 @@ import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExp
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
   const [savingChar, setSavingChar] = useState("");
-  useEffect(() => { api.get("/api/library").then(setLib); }, []);
+  // the voices of this episode's project only: each project has its own voice library
+  const saved = p.characters.map((c) => c.library_id).join();
+  useEffect(() => { p.series_id ? api.get(`/api/series/${p.series_id}/voices`).then(setLib) : setLib([]); }, [p.series_id, saved]);
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
   const patchChar = async (cid, data) => { try { await api.patch(`${base}/characters/${cid}`, data); load(); } catch (e) { toast(e.message, true); } };
   const issues = p.segments.filter(hasIssue);
@@ -85,7 +87,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
             </select>
             ${c.name_source !== "song" && html`<button class="btn sm" disabled=${!!savingChar} title="存入项目声音库，项目中的其他集可按声音自动识别该角色" onClick=${async () => {
               setSavingChar(c.id);
-              try { await api.post(`${base}/characters/${c.id}/save-to-library`, { series: "" }); toast(`「${c.name}」已存入声音库`); load(); } catch (e) { toast(e.message, true); }
+              try { await api.post(`${base}/characters/${c.id}/save-to-library`); toast(`「${c.name}」已存入声音库`); load(); } catch (e) { toast(e.message, true); }
               setSavingChar("");
             }}>存入声音库</button>`}
           </div>
