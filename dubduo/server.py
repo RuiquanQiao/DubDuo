@@ -111,7 +111,7 @@ def version():
 @app.get("/api/settings")
 def get_settings():
     return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS,
-            "export_default": str(exports.downloads()), "browsers": download.BROWSERS}
+            "export_default": str(exports.downloads())}
 
 
 @app.put("/api/settings")
@@ -195,14 +195,6 @@ def start_download(data: dict = Body(...)):
         return download.start(data.get("url", "")).to_json()
     except ValueError as e:
         raise HTTPException(400, str(e))
-
-
-@app.get("/api/download/sign-in")
-def download_sign_in(browser: str = ""):
-    """Can downloads use this browser's sign-in, and to which sites is it signed in (cookie names only)."""
-    if browser not in download.BROWSERS:
-        raise HTTPException(400, "不支持该浏览器。")
-    return download.check(browser)
 
 
 @app.get("/api/download/{tid}")

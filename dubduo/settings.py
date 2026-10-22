@@ -32,7 +32,6 @@ DEFAULTS = {
     "export_dir": "",   # where exported videos go; "" = the user's Downloads folder (exports.py)
     "export_kinds": ["mkv"],  # formats ticked in the export dialog last time
     "download_cleanup": True,  # delete a video downloaded from a link once the episode is exported (download.py)
-    "download_cookies": "",    # browser whose sign-in a download uses (videos that need an account), "" = none
 }
 
 

@@ -27,11 +27,16 @@ FORMAT = "bv*+ba/b"
 FORMAT_SORT = ["res:1080", "vcodec:h264", "acodec:aac"]
 SUB_LANGS = ["ja", "ja-.*", "jpn", "en", "en-.*", "eng", "zh.*", "chi", "-live_chat", "-danmaku"]
 ORPHAN_AGE = 24 * 3600
-# browsers whose sign-in a download can use (设置 › 下载), as yt-dlp names them. Chrome and Edge since 2024
-# (version 127 / 130) lock their sign-ins to themselves (app-bound encryption): check() says so when chosen.
-BROWSERS = {"": "不使用", "firefox": "Firefox", "chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
+# browsers whose sign-ins a download uses, as yt-dlp names them, read on their own: the user only gives a
+# link. Firefox last, so its cookies win where two browsers are signed in to one site. Chrome and Edge
+# since 2024 (version 127 / 130) lock their sign-ins to themselves (app-bound encryption) and are skipped.
+BROWSERS = ["chrome", "edge", "brave", "opera", "vivaldi", "chromium", "firefox"]
+# YouTube may flag an account whose cookies a downloader uses: its sign-in is sent only when the video
+# cannot be had without it (members-only, age check)
+GUARDED = ("youtube.com", "google.com", "youtu.be")
 
 _tasks = {}
+_unreadable = set()  # browsers that failed once (not installed, or locked): not tried again this run
 
 
 class Cancelled(Exception):
@@ -93,8 +98,6 @@ def cancel(tid):
 def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, stem=None):
     """Download the video at `url` (and its subtitles) into `folder`. Returns the video's path (.mkv).
     stem: the file name without extension (a download made again goes back to the same path)."""
-    import yt_dlp
-
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     state = {"title": "", "file": 0}
@@ -145,20 +148,16 @@ def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, s
         "js_runtimes": _js_runtimes(),
         "logger": _Log(),
     }
-    browser = settings.load().get("download_cookies") or ""
-    if browser:
-        opts["cookiesfrombrowser"] = (browser,)
+    jar = _browser_cookies()
+    youtube = any(d in url.lower() for d in GUARDED)
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info.get("entries") is not None:
-                info = next((e for e in info["entries"] if e), None)
-                if not info:
-                    raise RuntimeError("该链接中没有可下载的视频。")
-            state["title"] = (info.get("title") or "")[:60]
-            say(f"正在下载「{state['title']}」…", 0.0)
-            info = ydl.process_ie_result(info, download=True)
-            files = [Path(r["filepath"]) for r in info.get("requested_downloads") or [] if r.get("filepath")]
+        try:
+            files = _run(opts, url, [c for c in jar if not c.domain.lstrip(".").endswith(GUARDED)], say, state)
+        except Exception as e:  # noqa: BLE001
+            if not youtube or isinstance(e, Cancelled) or "登录" not in explain(e):
+                raise
+            say("该视频需要登录，正在使用浏览器中的登录状态重试…", 0.0)
+            files = _run(opts, url, jar, say, state)
     except BaseException:
         if not stem:  # a fresh download that failed or was cancelled leaves nothing behind
             shutil.rmtree(folder, ignore_errors=True)
@@ -169,6 +168,38 @@ def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, s
     for f in folder.glob("*.vtt"):  # subtitles the converter could not turn into srt are no use here
         f.unlink(missing_ok=True)
     return video
+
+
+def _run(opts, url, cookies, say, state):
+    import yt_dlp
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        for c in cookies:
+            ydl.cookiejar.set_cookie(c)
+        info = ydl.extract_info(url, download=False)
+        if info.get("entries") is not None:
+            info = next((e for e in info["entries"] if e), None)
+            if not info:
+                raise RuntimeError("该链接中没有可下载的视频。")
+        state["title"] = (info.get("title") or "")[:60]
+        say(f"正在下载「{state['title']}」…", 0.0)
+        info = ydl.process_ie_result(info, download=True)
+        return [Path(r["filepath"]) for r in info.get("requested_downloads") or [] if r.get("filepath")]
+
+
+def _browser_cookies():
+    """The sign-ins of every browser on this computer that DubDuo can read, in memory only (never written
+    to disk). Members-only videos, and Bilibili outside China, need them."""
+    from yt_dlp.cookies import extract_cookies_from_browser
+    jar = {}
+    for b in BROWSERS:
+        if b in _unreadable:
+            continue
+        try:
+            for c in extract_cookies_from_browser(b, logger=_Quiet()):
+                jar[(c.domain, c.path, c.name)] = c
+        except Exception:  # noqa: BLE001  (not installed, or its sign-ins are locked to itself)
+            _unreadable.add(b)
+    return list(jar.values())
 
 
 def ensure(p, say=lambda m, p=None: None):
@@ -277,37 +308,17 @@ def _js_runtimes():
     return out or {"deno": {}}
 
 
-def check(browser):
-    """Can a download use this browser's sign-in? {ok, sites: [sites signed in, by name], error}.
-    Reads the cookie names only, never their values."""
-    if not browser:
-        return {"ok": True, "sites": []}
-    from yt_dlp.cookies import extract_cookies_from_browser
-    try:
-        jar = extract_cookies_from_browser(browser, logger=_Log())
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "sites": [], "error": explain(e)}
-    names = {(c.domain.lstrip("."), c.name) for c in jar}
-    signed = [site for site, domain, cookie in SIGN_IN if (domain, cookie) in names]
-    return {"ok": True, "sites": signed}
-
-
-# a cookie that is only there while the user is signed in: (site, cookie domain, cookie name)
-SIGN_IN = [("哔哩哔哩", "bilibili.com", "SESSDATA"), ("YouTube", "youtube.com", "SAPISID"), ("niconico", "nicovideo.jp", "user_session"),
-           ("Vimeo", "vimeo.com", "vimeo"), ("X", "x.com", "auth_token")]
-
-
 def explain(e):
     """What went wrong, in the window's words: the common failures get a reason and what to do."""
     msg = str(e)
     low = msg.lower()
     for keys, text in (
-        (("could not copy", "cookie database", "failed to decrypt", "app-bound"),
-         "无法读取该浏览器的登录信息：新版 Chrome 和 Edge 的登录信息只有浏览器自身能读取。请在 Firefox 中登录该网站，然后在「设置 › 下载」中选择 Firefox。"),
         (("unsupported url",), "该网址不是可识别的视频页面。请打开视频的播放页面，复制地址栏中的链接。"),
         (("drm",), "该视频受数字版权保护（DRM），无法下载。"),
-        (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot"),
-         "该视频需要登录后才能观看。请在浏览器中登录该网站，然后在「设置 › 下载」中选择该浏览器后重试。"),
+        # Bilibili outside China without a sign-in gets a verification page instead of the video
+        (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot",
+          "[bilibili]"),
+         "该视频需要登录后才能下载。请在 Firefox 中登录该网站后重试（新版 Chrome 和 Edge 的登录状态无法被其他程序读取）。"),
         (("geo", "not available in your country", "region"), "该视频在当前地区不可观看。"),
         (("private video", "video unavailable", "has been removed", "404"), "该视频不存在或已被删除，或未公开。"),
         (("ffmpeg",), "合并画面与声音需要 ffmpeg，请确认已安装 ffmpeg。"),
@@ -321,6 +332,13 @@ def explain(e):
 def _span(sec):
     sec = int(sec)
     return f"{sec} 秒" if sec < 60 else f"{round(sec / 60)} 分钟"
+
+
+class _Quiet:
+    def debug(self, msg):
+        pass
+
+    info = warning = error = debug
 
 
 class _Log:
