@@ -197,6 +197,14 @@ def start_download(data: dict = Body(...)):
         raise HTTPException(400, str(e))
 
 
+@app.get("/api/download/sign-in")
+def download_sign_in(browser: str = ""):
+    """Can downloads use this browser's sign-in, and to which sites is it signed in (cookie names only)."""
+    if browser not in download.BROWSERS:
+        raise HTTPException(400, "不支持该浏览器。")
+    return download.check(browser)
+
+
 @app.get("/api/download/{tid}")
 def get_download(tid: str):
     t = download.get(tid)

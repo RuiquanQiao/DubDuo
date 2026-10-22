@@ -349,7 +349,7 @@ function LinkDownload({ onDone }) {
     ${running && html`<div class="wait"><div class="progress"><i style=${{ width: Math.round(task.progress * 100) + "%" }}></i></div><span>${task.message}</span></div>`}
     ${task && task.status === "error" && html`<div class="hint" style="color:var(--bad)">${task.error}</div>`}
     ${task && task.status === "done" && html`<div class="hint">已下载：${task.path.split("\\").pop()}</div>`}
-    <div class="field-help">支持 YouTube、哔哩哔哩、niconico 等上千个网站，以及大多数直接播放视频的网页。视频最高下载 1080p，网站提供的日文、英文和中文字幕一并下载。下载的视频在本集导出后自动删除，需要时从原链接重新下载。</div>
+    <div class="field-help">支持 YouTube、哔哩哔哩、niconico 等上千个网站，以及大多数直接播放视频的网页。视频最高下载 1080p，网站提供的日文、英文和中文字幕一并下载。下载的视频在本集导出后自动删除，需要时从原链接重新下载。需要登录的视频，请在「设置 › 下载」中选择已登录该网站的浏览器。</div>
   </div>`;
 }
 

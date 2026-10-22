@@ -21,12 +21,15 @@ from . import settings
 from .paths import DOWNLOADS
 from .project import list_projects, new_id
 
-# at most 1080p: the export copies the picture as it is, and a 4K source only makes every step slower
-FORMAT = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
+# at most 1080p, by the shorter side (a portrait 1080x1920 video is 1080p too): the export copies the picture
+# as it is, and a 4K source only makes every step slower. H.264 first: every player and editor reads it.
+FORMAT = "bv*+ba/b"
+FORMAT_SORT = ["res:1080", "vcodec:h264", "acodec:aac"]
 SUB_LANGS = ["ja", "ja-.*", "jpn", "en", "en-.*", "eng", "zh.*", "chi", "-live_chat", "-danmaku"]
 ORPHAN_AGE = 24 * 3600
-# browsers whose sign-in a download can use (设置 › 下载), as yt-dlp names them
-BROWSERS = {"": "不使用", "edge": "Microsoft Edge", "chrome": "Google Chrome", "firefox": "Firefox", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
+# browsers whose sign-in a download can use (设置 › 下载), as yt-dlp names them. Chrome and Edge since 2024
+# (version 127 / 130) lock their sign-ins to themselves (app-bound encryption): check() says so when chosen.
+BROWSERS = {"": "不使用", "firefox": "Firefox", "chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
 
 _tasks = {}
 
@@ -120,6 +123,10 @@ def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, s
 
     opts = {
         "format": FORMAT,
+        "format_sort": FORMAT_SORT,
+        # Bilibili's video servers refuse one long request for a whole picture stream (HTTP 567) and
+        # serve it in 10 MB pieces; other sites don't mind
+        "http_chunk_size": 10 * 2 ** 20,
         "merge_output_format": "mkv",
         "outtmpl": {"default": str(folder / ((stem or "%(title).120B [%(id)s]") + ".%(ext)s"))},
         "windowsfilenames": True,
@@ -270,11 +277,33 @@ def _js_runtimes():
     return out or {"deno": {}}
 
 
+def check(browser):
+    """Can a download use this browser's sign-in? {ok, sites: [sites signed in, by name], error}.
+    Reads the cookie names only, never their values."""
+    if not browser:
+        return {"ok": True, "sites": []}
+    from yt_dlp.cookies import extract_cookies_from_browser
+    try:
+        jar = extract_cookies_from_browser(browser, logger=_Log())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "sites": [], "error": explain(e)}
+    names = {(c.domain.lstrip("."), c.name) for c in jar}
+    signed = [site for site, domain, cookie in SIGN_IN if (domain, cookie) in names]
+    return {"ok": True, "sites": signed}
+
+
+# a cookie that is only there while the user is signed in: (site, cookie domain, cookie name)
+SIGN_IN = [("哔哩哔哩", "bilibili.com", "SESSDATA"), ("YouTube", "youtube.com", "SAPISID"), ("niconico", "nicovideo.jp", "user_session"),
+           ("Vimeo", "vimeo.com", "vimeo"), ("X", "x.com", "auth_token")]
+
+
 def explain(e):
     """What went wrong, in the window's words: the common failures get a reason and what to do."""
     msg = str(e)
     low = msg.lower()
     for keys, text in (
+        (("could not copy", "cookie database", "failed to decrypt", "app-bound"),
+         "无法读取该浏览器的登录信息：新版 Chrome 和 Edge 的登录信息只有浏览器自身能读取。请在 Firefox 中登录该网站，然后在「设置 › 下载」中选择 Firefox。"),
         (("unsupported url",), "该网址不是可识别的视频页面。请打开视频的播放页面，复制地址栏中的链接。"),
         (("drm",), "该视频受数字版权保护（DRM），无法下载。"),
         (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot"),
@@ -283,7 +312,6 @@ def explain(e):
         (("private video", "video unavailable", "has been removed", "404"), "该视频不存在或已被删除，或未公开。"),
         (("ffmpeg",), "合并画面与声音需要 ffmpeg，请确认已安装 ffmpeg。"),
         (("timed out", "connection", "network", "getaddrinfo", "ssl"), "网络连接失败，请检查网络后重试。"),
-        (("could not copy", "cookie"), "无法读取浏览器的登录信息。请关闭该浏览器后重试，或在「设置 › 下载」中改用 Firefox。"),
     ):
         if any(k in low for k in keys):
             return text

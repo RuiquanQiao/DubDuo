@@ -42,6 +42,27 @@ function Storage() {
 
 // ======================================================================= Settings
 
+// Whose sign-in a download uses: says right away whether DubDuo can read that browser and where it is signed in.
+function SignIn({ value, browsers, onChange }) {
+  const [r, setR] = useState(null);
+  const run = (b) => { setR(b ? "…" : null); if (b) api.get("/api/download/sign-in?browser=" + b).then(setR).catch((e) => setR({ ok: false, error: e.message })); };
+  useEffect(() => run(value), []);
+  return html`
+    <div class="row">
+      <label class="field grow">登录信息来源
+        <select value=${value} onChange=${(e) => { onChange(e.target.value); run(e.target.value); }}>
+          ${Object.entries(browsers).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
+        </select></label>
+      ${value && html`<button class="btn" style="align-self:flex-end" disabled=${r === "…"} onClick=${() => run(value)}>重新检查</button>`}
+    </div>
+    ${r === "…" ? html`<div class="hint">正在读取该浏览器的登录信息…</div>`
+      : r && (r.ok ? html`<div class="hint" style=${{ color: r.sites.length ? "var(--ok)" : "var(--warn)" }}>${r.sites.length
+          ? `可以使用。已在该浏览器中登录：${r.sites.join("、")}。`
+          : "可以读取，但该浏览器中未登录哔哩哔哩、YouTube、niconico、Vimeo 或 X。请先在该浏览器中登录要下载的网站。"}</div>`
+        : html`<div class="hint" style="color:var(--bad)">${r.error}</div>`)}
+    <div class="field-help">需要登录才能观看的视频（会员视频、年龄限制等），以及在海外下载哔哩哔哩视频，需要使用你在浏览器中的登录状态。新版 Chrome 和 Edge 的登录信息无法被其他程序读取，请使用 Firefox。登录信息只在本机读取。</div>`;
+}
+
 export function Settings({ onClose }) {
   const [d, setD] = useState(null);
   const [test, setTest] = useState(null);
@@ -118,11 +139,7 @@ export function Settings({ onClose }) {
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.download_cleanup} onChange=${(e) => upd("download_cleanup", e.target.checked)}/>
           导出后删除从链接下载的原视频</label>
         <div class="field-help">导出的 MKV 已包含原画面和日文原声。删除后若再次导出或重新处理，会从原链接重新下载。</div>
-        <label class="field">登录信息来源
-          <select value=${s.download_cookies} onChange=${(e) => upd("download_cookies", e.target.value)}>
-            ${Object.entries(d.browsers).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
-          </select></label>
-        <div class="field-help">需要登录才能观看的视频（会员视频、年龄限制等），下载时使用你在该浏览器中的登录状态。登录信息只在本机读取。</div>
+        <${SignIn} value=${s.download_cookies} browsers=${d.browsers} onChange=${(v) => upd("download_cookies", v)}/>
         <div class="section-title">AI 水印</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.watermark} onChange=${(e) => upd("watermark", e.target.checked)}/>
           在配音中嵌入人耳不可闻的 AI 水印（Meta AudioSeal），用于识别 AI 生成的声音</label>
