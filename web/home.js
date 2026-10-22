@@ -1,8 +1,8 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -82,6 +82,40 @@ export function cardState(p) {
   return { label: "已完成", tone: "ok", detail: "可在编辑器中试看并导出视频。" };
 }
 
+// Deleting an episode, from its card's menu or from 项目设置: asks first. Returns whether it was deleted.
+async function deleteEpisode(e) {
+  if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return false;
+  try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); return true; }
+  catch (err) { toast(err.message, true); return false; }
+}
+
+// 重命名 from an episode card's menu: its number and name, as the card shows them
+function RenameEpisode({ p, onClose }) {
+  const [episode, setEpisode] = useState(p.episode || "");
+  const [name, setName] = useState(p.name);
+  const field = useRef(null);
+  useEffect(() => { field.current.focus(); field.current.select(); }, []);
+  const save = async () => {
+    try { await api.patch(`/api/projects/${encodeURIComponent(p.id)}`, { episode: episode.trim(), name: name.trim() }); toast("已重命名"); onClose(true); }
+    catch (e) { toast(e.message, true); }
+  };
+  const key = (e) => e.key === "Enter" && name.trim() && save();
+  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal" style="width:min(520px,94vw)">
+      <header>重命名<div class="grow"></div><button class="btn ghost" onClick=${() => onClose()}>✕</button></header>
+      <div class="body">
+        <div class="row">
+          <label class="field" style="width:96px;flex:none">集数<input type="text" value=${episode} placeholder="如 E05" onInput=${(e) => setEpisode(e.target.value)} onKeyDown=${key}/></label>
+          <label class="field grow">名称<input type="text" value=${name} ref=${field}
+            onInput=${(e) => setName(e.target.value)} onKeyDown=${key}/></label>
+        </div>
+        <div class="field-help">集数显示在名称前，可留空。只改变 DubDuo 中显示的名称，视频文件与工作文件夹不会改名。</div>
+        ${p.source && html`<div class="hint mono" style="overflow-wrap:anywhere">原视频：${p.source.split(/[\\/]/).pop()}</div>`}
+      </div>
+      <footer><button class="btn" onClick=${() => onClose()}>取消</button><button class="btn primary" disabled=${!name.trim()} onClick=${save}>重命名</button></footer>
+    </div></div>`;
+}
+
 // First-run checklist: everything a non-technical user needs before the first project.
 export function SetupCheck({ openSettings }) {
   const [s, set] = useState(null);
@@ -105,6 +139,8 @@ export function Home({ openSettings }) {
   const [creating, setCreating] = useState(false); // 新建项目: only its name
   const [adding, setAdding] = useState(null); // series id an episode is being added to
   const [managing, setManaging] = useState(null); // series id
+  const [menu, setMenu] = useState(null); // {x, y, p}: an episode card's right-click menu
+  const [renaming, setRenaming] = useState(null); // the episode being renamed
   const loadList = () => api.get("/api/projects").then((l) => setList(l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p))));
   const load = () => { loadList(); api.get("/api/series").then(setSeries); };
   useEffect(() => { load(); api.get("/api/version").then(setVer); }, []);
@@ -122,12 +158,38 @@ export function Home({ openSettings }) {
     try { await api.post(`/api/projects/${encodeURIComponent(p.id)}/run/all`); toast("已加入处理队列"); loadList(); }
     catch (err) { toast(err.message, true); }
   };
+  const move = async (p, sid) => {
+    try { await api.patch(`/api/projects/${encodeURIComponent(p.id)}`, { series_id: sid }); toast(sid ? "已移动" : "已移到新项目"); load(); }
+    catch (err) { toast(err.message, true); }
+  };
+  // what can be done to one episode: the card's right-click menu
+  const menuItems = (p) => {
+    const st = cardState(p), nat = !!native(), others = series.filter((s) => s.id !== p.series_id);
+    const items = [
+      { label: "打开", fn: () => (location.hash = "p/" + encodeURIComponent(p.id)) },
+      ...(!p.job && st.resume ? [{ label: "继续处理", fn: () => resume({ stopPropagation() {} }, p) }] : []),
+      "-",
+      { label: "重命名…", fn: () => setRenaming(p) },
+      { label: "移到项目", disabled: !!p.job, title: p.job ? "本集正在处理或排队，处理结束后才能移动。" : "",
+        sub: [...others.map((s) => ({ label: s.name, fn: () => move(p, s.id) })), ...(others.length ? ["-"] : []),
+          { label: "新项目", title: "本集单独成为一个项目，以本集名称命名", fn: () => move(p, "") }] },
+    ];
+    if (nat) {
+      items.push("-", { label: "显示工作文件夹", title: p.dir || "", disabled: !p.dir, fn: () => native().reveal(p.dir) });
+      if (p.source && !p.source_missing && !p.source_url) items.push({ label: "显示原视频", title: p.source, fn: () => native().reveal(p.source) });
+      if (p.exports?.length) items.push({ label: "显示导出的视频", title: p.exports[0].path, fn: () => revealExport(p.exports[0]) });
+    }
+    items.push("-", { label: "删除本集…", danger: true, disabled: !!p.job, title: p.job ? "本集正在处理或排队，处理结束后才能删除。" : "",
+      fn: async () => { if (await deleteEpisode(p)) load(); } });
+    return items;
+  };
   const card = (p) => {
     const vers = [p.created_with, ...(p.voice_versions || [])].filter((v) => v !== undefined);
     const old = ver && vers.some((v) => verOld(v, ver.version));
     const st = cardState(p);
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
-    return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}>
+    return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
+      onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, p }); }}>
       <div class="title" title=${(p.episode ? p.episode + " " : "") + p.name}>${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
       <div class="dim mono">${fmtLen(p.duration)}　${p.lines} 句台词${p.size ? `　${fmtSize(p.size)}` : ""}</div>
       ${p.steps && html`<div class="steps-row">
@@ -161,6 +223,7 @@ export function Home({ openSettings }) {
     for (const p of ps) { const l = p.job ? (p.job.status === "paused" ? "已暂停" : "处理中") : cardState(p).label; by[l] = (by[l] || 0) + 1; }
     return ["处理中", "已暂停", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
   };
+  const closeMenu = useCallback(() => setMenu(null), []);
   const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">
     <div class="row"><h1 class="grow">项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}
@@ -185,6 +248,8 @@ export function Home({ openSettings }) {
     ${creating && html`<${NewSeries} onClose=${(made) => { setCreating(false); if (made) load(); }}/>`}
     ${adding && html`<${NewProject} preset=${{ series_id: adding }} series=${series} onClose=${() => setAdding(null)}/>`}
     ${managing && html`<${SeriesPanel} sid=${managing} onClose=${() => { setManaging(null); load(); }}/>`}
+    ${menu && html`<${ContextMenu} x=${menu.x} y=${menu.y} items=${menuItems(menu.p)} onClose=${closeMenu}/>`}
+    ${renaming && html`<${RenameEpisode} p=${renaming} onClose=${(done) => { setRenaming(null); if (done) load(); }}/>`}
   </div>`;
 }
 
@@ -284,11 +349,7 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode && `${e.episode}　`}${e.name}</a>
           <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
-          <button class="btn sm ghost" onClick=${async () => {
-            if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return;
-            try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); setS(await api.get(`/api/series/${sid}`)); }
-            catch (err) { toast(err.message, true); }
-          }}>删除</button></div>`)}</div>
+          <button class="btn sm ghost" onClick=${async () => { if (await deleteEpisode(e)) setS(await api.get(`/api/series/${sid}`)); }}>删除</button></div>`)}</div>
       </div>
       <footer>
         ${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {

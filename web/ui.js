@@ -1,7 +1,7 @@
 // Shared bits: html, toast, stage names, the native bridge, job timing and the progress bar.
 import { h } from "preact";
 import htm from "htm";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, fmtSpan, fmtClock } from "./api.js";
 
 export const html = htm.bind(h);
@@ -141,6 +141,65 @@ export function JobBar({ job, onChange }) {
     <span class="job-eta">${t.text}</span>
     <${JobControls} job=${job} onChange=${onChange}/>
   </div>`;
+}
+
+// ======================================================================= right-click menu
+
+// keeps a fixed-position box inside the window: at (x, y), else shifted (or, for a submenu, flipped to the
+// other side of its item `alt` px to the left)
+function useInside(ref, x, y, alt) {
+  const [pos, setPos] = useState(null);
+  useLayoutEffect(() => {
+    const r = ref.current.getBoundingClientRect();
+    const left = x + r.width > innerWidth - 4 && alt != null ? alt - r.width : x;
+    setPos({ left: Math.max(4, Math.min(left, innerWidth - r.width - 4)), top: Math.max(4, Math.min(y, innerHeight - r.height - 4)) });
+  }, [x, y]);
+  return { left: (pos ? pos.left : x) + "px", top: (pos ? pos.top : y) + "px", visibility: pos ? "visible" : "hidden" };
+}
+
+function MenuList({ items, x, y, alt, onClose, onBack }) {
+  const ref = useRef(null);
+  const style = useInside(ref, x, y, alt);
+  const [open, setOpen] = useState(null); // {i, x, y, alt}: the item whose submenu is shown
+  const show = (i, el) => { const r = el.getBoundingClientRect(); setOpen({ i, x: r.right + 4, y: r.top - 5, alt: r.left - 4 }); };
+  useLayoutEffect(() => { if (onBack) ref.current.querySelector("button:not(:disabled)")?.focus(); }, []);
+  const key = (e) => {
+    if (e.key === "ArrowLeft" && onBack) { e.preventDefault(); e.stopPropagation(); onBack(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault(); e.stopPropagation();
+    const bs = [...ref.current.querySelectorAll(":scope > .menu-item > button:not(:disabled)")];
+    const i = bs.indexOf(document.activeElement);
+    bs[(i + (e.key === "ArrowDown" ? 1 : bs.length - 1)) % bs.length]?.focus();
+  };
+  return html`<div ref=${ref} class=${"menu" + (onBack ? " sub" : "")} role="menu" style=${style} onKeyDown=${key}>
+    ${items.map((it, i) => it === "-" ? html`<div class="menu-sep"></div>` : html`<div class="menu-item"
+        onMouseEnter=${(e) => (it.sub && !it.disabled ? show(i, e.currentTarget) : setOpen(null))}>
+      <button role="menuitem" class=${it.danger ? "danger" : ""} disabled=${it.disabled} title=${it.title || ""}
+        onKeyDown=${(e) => { if (it.sub && e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); show(i, e.currentTarget.parentNode); } }}
+        onClick=${(e) => { if (it.sub) return show(i, e.currentTarget.parentNode); onClose(); it.fn(); }}>
+        <span class="grow">${it.label}</span>${it.sub && html`<span class="faint">▸</span>`}</button>
+      ${it.sub && open && open.i === i && html`<${MenuList} items=${it.sub} x=${open.x} y=${open.y} alt=${open.alt} onClose=${onClose}
+        onBack=${() => { setOpen(null); ref.current.querySelectorAll(":scope > .menu-item > button")[items.slice(0, i).filter((x) => x !== "-").length].focus(); }}/>`}
+    </div>`)}</div>`;
+}
+
+// items: {label, fn, disabled, title, danger, sub: [items]} or "-" for a separator. Opens at (x, y), kept
+// inside the window; closes on a click elsewhere, Esc, scrolling or resizing. ↑ ↓ move, → ← open and leave a submenu.
+export function ContextMenu({ x, y, items, onClose }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => { ref.current.querySelector("button:not(:disabled)")?.focus(); }, [x, y]);
+  useEffect(() => {
+    const away = (e) => !ref.current?.contains(e.target) && onClose();
+    const key = (e) => e.key === "Escape" && onClose();
+    addEventListener("mousedown", away, true); addEventListener("contextmenu", away, true); addEventListener("scroll", away, true);
+    addEventListener("keydown", key); addEventListener("resize", onClose); addEventListener("blur", onClose);
+    return () => {
+      removeEventListener("mousedown", away, true); removeEventListener("contextmenu", away, true); removeEventListener("scroll", away, true);
+      removeEventListener("keydown", key); removeEventListener("resize", onClose); removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+  return html`<div ref=${ref} class="menu-root" onContextMenu=${(e) => e.preventDefault()}>
+    <${MenuList} items=${items} x=${x} y=${y} onClose=${onClose}/></div>`;
 }
 
 // the take no longer matches the line: voiced as another character, or the English line changed since

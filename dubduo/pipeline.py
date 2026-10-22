@@ -1307,7 +1307,7 @@ def card(pid):
         # a downloaded video deleted after export is fetched again when needed: not a problem to show
         "source_missing": not Path(p.source).exists() and not p.source_url,
         "source_url": p.source_url,
-        "running": p.running, "failed": p.failed, "size": size,
+        "running": p.running, "failed": p.failed, "size": size, "dir": str(p.dir),
     }
     _cards[pid] = (key, out)
     return out

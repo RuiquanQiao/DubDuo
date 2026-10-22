@@ -287,6 +287,33 @@ def check_ui(base, fx):
         b.wait(0.5)
         entry(b, "项目设置", "保存")
 
+    def episode_menu(b):  # right-click on the last card, near the window's edge: the menu stays inside the window
+        home(b)
+        b.js("[...document.querySelectorAll('.card:not(.new)')].filter(c => !c.querySelector('.card-job')).pop().scrollIntoView({block: 'end'})")
+        b.wait(0.3)  # the scroll event has fired (it would close an open menu)
+        b.js("(() => { const c = [...document.querySelectorAll('.card:not(.new)')].filter(c => !c.querySelector('.card-job')).pop(); const r = c.getBoundingClientRect(); c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, "
+             "clientX: r.right - 4, clientY: r.bottom - 4})); })()")
+        b.until("document.querySelector('.menu-root')")
+        b.js("[...document.querySelectorAll('.menu-item > button')].find(e => e.textContent.includes('移到项目')).click()")
+        b.until("document.querySelector('.menu.sub')")
+        b.wait(0.3)
+        got = b.js("(() => ({r: [...document.querySelectorAll('.menu')].every((m) => { const r = m.getBoundingClientRect(); "
+                   "return r.width > 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0 && r.top >= 0; }), "
+                   "text: document.querySelector('.menu-root').innerText}))()")
+        if not got["r"]:
+            raise AssertionError("the episode menu or its submenu reaches outside the window")
+        for want in ("打开", "重命名", "移到项目", "删除本集"):
+            if want not in got["text"]:
+                raise AssertionError(f"episode menu lacks 「{want}」")
+
+    def rename_episode(b):
+        home(b)
+        b.js("document.querySelector('.card:not(.new)').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 200, clientY: 200}))")
+        b.until("document.querySelector('.menu-root')")
+        b.js(click("重命名", ".menu-item > button"))
+        b.until("document.querySelector('.modal')")
+        entry(b, "重命名", "重命名")
+
     def settings(b):
         home(b)
         b.js("document.querySelector('.top .btn.ghost').click()")
@@ -373,7 +400,7 @@ def check_ui(base, fx):
     views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
-             "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
+             "episode_menu": episode_menu, "rename_episode": rename_episode, "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),

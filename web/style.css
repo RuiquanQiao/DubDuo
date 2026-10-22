@@ -295,3 +295,13 @@ details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .emo-arc .emo-dot { stroke-width: 5; stroke-linecap: round; vector-effect: non-scaling-stroke; cursor: pointer; opacity: .75; }
 .emo-arc .emo-tension { fill: none; stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .emo-arc .emo-turn { stroke: var(--warn); stroke-width: 2; opacity: .55; vector-effect: non-scaling-stroke; cursor: pointer; }
+
+/* ---------- right-click menu ---------- */
+.menu-root { position: fixed; inset: 0 auto auto 0; z-index: 55; }
+.menu { position: fixed; max-height: calc(100vh - 8px); overflow: auto; min-width: 200px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 4px; box-shadow: 0 8px 30px rgba(0,0,0,.45); display: flex; flex-direction: column; }
+.menu-item > button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 4px 10px; min-height: 28px; background: transparent; border: 0; border-radius: var(--r-ctl); text-align: left; cursor: pointer; white-space: nowrap; }
+.menu-item > button:hover:not(:disabled), .menu-item > button:focus-visible { background: var(--accent-soft); outline: none; }
+.menu-item > button:disabled { opacity: .4; cursor: not-allowed; }
+.menu-item > button.danger { color: var(--bad); }
+.menu-item > button.danger:hover:not(:disabled), .menu-item > button.danger:focus-visible { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
