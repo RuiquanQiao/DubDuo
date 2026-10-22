@@ -265,17 +265,11 @@ def check_ui(base, fx):
         b.until("document.querySelector('.clip-strip')", 20)
         b.wait(1.5)
 
-    def new_project(b):
+    def new_project(b):  # a name, nothing else: the videos are added with 添加一集
         home(b)
         b.js(click("新建项目"))
-        pick_video(b)
-        entry(b, "新建项目", "创建项目", forbid=("所属作品", "作品名称"))
-
-    def new_project_to_existing(b):  # the video looks like an episode of an existing project: one click switches
-        new_project(b)
-        b.js(click("添加到该项目"))
-        b.wait(0.4)
-        entry(b, "添加一集", "添加", forbid=("创建项目", "项目名称", "所属"))
+        b.until("document.querySelector('.modal')")
+        entry(b, "新建项目", "创建项目", forbid=("视频", "集数", "字幕", "配音", "敬称", "背景说明", "用途"))
 
     def add_episode(b):
         home(b)
@@ -375,7 +369,7 @@ def check_ui(base, fx):
 
     views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
-             "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "new_project_to_existing": new_project_to_existing, "add_episode": add_episode, "series_panel": series_panel,
+             "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
              "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),

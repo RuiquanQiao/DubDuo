@@ -12,6 +12,7 @@ A downloaded video is a working file, not the user's own copy:
 
 Downloads run on their own threads, beside the GPU job queue: a 1 GB download must not hold up voicing.
 """
+import re
 import shutil
 import threading
 import time
@@ -154,10 +155,15 @@ def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, s
         try:
             files = _run(opts, url, [c for c in jar if not c.domain.lstrip(".").endswith(GUARDED)], say, state)
         except Exception as e:  # noqa: BLE001
-            if not youtube or isinstance(e, Cancelled) or "登录" not in explain(e):
+            if _BILI.search(url) and not isinstance(e, Cancelled):
+                # no Bilibili sign-in on this computer (outside China its web page then asks for a captcha):
+                # the 720p its phone page plays for everyone
+                files = [_bilibili_720(url, folder, stem, say, stop)]
+            elif not youtube or isinstance(e, Cancelled) or "登录" not in explain(e):
                 raise
-            say("该视频需要登录，正在使用浏览器中的登录状态重试…", 0.0)
-            files = _run(opts, url, jar, say, state)
+            else:
+                say("该视频需要登录，正在使用浏览器中的登录状态重试…", 0.0)
+                files = _run(opts, url, jar, say, state)
     except BaseException:
         if not stem:  # a fresh download that failed or was cancelled leaves nothing behind
             shutil.rmtree(folder, ignore_errors=True)
@@ -184,6 +190,70 @@ def _run(opts, url, cookies, say, state):
         say(f"正在下载「{state['title']}」…", 0.0)
         info = ydl.process_ie_result(info, download=True)
         return [Path(r["filepath"]) for r in info.get("requested_downloads") or [] if r.get("filepath")]
+
+
+_BILI = re.compile(r"(^|[/.])(bilibili\.com|b23\.tv)/", re.I)
+_PHONE = {"Accept-Language": "zh-CN,zh;q=0.9", "Referer": "https://m.bilibili.com/"}
+
+
+def _bilibili_720(url, folder, stem, say, stop):
+    """A Bilibili video without a sign-in: the phone web page and its player (720p, H.264 + AAC in one MP4).
+    Only 1080p and above need an account, at Bilibili's choice; with a browser signed in, yt-dlp gets those."""
+    import json
+    import subprocess
+    from urllib.parse import parse_qs, urlparse
+    from curl_cffi import requests
+    from yt_dlp.utils import sanitize_filename
+
+    s = requests.Session(impersonate="safari_ios", timeout=30)
+    if "b23.tv" in url.lower():  # a short link: where it leads
+        url = s.get(url, allow_redirects=False).headers.get("location") or url
+    m = re.search(r"(BV[0-9A-Za-z]{10})", url) or re.search(r"/av(\d+)", url, re.I)
+    if not m:
+        raise RuntimeError("Unsupported URL: " + url)
+    vid = m.group(1) if m.group(1).startswith("BV") else "av" + m.group(1)
+    page = s.get(f"https://m.bilibili.com/video/{vid}", headers=_PHONE).text
+    i = page.find("__INITIAL_STATE__=")
+    if i < 0:
+        raise RuntimeError("Unable to extract the phone page of " + vid)
+    view = json.JSONDecoder().raw_decode(page[i + len("__INITIAL_STATE__="):])[0]["video"]["viewInfo"]
+    if not view or not view.get("pages"):
+        raise RuntimeError("video unavailable: " + vid)
+    n = int((parse_qs(urlparse(url).query).get("p") or ["1"])[0])
+    part = view["pages"][min(max(n, 1), len(view["pages"])) - 1]
+    title = view["title"] if len(view["pages"]) == 1 else f"{view['title']} P{part['page']} {part['part']}"
+    q = {"bvid": view["bvid"], "cid": part["cid"], "qn": 80, "platform": "html5", "high_quality": 1}
+    play = s.get("https://api.bilibili.com/x/player/playurl", params=q, headers=_PHONE).json()
+    if play.get("code") != 0 or not (play.get("data") or {}).get("durl"):
+        raise RuntimeError(f"Bilibili playurl {play.get('code')}: {play.get('message')}")
+    name = stem or (sanitize_filename(title).encode()[:120].decode(errors="ignore") + f" [{view['bvid']}]")
+    say(f"正在下载「{title[:60]}」…", 0.0)
+    pieces, total = [], sum(d["size"] for d in play["data"]["durl"])
+    done = 0
+    for k, d in enumerate(play["data"]["durl"]):
+        f = folder / f"{name}.part{k}.mp4"
+        with open(f, "wb") as out:
+            for at in range(0, d["size"], 10 * 2 ** 20):  # 10 MB a request: a whole stream at once gets HTTP 567
+                if stop():
+                    raise Cancelled()
+                r = s.get(d["url"], headers={**_PHONE, "Range": f"bytes={at}-{min(at + 10 * 2 ** 20, d['size']) - 1}"})
+                if r.status_code not in (200, 206):
+                    raise RuntimeError(f"Bilibili video server: HTTP {r.status_code}")
+                out.write(r.content)
+                done += len(r.content)
+                say(f"正在下载「{title[:60]}」：{done / 2 ** 20:.0f} / {total / 2 ** 20:.0f} MB", min(0.98, 0.98 * done / total))
+        pieces.append(f)
+    say("正在合并画面与声音…", 0.98)
+    video = folder / f"{name}.mkv"
+    lst = folder / f"{name}.parts.txt"
+    lst.write_text("".join(f"file '{f.name}'\n" for f in pieces), encoding="utf-8")
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(video)],
+                       check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finally:
+        for f in (*pieces, lst):
+            f.unlink(missing_ok=True)
+    return video
 
 
 def _browser_cookies():
@@ -315,9 +385,7 @@ def explain(e):
     for keys, text in (
         (("unsupported url",), "该网址不是可识别的视频页面。请打开视频的播放页面，复制地址栏中的链接。"),
         (("drm",), "该视频受数字版权保护（DRM），无法下载。"),
-        # Bilibili outside China without a sign-in gets a verification page instead of the video
-        (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot",
-          "[bilibili]"),
+        (("sign in", "login", "log in", "cookies", "members only", "premium", "confirm you're not a bot", "not a bot"),
          "该视频需要登录后才能下载。请在 Firefox 中登录该网站后重试（新版 Chrome 和 Edge 的登录状态无法被其他程序读取）。"),
         (("geo", "not available in your country", "region"), "该视频在当前地区不可观看。"),
         (("private video", "video unavailable", "has been removed", "404"), "该视频不存在或已被删除，或未公开。"),

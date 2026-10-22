@@ -94,7 +94,8 @@ export function Home({ openSettings }) {
   const [list, setList] = useState(null);
   const [series, setSeries] = useState([]);
   const [ver, setVer] = useState(null);
-  const [creating, setCreating] = useState(null); // null | {series_id}
+  const [creating, setCreating] = useState(false); // 新建项目: only its name
+  const [adding, setAdding] = useState(null); // series id an episode is being added to
   const [managing, setManaging] = useState(null); // series id
   const loadList = () => api.get("/api/projects").then((l) => setList(l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p))));
   const load = () => { loadList(); api.get("/api/series").then(setSeries); };
@@ -154,12 +155,12 @@ export function Home({ openSettings }) {
   const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">
     <div class="row"><h1 class="grow">项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}
-      <button class="btn primary" onClick=${() => setCreating({})}>新建项目</button></div>
+      <button class="btn primary" onClick=${() => setCreating(true)}>新建项目</button></div>
     <div class="lead">将视频对白译为英文，并以原配音演员的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
     <${SetupCheck} openSettings=${openSettings}/>
     ${disk && used > 0 && html`<div class=${"hint" + (disk.free < LOW_DISK ? " warn-text" : "")}>
       各集共占用 ${fmtSize(used)}，所在磁盘剩余 ${fmtSize(disk.free)}。${disk.free < LOW_DISK ? "剩余空间不足，处理一整集约需 3～4 GB，导出另需 1～2 GB。可在「项目设置」中删除不再需要的集。" : ""}</div>`}
-    ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并打开第一集的视频文件即可开始。</div>`}
+    ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并输入作品名称，然后在项目中添加一集即可开始。</div>`}
     ${series.map((s) => html`<div class="series">
       <div class="series-head">
         <h2>${s.name}</h2>
@@ -169,10 +170,11 @@ export function Home({ openSettings }) {
       </div>
       <div class="cards" style="margin-top:10px">
         ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
-        <div class="card new" onClick=${() => setCreating({ series_id: s.id })}><div style="font-size:20px">＋</div>添加一集</div>
+        <div class="card new" onClick=${() => setAdding(s.id)}><div style="font-size:20px">＋</div>添加一集</div>
       </div>
     </div>`)}
-    ${creating && html`<${NewProject} preset=${creating} series=${series} onClose=${() => setCreating(null)}/>`}
+    ${creating && html`<${NewSeries} onClose=${(made) => { setCreating(false); if (made) load(); }}/>`}
+    ${adding && html`<${NewProject} preset=${{ series_id: adding }} series=${series} onClose=${() => setAdding(null)}/>`}
     ${managing && html`<${SeriesPanel} sid=${managing} onClose=${() => { setManaging(null); load(); }}/>`}
   </div>`;
 }
@@ -353,19 +355,41 @@ function LinkDownload({ onDone }) {
   </div>`;
 }
 
+// 新建项目 asks for the name only: the show's notes, honorifics, cast and glossary live in 项目设置, and
+// each video is added afterwards with 添加一集
+function NewSeries({ onClose }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    try { await api.post("/api/series", { name: name.trim() }); onClose(true); } catch (e) { toast(e.message, true); setBusy(false); }
+  };
+  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal small" style="width:min(480px,96vw)">
+      <header>新建项目<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <div class="body">
+        <label class="field">项目名称<input type="text" placeholder="例：咒术回战" value=${name} autoFocus
+          onInput=${(e) => setName(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && go()}/></label>
+      </div>
+      <footer><div class="grow"></div>
+        <button class="btn" onClick=${onClose}>取消</button>
+        <button class="btn primary" disabled=${!name.trim() || busy} onClick=${go}>${busy ? "正在创建…" : "创建项目"}</button>
+      </footer>
+    </div></div>`;
+}
+
 export function NewProject({ onClose, preset = {}, series = [] }) {
   const [src, setSrc] = useState("");
   const [from, setFrom] = useState(localStorage.addFrom || "file"); // "file" | "link"
   const [srcUrl, setSrcUrl] = useState("");
   const [info, setInfo] = useState(null);
-  // two jobs, never mixed: "新建项目" = a new show with its first episode; "添加一集" = one more episode of the show `series_id`
-  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", honorifics: "adapt", context: "", purpose: "private",
-    series_id: preset.series_id || "", new_series: "", episode: "" });
+  // 添加一集: one more episode of the project `series_id` (新建项目 only names the project: NewSeries)
+  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", context: "", purpose: "private", episode: "" });
   const [range, setRange] = useState(null); // {start, end, skip}
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target ? e.target.value : e });
-  const inSeries = series.find((s) => s.id === f.series_id);
-  const guessed = info && !inSeries && series.find((s) => s.id === info.series_guess);
+  const inSeries = series.find((s) => s.id === preset.series_id) || { id: preset.series_id, name: "", voices: [] };
   useEffect(() => {
     if (!src) return;
     setInfo(null); setRange(null);
@@ -378,7 +402,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       const ref = subs.find((s) => s.langs[0] === "en") || subs.find((s) => s.langs.includes("zh"));
       setF((f) => ({ ...f, name: i.name_guess || src.split("\\").pop().replace(/\.[^.]+$/, ""), ref: ref ? ref.key : "",
         audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja ? ja.key : "",
-        new_series: f.new_series || i.title_guess || "", episode: i.episode_guess || "" }));
+        episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));
   }, [src]);
   const go = async () => {
@@ -388,9 +412,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       const body = { ...f, source: src, source_url: from === "link" ? srcUrl : "", start: range.start, duration: whole ? 0 : range.end - range.start, skip: range.skip,
         sub_ja: f.sub_ja.startsWith("s:") ? "stream:" + f.sub_ja.slice(2) : f.sub_ja.replace(/^f:/, ""),
         sub_ref_stream: f.ref.startsWith("s:") ? Number(f.ref.slice(2)) : null, sub_ref: f.ref.startsWith("f:") ? f.ref.slice(2) : "",
-        series_id: inSeries ? inSeries.id : "",
-        new_series: inSeries ? "" : f.new_series.trim() || f.name };
-      if (inSeries) delete body.honorifics; // the series decides
+        series_id: inSeries.id };
       const r = await api.post("/api/projects", body);
       location.hash = "p/" + encodeURIComponent(r.project.id);
       onClose();
@@ -405,30 +427,24 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
   }, [minutes.toFixed(1)]);
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal" style="width:min(940px,96vw)">
-      <header>${inSeries ? "添加一集" : "新建项目"}${inSeries && html`<span class="faint" style="font-weight:400">${inSeries.name}</span>`}<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <header>添加一集<span class="faint" style="font-weight:400">${inSeries.name}</span><div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
       <div class="body">
-        <div class="section-title">${inSeries ? "视频" : "第一集的视频"}</div>
+        <div class="section-title">视频</div>
         <div class="seg-toggle" style="align-self:flex-start">
           ${[["file", "本地文件"], ["link", "视频链接"]].map(([k, l]) => html`<button class=${from === k ? "on" : ""}
             onClick=${() => { setFrom(k); localStorage.addFrom = k; setSrc(""); setInfo(null); setSrcUrl(""); }}>${l}</button>`)}
         </div>
         ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
         ${src && !info && html`<div class="dim">正在读取视频信息…</div>`}
-        ${guessed && html`<div class="notice"><span>此视频可能是项目「${guessed.name}」的一集。添加到该项目后，可共用其角色表、术语表和声音库。</span>
-          <button class="btn sm" onClick=${() => setF({ ...f, series_id: guessed.id })}>添加到该项目</button></div>`}
         ${info && html`
-          ${!inSeries && html`<div class="section-title">项目</div>
-            <div class="row"><label class="field grow">项目名称<input type="text" placeholder="例：咒术回战" value=${f.new_series} onInput=${set("new_series")}/></label></div>
-            <div class="field-help">一部作品为一个项目。之后在项目中「添加一集」，各集即可共用角色表、术语表和声音库。</div>`}
           <div class="section-title">本集</div>
           <div class="row">
             <label class="field" style="width:110px">集数<input type="text" placeholder="S02E01" value=${f.episode} onInput=${set("episode")}/></label>
             <label class="field grow">标题<input type="text" value=${f.name} onInput=${set("name")}/></label>
           </div>
-          ${inSeries && html`<div class="field-help">${inSeries.voices.length
+          <div class="field-help">${inSeries.voices.length
             ? `项目声音库中已有 ${inSeries.voices.length} 个角色（${inSeries.voices.map((v) => v.name).join("、")}），本集可按声音自动识别。`
-            : "本集与项目中的其他集共用角色表、术语表和声音库。"}</div>`}
-          ${inSeries && !preset.series_id && html`<div class="row"><button class="btn sm ghost" onClick=${() => setF({ ...f, series_id: "" })}>改为新建项目</button></div>`}
+            : "本集与项目中的其他集共用角色表、术语表和声音库。"}</div>
           <div class="section-title">配音范围</div>
           <${ClipPicker} path=${src} info=${info} stream=${f.audio_stream} value=${range} onChange=${setRange}/>
           <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${est && !est.measured ? "（按 6 GB 显卡估算，处理过一集后按本机实际速度估算）" : "（按本机此前的处理速度估算）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
@@ -455,16 +471,10 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
             : "用于理解语义和统一译名。带角色名的 ASS 字幕还可直接确定说话人。"}</div>
           <div class="section-title">翻译</div>
           <div class="row">
-            ${!inSeries && html`<label class="field">日语敬称
-              <select value=${f.honorifics} onChange=${set("honorifics")}>
-                <option value="adapt">译为英文称呼（Miss Kuroi）</option>
-                <option value="keep">保留日语敬称（Kuroi-san）</option>
-                <option value="drop">省略</option>
-              </select></label>`}
-            <label class="field grow">${inSeries ? "本集备注" : "背景说明"}
-              <input type="text" placeholder=${inSeries ? "例：本集为夏油离开高专的一集" : "例：咒术回战第二季，怀玉篇。夏油说话冷静克制。"} value=${f.context} onInput=${set("context")}/></label>
+            <label class="field grow">本集备注
+              <input type="text" placeholder="例：本集为夏油离开高专的一集" value=${f.context} onInput=${set("context")}/></label>
           </div>
-          <div class="field-help">${inSeries ? "项目的背景说明会自动提供给模型，此处只需补充本集的情况。" : "保存为项目的背景说明，翻译和剧本分析时随每一集提供给模型。"}</div>
+          <div class="field-help">项目的背景说明会自动提供给模型，此处只需补充本集的情况。</div>
           <label class="field">用途
             <select value=${f.purpose} onChange=${set("purpose")}>
               <option value="private">个人观看与学习</option>
@@ -474,9 +484,9 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="field-help">仅记录在本集中，供日后查阅。配音中会嵌入人耳不可闻的 AI 水印（可在设置中关闭）。公开发布克隆声音前，请确认已获授权。</div>`}
       </div>
       <footer>
-        <span class="hint grow">${inSeries ? "添加" : "创建"}后自动依次执行：分离人声、日语识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
+        <span class="hint grow">添加后自动依次执行：分离人声、日语识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
         <button class="btn" onClick=${onClose}>取消</button>
-        <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? (inSeries ? "正在添加…" : "正在创建…") : inSeries ? "添加" : "创建项目"}</button>
+        <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? "正在添加…" : "添加"}</button>
       </footer>
     </div></div>`;
 }

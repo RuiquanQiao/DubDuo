@@ -136,7 +136,7 @@
   }
 
   // main regions must stay usable
-  const need = { ".inspector": [260, 140], ".list": [300, 160], ".player": [200, 90], ".timeline": [300, 100], ".modal .body": [300, 120] };
+  const need = { ".inspector": [260, 140], ".list": [300, 160], ".player": [200, 90], ".timeline": [300, 100], ".modal:not(.small) .body": [300, 120] }; // .small: a one-field window (新建项目)
   for (const [sel, [w, h]] of Object.entries(need))
     for (const el of document.querySelectorAll(sel)) {
       if (!visible(el)) continue;

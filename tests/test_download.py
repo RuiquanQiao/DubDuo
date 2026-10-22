@@ -41,6 +41,7 @@ def fake_fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: Fal
     return f
 
 
+real_fetch = download.fetch
 download.fetch = fake_fetch
 settings.save({"export_dir": str(home / "out")})
 
@@ -112,6 +113,32 @@ check(download.tidy() == 0 and lone.exists(), "an unused download is kept for a 
 old = time.time() - 2 * 86400
 os.utime(lone, (old, old))
 check(download.tidy() > 0 and not lone.exists(), "an unused download older than a day is removed")
+
+# Bilibili with no sign-in on this computer: yt-dlp fails, the 720p of its phone page is fetched instead
+def no_signin(*a, **k):
+    raise RuntimeError("ERROR: [BiliBili] 1uanE6dErS: Unable to extract initial state")
+
+
+def phone(url, folder, stem, say, stop):
+    f = Path(folder) / "phone.mkv"
+    f.write_bytes(b"p")
+    phoned.append(url)
+    return f
+
+
+phoned = []
+saved = download._run, download._bilibili_720, download._browser_cookies
+download._run, download._bilibili_720, download._browser_cookies = no_signin, phone, lambda: []
+for u in ("https://www.bilibili.com/video/BV1uanE6dErS", "https://b23.tv/abc123", "https://m.bilibili.com/video/BV1uanE6dErS?p=2"):
+    got = real_fetch(u, home / "bili")
+    check(got.name == "phone.mkv" and phoned[-1] == u, f"Bilibili without a sign-in falls back to 720p: {u}")
+try:
+    real_fetch("https://example.com/v", home / "other")
+    check(False, "another site's failure is not hidden by the Bilibili fallback")
+except RuntimeError:
+    check(len(phoned) == 3, "another site's failure is not hidden by the Bilibili fallback")
+check(not download._BILI.search("https://notbilibili.com/video/BV1uanE6dErS"), "a look-alike domain is not Bilibili")
+download._run, download._bilibili_720, download._browser_cookies = saved
 
 # failures read as the window shows them
 check("登录" in download.explain(Exception("ERROR: [vimeo] 1: The web client only works when logged-in. Use --cookies")), "sign-in needed is explained")
