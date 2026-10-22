@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .paths import PROJECTS
+from . import layout
 
 _lock = threading.RLock()
 
@@ -128,7 +128,8 @@ class Project:
     # ---------- helpers ----------
     @property
     def dir(self) -> Path:
-        return PROJECTS / self.id
+        """Inside its project's folder in the data folder (layout.py)."""
+        return layout.episode_dir(self.id, self.series_id)
 
     def seg(self, sid) -> Segment:
         for s in self.segments:
@@ -182,7 +183,10 @@ class Project:
     @classmethod
     def load(cls, pid) -> "Project":
         with _lock:
-            return cls.from_json(json.loads((PROJECTS / pid / "project.json").read_text(encoding="utf-8")))
+            d = layout.find(pid)
+            if d is None:
+                raise FileNotFoundError(pid)
+            return cls.from_json(json.loads((d / "project.json").read_text(encoding="utf-8")))
 
 
 def update(pid, fn):
@@ -220,7 +224,7 @@ def slug(name):
 
 def list_projects():
     out = []
-    for p in sorted(PROJECTS.glob("*/project.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for p in sorted((d / "project.json" for d in layout.episode_dirs()), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
             vers = {t.get("ver", "") for s in d["segments"] for t in s.get("takes", []) if t.get("id") == s.get("take_id")}

@@ -46,9 +46,9 @@ def build(home):
     home = Path(home)
     if home.exists():
         shutil.rmtree(home)
-    (home / "workspace" / "projects").mkdir(parents=True)
-    (home / "workspace" / "library").mkdir(parents=True)
-    (home / "workspace" / "series").mkdir(parents=True)
+    (home / "workspace").mkdir(parents=True)
+    data = home / "data"  # the data folder (paths.data): a project's folder each, the voice library beside them
+    (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False, "data_dir": str(data)}), encoding="utf-8")
     # real folders look like this: spaces, full-width and ASCII brackets, parentheses (which break an unquoted CSS url())
     src_dir = home / "videos" / "进击的巨人 S4 (2020.12)" / "[Spade][BDrip][1080p][简日双语] it's 100% (test)"
     src_dir.mkdir(parents=True)
@@ -62,6 +62,7 @@ def build(home):
     for m in [m for m in sys.modules if m.startswith("dubduo")]:
         del sys.modules[m]
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from dubduo import exports, paths
     from dubduo import series as series_mod
     from dubduo.project import PALETTE, Character, Project, Segment, Take
 
@@ -146,8 +147,8 @@ def build(home):
         p.usage = {"prompt_tokens": 123456, "completion_tokens": 45678, "calls": 42}
         p.scene = "剧情摘要。" * 30
         p.runs = [{"stage": "auto", "ver": "0.1.0", "at": 1760000000}, {"stage": "script", "ver": "0.2.0+abc1234", "at": 1760500000}]
-        out = home / "exports"  # the export folder (settings below), never the real Downloads folder
-        out.mkdir(exist_ok=True)
+        out = exports.folder(p)  # the project's 导出 folder in the throw-away data folder
+        out.mkdir(parents=True, exist_ok=True)
         f = out / f"{name} [英文配音].mkv"
         f.write_bytes(b"x")
         p.exports = [{"kind": "mkv", "path": str(f), "at": __import__("time").time(), "sig": None}]
@@ -188,12 +189,11 @@ def build(home):
     lib = []
     for k in range(4):
         vid = f"v{k}"
-        (home / "workspace" / "library" / vid).mkdir()
-        shutil.copy(home / "workspace" / "projects" / "long_names_s1" / "vocals.wav", home / "workspace" / "library" / vid / "a.wav")
+        (paths.library() / vid).mkdir(parents=True)
+        shutil.copy(Project.load("long_names_s1").dir / "vocals.wav", paths.library() / vid / "a.wav")
         lib.append({"id": vid, "name": NAMES[k], "series": s.id, "emb": [0.1] * 256, "n": 120, "episodes": ["long_names_s1", "whole_episode_s2"],
                     "refs": [{"file": "a.wav", "text": LONG_JA, "dur": 3.0, "ep": "x", "emotion": "angry", "prosody": {}, "sim": 0.8}] * 3})
-    (home / "workspace" / "library" / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
-    (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False, "export_dir": str(home / "exports")}), encoding="utf-8")
+    (paths.library() / "characters.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
     # downloaded models for 设置 › 存储空间: one in use, one optional, one no longer used (long name)
     for mid in ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Wespeaker/wespeaker-voxceleb-gemini-DFresnet114-LM-very-long-name"):
         m = home / ".cache" / "hf" / "hub" / ("models--" + mid.replace("/", "--")) / "blobs"

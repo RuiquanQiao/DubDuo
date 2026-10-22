@@ -15,8 +15,8 @@ atexit.register(shutil.rmtree, home, ignore_errors=True)
 os.environ["DUBDUO_HOME"] = str(home)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dubduo import download, exports, settings  # noqa: E402
-from dubduo.paths import DOWNLOADS  # noqa: E402
+from dubduo import download, exports, paths, settings  # noqa: E402
+from dubduo import series as series_mod  # noqa: E402
 from dubduo.project import Project, update  # noqa: E402
 
 fails = []
@@ -43,7 +43,8 @@ def fake_fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: Fal
 
 real_fetch = download.fetch
 download.fetch = fake_fetch
-settings.save({"export_dir": str(home / "out")})
+sid = series_mod.create("咒术回战").id
+DOWNLOADS = paths.data() / "咒术回战" / "下载"
 
 check(not download.owns(home / "elsewhere.mkv"), "a video the user picked is not ours to delete")
 try:
@@ -55,14 +56,14 @@ except ValueError:
 # a download, made into an episode
 video = fake_fetch("https://example.com/v", DOWNLOADS / "d1")
 check(download.owns(video), "a download is ours")
-p = Project(id="ep1", name="Episode 1", source=str(video), source_url="https://example.com/v")
+p = Project(id="ep1", name="Episode 1", source=str(video), source_url="https://example.com/v", series_id=sid)
 p.save()
 
 
 def exported(pid, current=True):
     def fn(fresh):
-        out = home / "out" / f"{pid}.mkv"
-        out.parent.mkdir(exist_ok=True)
+        out = exports.folder(fresh) / f"{pid}.mkv"
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"v")
         exports.record(fresh, "mkv", out, exports.signature(fresh) if current else "old", time.time())
     update(pid, fn)
@@ -76,7 +77,7 @@ check(download.release(Project.load("ep1")) == 0 and video.exists(), "the settin
 settings.save({"download_cleanup": True})
 
 # a second episode cut from the same download, not exported: the video must stay for it
-q = Project(id="ep2", name="Episode 1 part 2", source=str(video), source_url="https://example.com/v")
+q = Project(id="ep2", name="Episode 1 part 2", source=str(video), source_url="https://example.com/v", series_id=sid)
 q.save()
 check(download.release(Project.load("ep1")) == 0 and video.exists(), "another episode of the same download still needs it")
 exported("ep2")

@@ -2,7 +2,7 @@
 page that plays an ordinary HTML5 / HLS video).
 
 A downloaded video is a working file, not the user's own copy:
-- It lives in workspace/downloads/<id>/ with the subtitles the site offers (Japanese, English, Chinese,
+- It lives in <project>/下载/<id>/ in the data folder (layout.py) with the subtitles the site offers (Japanese, English, Chinese,
   as .srt next to it, where the new-episode window finds them like any sidecar file).
 - The episode records the link (Project.source_url). After an export the download is deleted (设置 ›
   下载 can keep it instead): the exported MKV already holds the original picture and Japanese track,
@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from . import settings
-from .paths import DOWNLOADS
+from . import layout, paths
 from .project import list_projects, new_id
 
 # at most 1080p, by the shorter side (a portrait 1080x1920 video is 1080p too): the export copies the picture
@@ -56,7 +56,7 @@ class Task:
         return {k: getattr(self, k) for k in ("id", "url", "status", "progress", "message", "error", "title", "path")}
 
 
-def start(url):
+def start(url, sid=""):
     url = (url or "").strip()
     if not url.lower().startswith(("http://", "https://")):
         raise ValueError("请输入以 http:// 或 https:// 开头的视频链接。")
@@ -67,7 +67,7 @@ def start(url):
 
     def run():
         try:
-            t.path = str(fetch(url, DOWNLOADS / new_id(), t.id, say=lambda m, p=None: _say(t, m, p), stop=lambda: t.cancel))
+            t.path = str(fetch(url, layout.series_dir(sid) / paths.DOWNLOADS_NAME / new_id(), t.id, say=lambda m, p=None: _say(t, m, p), stop=lambda: t.cancel))
             t.status, t.progress, t.message = "done", 1.0, "已下载"
         except Cancelled:
             t.status, t.message = "cancelled", "已取消"
@@ -291,11 +291,17 @@ def ensure(p, say=lambda m, p=None: None):
 
 
 def owns(path):
-    """Is this a video DubDuo downloaded (and may delete)?"""
+    """Is this a video DubDuo downloaded (and may delete)? It is in a 下载 folder of the data folder."""
     try:
-        return Path(path).resolve().is_relative_to(DOWNLOADS.resolve())
+        rel = Path(path).resolve().relative_to(paths.data().resolve())
     except (OSError, ValueError):
         return False
+    return paths.DOWNLOADS_NAME in rel.parts[:-1]
+
+
+def _folders():
+    """Every 下载 folder in the data folder."""
+    return [d / paths.DOWNLOADS_NAME for d in [paths.data(), *layout.series_dirs()] if (d / paths.DOWNLOADS_NAME).is_dir()]
 
 
 def release(p, busy=lambda pid: False):
@@ -339,22 +345,26 @@ def forget(p):
 
 
 def tidy():
-    """Downloads no episode uses, a day after they were made (never one still downloading)."""
-    if not DOWNLOADS.exists():
-        return 0
+    """Downloads no episode uses, a day after they were made (never while one is downloading)."""
     used = {Path(x["source"]).parent.resolve() for x in list_projects() if x.get("source")}
-    live = any(t.status == "running" for t in _tasks.values())
+    if any(t.status == "running" for t in _tasks.values()):
+        return 0
     freed = 0
-    for d in DOWNLOADS.glob("*/"):
-        if d.resolve() in used or live or time.time() - d.stat().st_mtime < ORPHAN_AGE:
-            continue
-        freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
-        shutil.rmtree(d, ignore_errors=True)
+    for top in _folders():
+        for d in top.glob("*/"):
+            if d.resolve() in used or time.time() - d.stat().st_mtime < ORPHAN_AGE:
+                continue
+            freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            shutil.rmtree(d, ignore_errors=True)
+        try:
+            top.rmdir()  # an empty 下载 folder
+        except OSError:
+            pass
     return freed
 
 
 def size():
-    return sum(f.stat().st_size for f in DOWNLOADS.rglob("*") if f.is_file()) if DOWNLOADS.exists() else 0
+    return sum(f.stat().st_size for top in _folders() for f in top.rglob("*") if f.is_file())
 
 
 def _js_runtimes():

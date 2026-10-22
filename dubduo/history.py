@@ -68,6 +68,7 @@ def _restore(pid, src, dst):
                 s.takes = s.takes + [t for t in takes[s.id] if t.id not in ids]
         # job-owned fields always come from the current state
         old.stage, old.mixed_at, old.exports = cur.stage, cur.mixed_at, cur.exports
+        old.source, old.source_url = cur.source, cur.source_url  # a folder moved since (layout.py): the file is where it is now
         import time
         old.edited_at = time.time()
         old.save()

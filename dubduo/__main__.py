@@ -28,8 +28,9 @@ def serve(a):
 
 
 def dub(a):
-    from . import pipeline, series
+    from . import layout, pipeline, series
     from .project import Project
+    layout.migrate()
     title = a.series or series.title_from(a.name or Path(a.video).stem)
     sid = (next((x for x in series.all_series() if x.name == title), None) or series.create(title)).id
     sub_ja, sub_ref, ref_stream = a.sub_ja or "", a.sub_ref or "", None

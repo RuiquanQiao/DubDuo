@@ -15,7 +15,8 @@ atexit.register(shutil.rmtree, home, ignore_errors=True)
 os.environ["DUBDUO_HOME"] = str(home)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dubduo import exports, history, settings  # noqa: E402
+from dubduo import exports, history, paths  # noqa: E402
+from dubduo import series as series_mod  # noqa: E402
 from dubduo.project import Character, Project, Segment, update  # noqa: E402
 
 fails = []
@@ -27,14 +28,10 @@ def check(ok, what):
         fails.append(what)
 
 
-out = home / "out"
-settings.save({"export_dir": str(out)})
-check(exports.folder() == out, "the chosen export folder is used")
-settings.save({"export_dir": ""})
-check(exports.folder() == exports.downloads() and exports.downloads().name.lower() in ("downloads", "下载"), f"default is Downloads: {exports.downloads()}")
-settings.save({"export_dir": str(out)})
-
-p = Project(id="ep", name="【字幕组】咒术回战.S02E23: final?", source="x.mp4")
+s = series_mod.create("咒术回战")
+out = paths.data() / "咒术回战" / "导出"
+p = Project(id="ep", name="【字幕组】咒术回战.S02E23: final?", source="x.mp4", series_id=s.id)
+check(exports.folder(p) == out, f"exports go to the project's 导出 folder: {exports.folder(p)}")
 p.characters = [Character(id="c0", name="Gojo", color="#fff")]
 p.segments = [Segment(id="s0", start=1, end=2, src="行くぞ", tgt="Let's go.", speaker="c0")]
 p.save()
@@ -82,15 +79,12 @@ update("ep", lambda x: setattr(x, "exports", keep))  # then the export finishes
 history.undo("ep")
 check(len(Project.load("ep").exports) == 1, "undo does not lose the export record")
 
-# a deleted video disappears from the status; a moved export folder still finds earlier videos
-settings.save({"export_dir": str(home / "elsewhere")})
-check(exports.status(Project.load("ep"))[0]["path"] == str(f), "a changed export folder still finds earlier exports")
+# a deleted video disappears from the status
 f.unlink()
 check(exports.status(Project.load("ep")) == [], "a deleted video is no longer listed")
 
 # old <episode>/export/ folders: videos moved to the export folder and recorded, subtitles removed
-settings.save({"export_dir": str(out)})
-old = Project(id="old", name="Old episode", source="x.mp4")
+old = Project(id="old", name="Old episode", source="x.mp4", series_id=s.id)
 old.save()
 (old.dir / "export").mkdir()
 (old.dir / "export" / "Old_episode.dubduo.mkv").write_bytes(b"mkv")

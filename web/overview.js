@@ -233,7 +233,7 @@ export function ExportBox({ p, base }) {
         <div class="path">${f.path}</div></span>
       <button class="btn sm" onClick=${() => openExport(base, f)}>${native() ? "播放" : "下载"}</button>
       ${native() && html`<button class="btn sm" onClick=${() => revealExport(f)}>在文件夹中显示</button>`}</div>`)}
-    ${files && !files.files.length && html`<div class="hint">尚未导出。导出的视频保存在 ${files.dir}，可在「设置 › 导出」中更改。</div>`}
+    ${files && !files.files.length && html`<div class="hint">尚未导出。导出的视频将保存在 ${files.dir}。</div>`}
     ${files && html`<div class="hint">本集的工作文件（台词、配音、音轨、预览视频）占用 ${fmtMB(files.work_size)}，删除本集时一并删除；导出的视频不受影响。
       ${native() && html` <a href="#" onClick=${(e) => { e.preventDefault(); native().reveal(files.work_dir); }}>打开工作文件夹</a>`}</div>`}
   </div>`;

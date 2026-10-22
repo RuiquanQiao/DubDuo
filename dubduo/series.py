@@ -8,7 +8,7 @@ What the episodes share:
   from every episode, so episode 5 can borrow a scream recorded in episode 2
 
 An episode's own glossary/notes still exist and win over the series' for that episode.
-Stored as workspace/series/<id>.json.
+Stored as series.json in the project's own folder in the data folder (layout.py), which is named after it.
 """
 import json
 import re
@@ -16,11 +16,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from .paths import WORKSPACE
+from . import layout
 from .project import list_projects, new_id, slug, update
-
-DIR = WORKSPACE / "series"
-DIR.mkdir(parents=True, exist_ok=True)
 
 
 @dataclass
@@ -34,9 +31,14 @@ class Series:
     created: float = field(default_factory=time.time)
 
     def save(self):
-        tmp = DIR / f"{self.id}.json.tmp"
+        f = layout.series_file(self.id)
+        if f is None:  # a new project: its own folder
+            d = layout.new_series_dir(self.name)
+            layout.remember_series(self.id, d)
+            f = d / layout.SERIES_FILE
+        tmp = f.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(DIR / f"{self.id}.json")
+        tmp.replace(f)
 
     def to_json(self):
         return asdict(self)
@@ -45,8 +47,8 @@ class Series:
 def load(sid):
     if not sid:
         return None
-    f = DIR / f"{sid}.json"
-    if not f.exists():
+    f = layout.series_file(sid)
+    if f is None or not f.exists():
         return None
     d = json.loads(f.read_text(encoding="utf-8"))
     return Series(**{k: v for k, v in d.items() if k in Series.__dataclass_fields__})
@@ -54,10 +56,11 @@ def load(sid):
 
 def all_series():
     out = []
-    for f in sorted(DIR.glob("*.json")):
+    for d in layout.series_dirs():
         try:
-            out.append(load(f.stem))
-        except (OSError, ValueError, TypeError):
+            data = json.loads((d / layout.SERIES_FILE).read_text(encoding="utf-8"))
+            out.append(Series(**{k: v for k, v in data.items() if k in Series.__dataclass_fields__}))
+        except (OSError, ValueError, TypeError, KeyError):
             continue
     return sorted([s for s in out if s], key=lambda s: s.created)
 
@@ -69,9 +72,11 @@ def create(name, **kw):
 
 
 def delete(sid):
-    f = DIR / f"{sid}.json"
-    if f.exists():
+    """The project's settings go; its folder goes once its episodes have moved out (layout.sync)."""
+    f = layout.series_file(sid)
+    if f and f.exists():
         f.unlink()
+        layout.forget()
 
 
 def title_from(name):

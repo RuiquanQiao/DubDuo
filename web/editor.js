@@ -334,19 +334,14 @@ export function Editor({ pid }) {
   </div>`;
 }
 
-// 导出视频: the formats, where the files go (设置 › 导出), and what this episode already exported
+// 导出视频: the formats, where the files go (the project's 导出 folder), and what this episode already exported
 function ExportDialog({ p, exports, onClose, onExport }) {
   const [cfg, setCfg] = useState(null);
   const [kinds, setKinds] = useState(null);
   useEffect(() => { api.get("/api/settings").then((d) => { setCfg(d); setKinds(d.settings.export_kinds?.length ? d.settings.export_kinds : ["mkv"]); }); }, []);
   if (!cfg) return null;
-  const dir = cfg.settings.export_dir || cfg.export_default;
+  const dir = exports?.dir || "";
   const toggle = (k) => setKinds(kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k]);
-  const pick = async () => {
-    const d = await native().pick_folder(dir);
-    if (!d) return;
-    try { const r = await api.put("/api/settings", { export_dir: d }); setCfg({ ...cfg, settings: r.settings }); } catch (e) { toast(e.message, true); }
-  };
   const go = async () => {
     await api.put("/api/settings", { export_kinds: kinds }).catch(() => {});
     onExport(kinds.length === 2 ? "all" : kinds[0]);
@@ -362,8 +357,8 @@ function ExportDialog({ p, exports, onClose, onExport }) {
         <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mp4")} onChange=${() => toggle("mp4")}/>MP4</label>
         <div class="field-help">英文配音，双语字幕嵌入画面，适合手机和不支持切换字幕的播放器。需要重新编码画面，一集约需数分钟。</div>
         <div class="section-title">保存位置</div>
-        <div class="row"><span class="path grow">${dir}</span>${native() && html`<button class="btn sm" onClick=${pick}>更改</button>`}</div>
-        <div class="field-help">${cfg.settings.export_dir ? "可在「设置 › 导出」中更改。" : "默认保存到「下载」文件夹，可在此处或「设置 › 导出」中更改。"}再次导出同一集时替换上次导出的同格式文件。</div>
+        <div class="row"><span class="path grow">${dir}</span>${native() && dir && html`<button class="btn sm" onClick=${() => native().reveal(dir)}>打开</button>`}</div>
+        <div class="field-help">导出的视频保存在项目文件夹的「导出」中，数据文件夹可在「设置」中更改。再次导出同一集时替换上次导出的同格式文件。</div>
         ${prev.length > 0 && html`<div class="section-title">本集已导出</div>
           ${prev.map((f) => html`<div class="row"><span class="path grow">${f.path}</span>
             <span class=${"pill " + (f.current ? "ok" : "warn")}>${f.current ? "最新" : "导出后有修改"}</span></div>`)}`}

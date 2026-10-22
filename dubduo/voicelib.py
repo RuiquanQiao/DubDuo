@@ -18,7 +18,7 @@ import numpy as np
 
 from . import media, prosody, voiceprint
 from .media import SR
-from .paths import LIBRARY
+from . import paths
 from .project import new_id
 
 MATCH_THRESHOLD = 0.6     # cluster-to-library similarity to auto-name a character
@@ -29,12 +29,13 @@ LOCK = threading.RLock()  # every read-modify-write of characters.json (jobs and
 
 
 def library():
-    f = LIBRARY / "characters.json"
+    f = paths.library() / "characters.json"
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
 
 
 def save_library(items):
-    f = LIBRARY / "characters.json"
+    f = paths.library() / "characters.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(f)
@@ -129,8 +130,8 @@ def _merge(project, char, vocals, series, lines, embs):
     item["series"] = series or item.get("series", "")
     item["updated"] = time.time()
 
-    vdir = LIBRARY / item["id"]
-    vdir.mkdir(exist_ok=True)
+    vdir = paths.library() / item["id"]
+    vdir.mkdir(parents=True, exist_ok=True)
     for r in [r for r in item["refs"] if r.get("ep") == project.id]:
         (vdir / r["file"]).unlink(missing_ok=True)
     item["refs"] = [r for r in item["refs"] if r.get("ep") != project.id]
@@ -161,7 +162,7 @@ def clips(item, exclude_ep=""):
     for r in item.get("refs", []):
         if r.get("ep") == exclude_ep:
             continue
-        f = LIBRARY / item["id"] / r["file"]
+        f = paths.library() / item["id"] / r["file"]
         if f.exists():
             out.append((media.read_mono(f), r))
     return out
@@ -173,7 +174,7 @@ def sample(item, n=3):
     gap = np.zeros(int(0.35 * SR), dtype=np.float32)
     parts = []
     for r in refs:
-        f = LIBRARY / item["id"] / r["file"]
+        f = paths.library() / item["id"] / r["file"]
         if f.exists():
             parts += [media.read_mono(f), gap]
     return np.concatenate(parts) if parts else gap
@@ -193,6 +194,6 @@ def remove(vid):
     import shutil
     with LOCK:
         save_library([x for x in library() if x["id"] != vid])
-    d = LIBRARY / vid
-    if d.exists() and d.parent == LIBRARY:
+    d = paths.library() / vid
+    if d.exists() and d.parent == paths.library():
         shutil.rmtree(d)

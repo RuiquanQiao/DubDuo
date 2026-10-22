@@ -1,15 +1,15 @@
 """Exported videos: where they go, what they are called, whether they still match the episode.
 
-- Where: the folder chosen in 设置 › 导出 (settings "export_dir"), by default the user's Downloads
-  folder. An exported video is the user's finished product, not a working file: it lives outside the
-  app's folders, is never tidied away, and stays when its episode is deleted.
+- Where: the 导出 folder of the episode's project, in the data folder (layout.py). An exported video is
+  the user's finished product, not a working file: it is kept apart from the working files, never
+  tidied away, and stays when its episode is deleted.
 - Which: each export is recorded in the episode (Project.exports: kind, path, when, signature), so a
-  later change of folder still finds the earlier ones, and an export that is current is opened
+  moved folder still finds the earlier ones (layout.py rewrites the paths), and an export that is current is opened
   instead of being made again.
 - Current: the signature covers everything that goes into the video (the dub track, the subtitle
   text, character names). Any change to those makes the export out of date.
 
-Episodes exported before this kept their videos in <episode>/export/; migrate() moves them to the
+Episodes exported before 2026-10-20 kept their videos in <episode>/export/; migrate() moves them to the
 export folder once (with the subtitle files the MKV already contains removed).
 """
 import hashlib
@@ -17,38 +17,17 @@ import json
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
-from . import settings, subtitles
+from . import paths, subtitles
 
 KINDS = {"mkv": "MKV", "mp4": "MP4"}
 
 
-def downloads():
-    """The user's Downloads folder (wherever they moved it on Windows)."""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            import uuid
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("b", ctypes.c_byte * 16)]
-            g = GUID()
-            ctypes.memmove(g.b, uuid.UUID("{374DE290-123F-4565-9164-39C4925E467B}").bytes_le, 16)  # FOLDERID_Downloads
-            out = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
-                path = out.value
-                ctypes.windll.ole32.CoTaskMemFree(out)
-                return Path(path)
-        except Exception:
-            pass
-    return Path.home() / "Downloads"
-
-
-def folder():
-    d = settings.load().get("export_dir") or ""
-    return Path(d) if d else downloads()
+def folder(p):
+    """The episode's project's 导出 folder."""
+    from . import layout
+    return layout.series_dir(p.series_id) / paths.EXPORTS_NAME
 
 
 def file_name(p, kind):
@@ -60,7 +39,7 @@ def file_name(p, kind):
 def target(p, kind):
     """Where a new export of this kind goes. The previous export of the same kind is replaced; a file of
     the same name that is not ours is never overwritten."""
-    d = folder()
+    d = folder(p)
     ours = {Path(e["path"]) for e in p.exports}
     f = d / file_name(p, kind)
     n = 2
@@ -104,11 +83,11 @@ def status(p, sig=None):
 
 
 def tidy():
-    """Half-written videos left in the export folder by a crash or a closed window (ours only, by name)."""
+    """Half-written videos left in the 导出 folders by a crash or a closed window (ours only, by name)."""
     import time
-    d = folder()
-    if d.is_dir():
-        for f in d.glob("* [[]英文配音]*.part.*"):
+    from . import layout
+    for d in layout.series_dirs():
+        for f in (d / paths.EXPORTS_NAME).glob("* [[]英文配音]*.part.*"):
             if time.time() - f.stat().st_mtime > 3600:
                 f.unlink(missing_ok=True)
 

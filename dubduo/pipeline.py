@@ -14,7 +14,7 @@ import numpy as np
 
 from . import asr, checks, diarize, download, eta, exports, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
-from .paths import PROJECTS
+from . import layout
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
 
 # ---------------------------------------------------------------- jobs
@@ -121,7 +121,9 @@ def _work():
             _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
         job.finished = time.time()
         try:  # what this run left behind (a failed export's dub.wav, superseded takes…)
-            storage.tidy(PROJECTS / job.pid, busy=bool(active_for(job.pid)))
+            d = layout.find(job.pid)
+            if d:
+                storage.tidy(d, busy=bool(active_for(job.pid)))
         except Exception:
             traceback.print_exc()
 
@@ -1051,7 +1053,7 @@ def _render(p: Project, job: Job, kinds, tmp):
     en = subtitles.export(p, tmp / "en.ass", "tgt")
     ja = subtitles.export(p, tmp / "ja.ass", "src")
     both = subtitles.export(p, tmp / "bilingual.ass", "both")
-    exports.folder().mkdir(parents=True, exist_ok=True)
+    exports.folder(p).mkdir(parents=True, exist_ok=True)
     made = []
     for i, kind in enumerate(kinds):
         dst = exports.target(p, kind)
@@ -1134,7 +1136,7 @@ _cards = {}
 def card(pid):
     """What the home page shows about an episode: when it was added and last changed, which steps are
     done, what stopped it, what needs a look, whether the export is current, the space it takes."""
-    f = PROJECTS / pid / "project.json"
+    f = (layout.find(pid) or Path(pid)) / "project.json"
     key = f.stat().st_mtime_ns
     # an exported video the user deleted or moved changes the card without touching project.json
     if pid in _cards and _cards[pid][0] == key and all(Path(e["path"]).is_file() for e in _cards[pid][1]["exports"]):

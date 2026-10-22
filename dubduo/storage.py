@@ -7,7 +7,7 @@ What an episode keeps (everything else is removed by tidy()):
 - video.mp4    the editor's preview video; audio.m4a / dub.m4a for playback
 - songsep.npz  speech separated from songs (float16, compressed)
 - takes/       the generated takes still listed in project.json (at most 8 per line)
-Exported videos are not here: they go to the export folder the user chose (exports.py).
+Exported videos are not here: they go to the project's 导出 folder (exports.py), and are never tidied.
 
 Removed or never written:
 - the music stem (bgm): the dub track starts from the original soundtrack; only its waveform is kept
@@ -66,7 +66,8 @@ def tidy(project_dir, busy=False):
 def tidy_all(active=lambda pid: False, log=print):
     """Every episode, then the app's own caches. Run in the background at start-up."""
     freed = 0
-    for d in sorted(paths.PROJECTS.glob("*/")):
+    from . import layout
+    for d in sorted(layout.episode_dirs()):
         try:
             freed += tidy(d, busy=active(d.name))
         except Exception as e:  # one episode must not stop the rest
@@ -88,11 +89,13 @@ def rotate_log(f):
 
 def usage():
     """{free, total, episodes, models: [...]}: bytes, for the settings page."""
-    du = shutil.disk_usage(paths.PROJECTS if paths.PROJECTS.exists() else paths.ROOT)
-    episodes = sum(_size(d) for d in paths.PROJECTS.glob("*/")) if paths.PROJECTS.exists() else 0
-    from . import download
-    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models(), "projects": str(paths.PROJECTS),
-            "downloads": download.size()}
+    from . import download, layout
+    root = paths.data()
+    du = shutil.disk_usage(root if root.exists() else paths.ROOT)
+    episodes = sum(_size(d) for d in layout.episode_dirs())
+    exported = sum(_size(d / paths.EXPORTS_NAME) for d in layout.series_dirs() if (d / paths.EXPORTS_NAME).is_dir())
+    return {"free": du.free, "total": du.total, "episodes": episodes, "models": models(), "data": str(root),
+            "downloads": download.size(), "exports": exported}
 
 
 def _in_use():

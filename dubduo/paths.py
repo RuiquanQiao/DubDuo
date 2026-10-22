@@ -1,19 +1,85 @@
-"""Where DubDuo keeps things. Everything lives under the repo (or DUBDUO_HOME), never in the user profile."""
-import os
-from pathlib import Path
+"""Where DubDuo keeps things.
 
+Two places:
+- the program's own (ROOT, the exe folder or the repo, or DUBDUO_HOME): settings, logs, the
+  downloaded models (CACHE) and other caches. Machine things, not the user's work.
+- the data folder (data(), 设置 › 数据文件夹, by default 视频/DubDuo for the desktop app): the user's
+  work, one subfolder per project (series.py) holding its episodes' working files, 导出/ (exported
+  videos) and 下载/ (videos downloaded from a link), plus 声音库/ (the voice library) beside them.
+  Intermediate files inside it are still tidied away (storage.py, download.py).
+"""
+import os
 import sys
+from pathlib import Path
 
 # Code/resources: the PyInstaller bundle dir when frozen, the repo otherwise.
 BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-# User data (projects, settings): DUBDUO_HOME, set by the app to the exe folder or the repo.
+# Program data (settings, logs, models): DUBDUO_HOME, set by the app to the exe folder or the repo.
 ROOT = Path(os.environ.get("DUBDUO_HOME", Path(__file__).resolve().parent.parent))
 WORKSPACE = ROOT / "workspace"
-PROJECTS = WORKSPACE / "projects"
-LIBRARY = WORKSPACE / "library"  # 角色声音库（各集共用，按项目区分）
-DOWNLOADS = WORKSPACE / "downloads"  # videos added from a link (download.py): working files
 SETTINGS_FILE = WORKSPACE / "settings.json"
 WEB = BUNDLE / "web"
+# where the user's work was kept before the data folder (layout.migrate moves it once)
+LEGACY_PROJECTS = WORKSPACE / "projects"
+LEGACY_SERIES = WORKSPACE / "series"
+LEGACY_LIBRARY = WORKSPACE / "library"
+LEGACY_DOWNLOADS = WORKSPACE / "downloads"
+
+LIBRARY_NAME, EXPORTS_NAME, DOWNLOADS_NAME = "声音库", "导出", "下载"
+
+_data = None
+
+
+def known_folder(guid, fallback):
+    """A Windows user folder (Videos, Downloads …) wherever the user moved it."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import uuid
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("b", ctypes.c_byte * 16)]
+            g = GUID()
+            ctypes.memmove(g.b, uuid.UUID(guid).bytes_le, 16)
+            out = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
+                path = out.value
+                ctypes.windll.ole32.CoTaskMemFree(out)
+                return Path(path)
+        except Exception:
+            pass
+    return Path.home() / fallback
+
+
+def default_data():
+    """视频/DubDuo for the desktop app; next to the program for the command line, servers and tests."""
+    if os.environ.get("DUBDUO_APP"):
+        return known_folder("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}", "Videos") / "DubDuo"  # FOLDERID_Videos
+    return WORKSPACE / "data"
+
+
+def data():
+    """The data folder: DUBDUO_DATA, else the one chosen in the settings, else default_data()."""
+    global _data
+    if _data is None:
+        chosen = ""
+        try:
+            import json
+            chosen = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("data_dir", "") if SETTINGS_FILE.exists() else ""
+        except (OSError, ValueError):
+            pass
+        _data = Path(os.environ.get("DUBDUO_DATA") or chosen or default_data())
+    return _data
+
+
+def set_data(folder):
+    global _data
+    _data = Path(folder)
+
+
+def library():
+    return data() / LIBRARY_NAME
+
 
 # Models (10+ GB). Default next to the data so a rebuilt exe never re-downloads; override with
 # DUBDUO_CACHE (e.g. ~/.cache/dubduo) to share one copy between several installs.
@@ -33,5 +99,5 @@ except (OSError, ValueError):
 # torch.compile needs a C++ toolchain (cl.exe) on Windows; most users don't have one.
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
-for p in (CACHE, PROJECTS, LIBRARY):
-    p.mkdir(parents=True, exist_ok=True)
+CACHE.mkdir(parents=True, exist_ok=True)
+WORKSPACE.mkdir(parents=True, exist_ok=True)

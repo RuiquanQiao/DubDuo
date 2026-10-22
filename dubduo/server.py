@@ -14,12 +14,31 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, download, eta, exports, fit, history, media, mix, models, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, download, eta, exports, fit, history, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
-from .paths import PROJECTS, WEB
+from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
 
 app = FastAPI(title="DubDuo", version=__version__)
+
+
+layout.migrate()  # the work from <program>/workspace into the data folder, once (before anything reads it)
+
+
+def _busy(pid):
+    return bool(pipeline.active_for(pid))
+
+
+def _downloading():
+    return any(t.status == "running" for t in download._tasks.values())
+
+
+def _sync():
+    """Folders follow the data (layout.py): an episode moved to another project, a renamed project."""
+    try:
+        layout.sync(busy=_busy, downloading=_downloading())
+    except OSError as e:
+        print("layout sync:", e)
 
 
 @app.on_event("startup")
@@ -29,9 +48,10 @@ def _tidy_storage():
 
     def run():
         time.sleep(15)
-        storage.tidy_all(active=lambda pid: bool(pipeline.active_for(pid)))
-        for d in sorted(PROJECTS.glob("*/")):  # videos exported before the export folder existed
-            if not pipeline.active_for(d.name):
+        _sync()
+        storage.tidy_all(active=_busy)
+        for d in layout.episode_dirs():  # videos exported before the export folder existed
+            if not _busy(d.name):
                 exports.migrate(d)
         exports.tidy()
         download.tidy()
@@ -111,7 +131,7 @@ def version():
 @app.get("/api/settings")
 def get_settings():
     return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS,
-            "export_default": str(exports.downloads())}
+            "data_dir": str(paths.data())}
 
 
 @app.put("/api/settings")
@@ -119,15 +139,19 @@ def put_settings(data: dict = Body(...)):
     key = data.get("llm", {}).get("api_key")
     if key is not None and key.startswith("•"):
         data["llm"].pop("api_key")  # masked value sent back unchanged
-    d = (data.get("export_dir") or "").strip()
-    if d:
-        if not Path(d).is_absolute():
-            raise HTTPException(400, "导出位置须为完整路径，例如 D:\\Videos。")
+    d = (data.pop("data_dir", None) or "").strip()
+    if d and Path(d) != paths.data():
+        # every project moves along (layout.move_data): nothing may be working on them
+        if any(_busy(x["id"]) for x in list_projects()) or _downloading():
+            raise HTTPException(409, "有集正在处理或有视频正在下载，完成后才能更改数据文件夹。")
         try:
-            Path(d).mkdir(parents=True, exist_ok=True)
+            layout.move_data(d)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         except OSError as e:
-            raise HTTPException(400, f"无法使用该文件夹作为导出位置：{e.strerror or e}")
-    return {"settings": settings.public(settings.save(data))}
+            layout.forget()
+            raise HTTPException(400, f"无法移动到该文件夹：{e.strerror or e}。已移动的部分在新位置，其余仍在原处，可再次保存以继续移动。")
+    return {"settings": settings.public(settings.save(data)), "data_dir": str(paths.data())}
 
 
 @app.post("/api/settings/test-llm")
@@ -192,7 +216,7 @@ def probe(path: str):
 @app.post("/api/download")
 def start_download(data: dict = Body(...)):
     try:
-        return download.start(data.get("url", "")).to_json()
+        return download.start(data.get("url", ""), data.get("series_id", "")).to_json()
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -250,7 +274,7 @@ def list_export(pid: str):
     episode's own working folder with the space it takes."""
     from . import storage as st
     p = P(pid)
-    return {"dir": str(exports.folder()), "files": exports.status(p), "work_dir": str(p.dir), "work_size": st._size(p.dir)}
+    return {"dir": str(exports.folder(p)), "files": exports.status(p), "work_dir": str(p.dir), "work_size": st._size(p.dir)}
 
 
 @app.get("/api/projects/{pid}/exports/{kind}")
@@ -266,7 +290,8 @@ def get_export(pid: str, kind: str):
 
 @app.get("/api/projects")
 def projects():
-    series_mod.adopt_loose()
+    if series_mod.adopt_loose():
+        _sync()
     out = list_projects()
     for x in out:
         # episodes added before 2026-10-17 had their name cut at 60 characters: restore it from the file name
@@ -349,7 +374,7 @@ def get_project(pid: str):
             "report": qc.report(p),
             "history": history.labels(pid),
             "versions": version_report(p),
-            "exports": {"dir": str(exports.folder()), "files": exports.status(p)},
+            "exports": {"dir": str(exports.folder(p)), "files": exports.status(p)},
             "series": s.to_json() if s else None}
 
 
@@ -395,6 +420,7 @@ def delete_project(pid: str):
         raise HTTPException(409, "本集正在处理或排队，处理结束后才能删除。")
     shutil.rmtree(p.dir)
     download.forget(p)  # a video downloaded for this episode only
+    layout.forget()
     return {"ok": True}
 
 
@@ -415,7 +441,9 @@ def patch_project(pid: str, data: dict = Body(...)):
         if "honorifics" in data:  # lines that now break the rule (Kuroi-san after switching to English forms of address)
             affected.extend(s.id for s in p.segments if "ja_left" in s.flags and not s.locked)
     p = update(pid, fn)
-    if "series_id" in data and series_mod.adopt_loose():  # moved out of every project: it becomes its own
+    if "series_id" in data:
+        series_mod.adopt_loose()  # moved out of every project: it becomes its own
+        _sync()  # its folder goes into the new project's
         p = P(pid)
     return {"project": p.to_json(), "affected": affected}
 
@@ -462,6 +490,8 @@ def patch_series(sid: str, data: dict = Body(...)):
         if k in data:
             setattr(s, k, data[k])
     s.save()
+    if "name" in data:
+        _sync()  # the project's folder is named after it
     out = {"series": _series_json(s)}
     if "glossary" in data and data.get("pid"):
         # lines of the episode being edited that use a changed term (offered for re-translation)
@@ -480,6 +510,7 @@ def delete_series(sid: str):
             update(x["id"], lambda p: setattr(p, "series_id", ""))
     series_mod.delete(sid)
     series_mod.adopt_loose()
+    _sync()
     return {"ok": True}
 
 

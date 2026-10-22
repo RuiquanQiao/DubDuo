@@ -29,6 +29,7 @@ def _home():
 
 def main():
     os.environ.setdefault("DUBDUO_HOME", str(_home()))
+    os.environ["DUBDUO_APP"] = "1"  # the data folder defaults to 视频/DubDuo (paths.default_data)
     if getattr(sys, "frozen", False):
         # windowed exe has no console: keep a log file for diagnosing problems (at most ~10 MB with the previous one)
         from .storage import rotate_log

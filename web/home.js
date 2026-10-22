@@ -325,7 +325,7 @@ export function WebFileBrowser({ value, onPick, accept = "video" }) {
 }
 
 // A video from a link (dubduo/download.py): downloaded into the app's working folder, then used like a picked file.
-function LinkDownload({ onDone }) {
+function LinkDownload({ sid, onDone }) {
   const [url, setUrl] = useState("");
   const [task, setTask] = useState(null);
   useEffect(() => {
@@ -338,7 +338,7 @@ function LinkDownload({ onDone }) {
   }, [task]);
   useEffect(() => () => { if (task && task.status === "running") api.del("/api/download/" + task.id).catch(() => {}); }, [task && task.id]);
   const go = async () => {
-    try { setTask(await api.post("/api/download", { url })); } catch (e) { toast(e.message, true); }
+    try { setTask(await api.post("/api/download", { url, series_id: sid })); } catch (e) { toast(e.message, true); }
   };
   const running = task && task.status === "running";
   return html`<div class="col" style="gap:6px">
@@ -434,7 +434,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           ${[["file", "本地文件"], ["link", "视频链接"]].map(([k, l]) => html`<button class=${from === k ? "on" : ""}
             onClick=${() => { setFrom(k); localStorage.addFrom = k; setSrc(""); setInfo(null); setSrcUrl(""); }}>${l}</button>`)}
         </div>
-        ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
+        ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} sid=${inSeries.id} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
         ${src && !info && html`<div class="dim">正在读取视频信息…</div>`}
         ${info && html`
           <div class="section-title">本集</div>
