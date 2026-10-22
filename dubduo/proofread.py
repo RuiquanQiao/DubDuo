@@ -81,8 +81,10 @@ def _items(res):
 def suspects(project: Project, lines):
     """{seg id: what was probably said} for lines the language model finds misheard."""
     from .translate import _u
+    from .translate import names
+    src = names(project)[0]
     user = {
-        "task": "This Japanese anime script comes from speech recognition, which mishears words: homophones, names and "
+        "task": f"This {src} video script comes from speech recognition, which mishears words: homophones, names and "
                 "special terms of the series heard as common words, garbled syllables. Find the lines that do not make "
                 "sense where they are, and say what the speaker most probably said.",
         "how": [
@@ -96,7 +98,7 @@ def suspects(project: Project, lines):
         "cast": [c.name for c in project.characters if c.name and c.name_source != "song"],
         "glossary": [g["src"] for g in series.glossary(project)],
         "script": [_row(n + 1, s) for n, s in enumerate(lines)],
-        "reply_format": {"lines": [{"line": 12, "probably": "what was said, in Japanese", "why": "short reason"}]},
+        "reply_format": {"lines": [{"line": 12, "probably": f"what was said, in {src}", "why": "short reason"}]},
     }
     res = llm.chat(usage=_u(), temperature=0.1, timeout=300, messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
     out = {}
@@ -153,15 +155,17 @@ def decide(project: Project, lines, todo, guesses, screen):
 
 def _decide(project, items):
     from .translate import _u
+    from .translate import names
+    src = names(project)[0]
     user = {
-        "task": "Each item is a short run of consecutive lines of an anime script from speech recognition. Lines marked "
-                "suspicious may be misheard. Give the Japanese each line of the run actually says.",
+        "task": f"Each item is a short run of consecutive lines of a {src} video script from speech recognition. Lines marked "
+                f"suspicious may be misheard. Give the {src} each line of the run actually says (in the field \"ja\").",
         "how": [
-            "on_screen_during_this_line is text read from the bottom of the picture (burned-in subtitles, often Japanese "
+            f"on_screen_during_this_line is text read from the bottom of the picture (burned-in subtitles, often {src} "
             "plus a translation; maybe a sign). One subtitle often holds TWO of these lines, or only part of one. Split "
             "it: each line gets only the words its own audio says (compare with what was heard and how long it is); "
             "words of the neighbouring line stay in that line. Never copy the same words into two lines.",
-            "When the on-screen Japanese holds the line, use it exactly (basis screen). Never mix in words of the other "
+            f"When the on-screen {src} holds the line, use it exactly (basis screen). Never mix in words of the other "
             "language.",
             "Without it, decide from the lines around, the series notes and probably (basis context); sure = true only "
             "when the context leaves no doubt (a name or term of the series heard as a similar-sounding word).",
@@ -171,7 +175,7 @@ def _decide(project, items):
         "series_notes": series.context(project),
         "glossary": [g["src"] for g in series.glossary(project)],
         "items": items,
-        "reply_format": {"lines": [{"id": "…", "ja": "日本語", "basis": "screen|context", "sure": True, "translation": ""}]},
+        "reply_format": {"lines": [{"id": "…", "ja": f"the line in {src}", "basis": "screen|context", "sure": True, "translation": ""}]},
     }
     res = llm.chat(usage=_u(), temperature=0.1, timeout=400, messages=[{"role": "user", "content": json.dumps(user, ensure_ascii=False)}])
     out = {}

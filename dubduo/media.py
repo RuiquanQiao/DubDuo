@@ -197,12 +197,15 @@ def write(path, x, sr=SR):
 
 
 # Disclosure in the file itself, next to the inaudible AudioSeal watermark in the audio.
-AI_TAGS = ["-metadata", "comment=English dub generated with AI voice cloning (DubDuo)", "-metadata", "encoded_by=DubDuo"]
+def _ai_tags(lang="en"):
+    from . import langs
+    return ["-metadata", f"comment={langs.name(lang).split(' ')[0]} dub generated with AI voice cloning (DubDuo)", "-metadata", "encoded_by=DubDuo"]
 
 
-def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None):
-    """MKV: original video + English dub track (default) + original Japanese track + subtitle tracks.
-    The video and the Japanese track are copied from the source as they are (no quality lost, no larger
+
+def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs=("en", "ja")):
+    """MKV: original video + dub track (default) + original-language track + subtitle tracks.
+    langs: (dub language, source language) codes. The video and the original track are copied from the source as they are (no quality lost, no larger
     than the source); the dub is AAC 256 kbps. orig_stream: the source's audio stream number.
     subs: list of (path, lang, title). Set burn to a subtitle path to produce an MP4 with burned subs instead."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
@@ -210,8 +213,9 @@ def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None):
         enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if NVENC else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
         sub_path = str(burn).replace("\\", "/").replace(":", "\\:")
         _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
-                 "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *AI_TAGS], dst)
+                 "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *_ai_tags(langs[0])], dst)
         return
+    from . import langs as L
     args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav)]
     for p, _, _ in subs:
         args += ["-i", str(p)]
@@ -219,10 +223,10 @@ def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None):
     for i in range(len(subs)):
         args += ["-map", f"{i + 2}:s"]
     args += ["-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "256k", "-c:a:1", "copy", "-c:s", "ass" if dst.suffix == ".mkv" else "mov_text",
-             "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English (DubDuo AI dub)",
-             "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese (original)",
+             "-metadata:s:a:0", f"language={L.iso3(langs[0])}", "-metadata:s:a:0", f"title={L.name(langs[0]).split(' ')[0]} (DubDuo AI dub)",
+             "-metadata:s:a:1", f"language={L.iso3(langs[1])}", "-metadata:s:a:1", f"title={L.name(langs[1]).split(' ')[0]} (original)",
              "-disposition:a:0", "default", "-disposition:a:1", "0"]
-    args += AI_TAGS
+    args += _ai_tags(langs[0])
     for i, (_, lang, title) in enumerate(subs):
         args += [f"-metadata:s:s:{i}", f"language={lang}", f"-metadata:s:s:{i}", f"title={title}"]
     _run_to(args, dst)

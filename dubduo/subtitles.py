@@ -1,6 +1,10 @@
 """Subtitle import/export. Imported subtitles serve two purposes:
-- Japanese subs → skip ASR (lines and text come from the file, timing is tightened to the voice)
-- English/other subs → per-line translation reference; ASS 'Name' fields → speaker hints
+- subs in the source language → skip ASR (lines and text come from the file, timing is tightened to the voice)
+- subs in another language → per-line translation reference (used word for word when it is the dub
+  language); ASS 'Name' fields → speaker hints
+
+A subtitle's language is read from its writing system (langs.script_of): Japanese, Chinese, Korean, Russian …
+apart; every language in Latin letters counts as "en" unless the file's tag says otherwise.
 """
 import re
 from pathlib import Path
@@ -30,10 +34,7 @@ def dialogue_only(lines, lang):
         st = l["style"].lower()
         if any(k in st for k in ("sign", "title", "staff", "op", "ed", "ruby", "screen", "tm-", "song", "kara", "note")):
             continue
-        is_ja = bool(KANA.search(l["text"]))
-        if lang == "ja" and not is_ja:
-            continue
-        if lang != "ja" and is_ja:
+        if _lang_of(l["text"]) != _norm(lang):  # the other language of a bilingual fansub
             continue
         out.append(l)
     # de-duplicate identical consecutive lines (common for top/bottom duplicates)
@@ -49,20 +50,36 @@ KANA = re.compile(r"[ぁ-ゖァ-ヺ]")  # not ・ or ー: Chinese writes names a
 HAN = re.compile(r"[一-鿿]")
 
 
+_BY_SCRIPT = {"ja": "ja", "zh": "zh", "ko": "ko", "ru": "ru", "ar": "ar", "th": "th", "hi": "hi", "latin": "en"}
+
+
+def _lang_of(text):
+    from .langs import script_of
+    return _BY_SCRIPT.get(script_of(text), "")
+
+
+def _norm(lang):
+    """A language as _lang_of() can tell it apart: French and English are both "en" (Latin letters)."""
+    from .langs import script
+    return {"latin": "en"}.get(script(lang), script(lang)) if lang else ""
+
+
 def languages(lines):
     """Languages that make up at least a fifth of the lines (bilingual fansubs hold Chinese and Japanese), most first."""
+    from collections import Counter
     n = max(len(lines), 1)
-    ja = sum(bool(KANA.search(l["text"])) for l in lines)
-    zh = sum(bool(HAN.search(l["text"])) and not KANA.search(l["text"]) for l in lines)
-    en = sum(not HAN.search(l["text"]) and not KANA.search(l["text"]) and bool(re.search(r"[A-Za-z]{2}", l["text"])) for l in lines)
-    return [lang for c, lang in sorted([(ja, "ja"), (zh, "zh"), (en, "en")], reverse=True) if c >= 0.2 * n]
+    c = Counter(_lang_of(l["text"]) for l in lines)
+    c.pop("", None)
+    return [lang for lang, k in c.most_common() if k >= 0.2 * n]
 
 
 def guess_lang(lines):
     return (languages(lines) or ["en"])[0]
 
 
-LANG_TAGS = {"jpn": "ja", "ja": "ja", "eng": "en", "en": "en", "chi": "zh", "zho": "zh", "chs": "zh", "cht": "zh", "zh": "zh"}
+LANG_TAGS = {"jpn": "ja", "ja": "ja", "eng": "en", "en": "en", "chi": "zh", "zho": "zh", "chs": "zh", "cht": "zh", "zh": "zh",
+             "kor": "ko", "ko": "ko", "fre": "fr", "fra": "fr", "fr": "fr", "ger": "de", "deu": "de", "de": "de", "spa": "es", "es": "es",
+             "ita": "it", "it": "it", "por": "pt", "pt": "pt", "rus": "ru", "ru": "ru", "tha": "th", "vie": "vi", "ara": "ar"}
 
 
 def sources(video, info):
@@ -83,13 +100,17 @@ def sources(video, info):
     return out
 
 
-def pick(video, info):
-    """Default choice, as in the new-episode window: Japanese subtitles become the lines, English (else Chinese)
-    the reference / dub script. Returns (japanese, reference) entries of sources() or None."""
+def pick(video, info, src_lang="ja", tgt_lang="en"):
+    """Default choice, as in the new-episode window: subtitles in the source language become the lines, those in
+    the dub language (else another one) the reference / dub script. Returns (lines, reference) entries of
+    sources() or None. With the source language "auto" no subtitles become the lines."""
     src = sources(video, info)
-    ja = next((s for s in src if s["lang"] == "ja"), None) or next((s for s in src if "ja" in s["langs"]), None)
-    ref = next((s for s in src if s["lang"] == "en"), None) or next((s for s in src if "zh" in s["langs"]), None)
-    return ja, ref
+    line = None if src_lang == "auto" else (next((s for s in src if s["lang"] == src_lang), None)
+                                             or next((s for s in src if src_lang in s["langs"]), None))
+    rest = [s for s in src if s is not line]
+    ref = (next((s for s in rest if s["lang"] == tgt_lang), None)
+           or next((s for s in rest if s["langs"] and src_lang not in s["langs"]), None))
+    return line, ref
 
 
 def overlap_text(lines, start, end):
@@ -119,7 +140,7 @@ def events(project, which):
     for s in sorted(project.segments, key=lambda s: s.start):
         text = s.tgt if which == "tgt" else s.src
         if which == "tgt" and "song" in s.flags:
-            continue  # lyrics keep the original singing; the English track has no lyrics
+            continue  # lyrics keep the original singing; the dub track has no lyrics
         if text and (which != "tgt" or re.search("[A-Za-z0-9]", text)):  # a bare "..." for a breath is no subtitle
             rows.append([s.start, s.end, text, s.speaker])
     out = []

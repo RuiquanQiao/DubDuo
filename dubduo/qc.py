@@ -1,7 +1,8 @@
-"""Quality check after voicing: listen back to every English take and write a per-episode report.
+"""Quality check after voicing: listen back to every dubbed take and write a per-episode report.
 
-- Re-transcribe each selected take with an English Whisper and compare to the script (word error
-  rate). TTS occasionally skips, repeats or garbles words; WER > MISREAD_WER flags the line "misread".
+- Re-transcribe each selected take (English: whisper-small.en; other dub languages: the multilingual
+  Whisper) and compare to the script (word error rate; character error rate for Chinese, Japanese and
+  Korean, which have no spaces between words). TTS occasionally skips, repeats or garbles words; WER > MISREAD_WER flags the line "misread".
 - Report: share of lines that fit, share sped up past 1.2×, misread rate, and how much of the original
   speaking time the dub covers (human dubs average ≈ 0.66 overlap with the original speech).
 """
@@ -10,7 +11,7 @@ import re
 import numpy as np
 import torch
 
-from . import models
+from . import langs, models
 from .media import SR, read_mono
 
 ASR_MODEL = "openai/whisper-small.en"   # MIT, ~1 GB VRAM in fp16
@@ -38,13 +39,24 @@ def _words(t):
     return re.findall(r"[a-z']+", t)
 
 
-def wer(ref, hyp, names=()):
+def _units(t, lang):
+    """Words, or characters for languages written without spaces."""
+    if langs.script(lang) in ("zh", "ja", "ko", "th"):
+        import unicodedata
+        t = unicodedata.normalize("NFKC", t or "").lower()
+        return [c for c in t if c.isalnum()]
+    if lang == "en":
+        return _words(t)
+    return re.findall(r"\w+", (t or "").lower())
+
+
+def wer(ref, hyp, names=(), lang="en"):
     """Word error rate. Words in `names` (character names, glossary terms) match anything:
     an English ASR can't spell 'Utahime' and that says nothing about the take."""
-    r, h = _words(ref), _words(hyp)
+    r, h = _units(ref, lang), _units(hyp, lang)
     if not r:
         return 0.0
-    names = {w for n in names for w in _words(n)}
+    names = {w for n in names for w in _units(n, lang)}
     d = list(range(len(h) + 1))
     for i in range(1, len(r) + 1):
         prev, d[0] = d[0], i
@@ -61,21 +73,25 @@ def names_of(project):
     return [c.name for c in project.characters] + [g["tgt"] for g in series.glossary(project) if g.get("tgt")]
 
 
-def checkable(text):
-    """Interjections ("Hm?", "Ah...") can't be judged by ASR; need at least 3 real words."""
-    return len(_words(text)) >= 3
+def checkable(text, lang="en"):
+    """Interjections ("Hm?", "Ah...") can't be judged by ASR; need at least 3 real words (5 characters)."""
+    return len(_units(text, lang)) >= (5 if langs.script(lang) in ("zh", "ja", "ko", "th") else 3)
 
 
-def _load():
+def _load(mid):
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
     dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-    return WhisperProcessor.from_pretrained(ASR_MODEL), WhisperForConditionalGeneration.from_pretrained(ASR_MODEL, torch_dtype=dtype).to(models.device()).eval()
+    return WhisperProcessor.from_pretrained(mid), WhisperForConditionalGeneration.from_pretrained(mid, torch_dtype=dtype).to(models.device()).eval()
 
 
 def listen(project, segs, progress=None, batch=8):
     """{seg_id: (take_id, heard_text, wer)} for the selected take of each segment."""
     import librosa
-    proc, model = models.get(f"asr:{ASR_MODEL}", _load)
+    from .asr import MULTI
+    lang = project.tgt_lang
+    mid = ASR_MODEL if lang == "en" else MULTI
+    proc, model = models.get(f"asr:{mid}", lambda: _load(mid))
+    gen = {} if lang == "en" else {"language": lang, "task": "transcribe"}
     out = {}
     names = names_of(project)
     for i in range(0, len(segs), batch):
@@ -83,10 +99,10 @@ def listen(project, segs, progress=None, batch=8):
         audios = [librosa.resample(read_mono(project.dir / project.take(s).file), orig_sr=SR, target_sr=16000) for s in part]
         feats = proc(audios, sampling_rate=16000, return_tensors="pt").input_features.to(model.device, model.dtype)
         with torch.no_grad():
-            ids = model.generate(feats, max_new_tokens=120, attention_mask=None)
+            ids = model.generate(feats, max_new_tokens=120, attention_mask=None, **gen)
         for s, text in zip(part, proc.batch_decode(ids, skip_special_tokens=True)):
             t = project.take(s)
-            out[s.id] = (t.id, text.strip(), round(wer(t.text, text, names), 2) if checkable(t.text) else 0.0)
+            out[s.id] = (t.id, text.strip(), round(wer(t.text, text, names, lang), 2) if checkable(t.text, lang) else 0.0)
         if progress:
             progress(min(i + batch, len(segs)) / len(segs))
     return out

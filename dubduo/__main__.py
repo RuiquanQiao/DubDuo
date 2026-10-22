@@ -1,7 +1,7 @@
 """Command line.
 
   python -m dubduo serve [--host 0.0.0.0] [--port 7860]   web UI for servers / Docker (desktop users run DubDuo.exe)
-  python -m dubduo dub VIDEO [--start 12:30] [--duration 4:00] [--sub-ja FILE] [--format mkv|mp4|all] [--series 咒术回战]
+  python -m dubduo dub VIDEO [--src-lang auto] [--tgt-lang en] [--start 12:30] [--duration 4:00] [--sub-ja FILE] [--format mkv|mp4|all] [--series 咒术回战]
                                                           whole pipeline without any UI, prints progress, exports
 """
 import argparse
@@ -36,16 +36,16 @@ def dub(a):
     sub_ja, sub_ref, ref_stream = a.sub_ja or "", a.sub_ref or "", None
     if not a.no_subs:  # subtitle data in or next to the video, unless given explicitly
         from . import media, subtitles
-        ja, ref = subtitles.pick(a.video, media.probe(a.video))
+        ja, ref = subtitles.pick(a.video, media.probe(a.video), a.src_lang, a.tgt_lang)
         if not sub_ja and ja:
             sub_ja = ja["file"] or f"stream:{ja['stream']}"
         if not sub_ref and ref:
             sub_ref, ref_stream = ref["file"], ref["stream"]
-        for what, s in (("日文台词", ja), ("参考译文", ref)):
+        for what, s in (("原文台词", ja), ("参考译文", ref)):
             if s:
                 print(f"{what}字幕：{s['file'] or '内嵌字幕 #' + str(s['stream'])}")
     p = pipeline.create(a.video, a.name or "", _secs(a.start), _secs(a.duration), a.audio_stream, sub_ja, sub_ref, ref_stream,
-                        series_id=sid, episode=a.episode or "")
+                        series_id=sid, episode=a.episode or "", src_lang=a.src_lang, tgt_lang=a.tgt_lang)
     p.honorifics, p.context = a.honorifics, a.context or ""
     p.save()
 
@@ -87,8 +87,10 @@ def main(argv=None):
     d.add_argument("--start", help="mm:ss")
     d.add_argument("--duration", help="mm:ss (default: to the end)")
     d.add_argument("--audio-stream", type=int, default=0)
-    d.add_argument("--sub-ja", help="Japanese subtitle file (skips speech recognition)")
-    d.add_argument("--sub-ref", help="reference translation subtitles (official English subs: used as the dub script)")
+    d.add_argument("--src-lang", default="auto", help="language spoken in the video (ja, zh, en, ko …; default: detected)")
+    d.add_argument("--tgt-lang", default="en", help="dub language (en, zh, ja, ko, fr, de, es, it, pt, ru)")
+    d.add_argument("--sub-ja", help="subtitle file in the source language (skips speech recognition)")
+    d.add_argument("--sub-ref", help="reference translation subtitles (official subs in the dub language: used as the dub script)")
     d.add_argument("--no-subs", action="store_true", help="ignore subtitles in or next to the video (found and used by default)")
     d.add_argument("--honorifics", choices=["keep", "adapt", "drop"], default="adapt")
     d.add_argument("--context", help="series / scene notes for the translator")

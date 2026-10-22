@@ -1,7 +1,10 @@
-"""Stage 2: find spoken lines (VAD) and transcribe them (anime-whisper).
+"""Stage 2: find spoken lines (VAD) and transcribe them.
 
-Lines can also be imported from an existing Japanese subtitle file; then only the timing is
-tightened against the vocals and no ASR runs.
+Japanese goes to anime-whisper (trained on anime and game lines: shouts, gasps, verbal tics); every
+other language to the multilingual Whisper. With the source language on "auto" it is detected first.
+
+Lines can also be imported from an existing subtitle file in the source language; then only the timing
+is tightened against the vocals and no ASR runs.
 """
 import math
 import re
@@ -87,8 +90,8 @@ def _with_loudness(vad, db, thr, min_len=0.4):
 
 
 def _run_on(lines, db, thr, limit=0.8):
-    """Let each line run on until the voice stops (VAD often ends a line 0.2–0.6 s early; that Japanese
-    would stay audible after the English line), never into the next line."""
+    """Let each line run on until the voice stops (VAD often ends a line 0.2–0.6 s early; that original
+    voice would stay audible after the dubbed line), never into the next line."""
     out = []
     for i, (a, b) in enumerate(lines):
         nxt = lines[i + 1][0] - 0.05 if i + 1 < len(lines) else b + limit
@@ -137,9 +140,40 @@ def _load_whisper(model_id):
 _REPEAT = re.compile(r"(.{2,}?)\1{3,}")
 
 
-def transcribe(vocals, spans, model_id="litagin/anime-whisper", batch=8, progress=None):
-    """Returns [(text, confidence)] for each (start, end) span. Confidence = exp(mean token logprob)."""
+MULTI = "openai/whisper-large-v3-turbo"  # MIT, ~100 languages, ~1.6 GB VRAM in fp16
+JA_MODEL = "litagin/anime-whisper"
+
+
+def model_for(lang, ja_model=JA_MODEL):
+    return (ja_model or JA_MODEL) if lang == "ja" else MULTI
+
+
+def detect(vocals, spans, n=24):
+    """The language spoken in these lines: Whisper's language guess on up to n of the longest, majority vote.
+    Returns (code, share of the lines that voted for it)."""
     import librosa
+    from collections import Counter
+    proc, model = models.get(f"asr:{MULTI}", lambda: _load_whisper(MULTI))
+    v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
+    pick = sorted(spans, key=lambda x: x[0] - x[1])[:n]
+    if not pick:
+        return "ja", 0.0
+    votes = Counter()
+    for i in range(0, len(pick), 8):
+        audios = [v16[int(a * ASR_SR):int(b * ASR_SR)] for a, b in pick[i:i + 8]]
+        feats = proc(audios, sampling_rate=ASR_SR, return_tensors="pt").input_features.to(model.device, model.dtype)
+        with torch.no_grad():
+            ids = model.detect_language(feats)
+        votes.update(proc.tokenizer.decode([int(x)]).strip("<|>") for x in ids)
+    lang, k = votes.most_common(1)[0]
+    return lang, k / sum(votes.values())
+
+
+def transcribe(vocals, spans, model_id=JA_MODEL, batch=8, progress=None, lang="ja"):
+    """Returns [(text, confidence)] for each (start, end) span. Confidence = exp(mean token logprob).
+    model_id is the Japanese model; other languages use the multilingual one."""
+    import librosa
+    model_id = model_for(lang, model_id)
     proc, model = models.get(f"asr:{model_id}", lambda: _load_whisper(model_id))
     v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
     out = []
@@ -148,7 +182,7 @@ def transcribe(vocals, spans, model_id="litagin/anime-whisper", batch=8, progres
         audios = [v16[int(a * ASR_SR):int(b * ASR_SR)] for a, b in chunk]
         feats = proc(audios, sampling_rate=ASR_SR, return_tensors="pt").input_features.to(model.device, model.dtype)
         with torch.no_grad():
-            gen = model.generate(feats, language="ja", task="transcribe", no_repeat_ngram_size=5, max_new_tokens=160,
+            gen = model.generate(feats, language=lang, task="transcribe", no_repeat_ngram_size=5, max_new_tokens=160,
                                  return_dict_in_generate=True, output_scores=True)
         scores = model.compute_transition_scores(gen.sequences, gen.scores, normalize_logits=True).float().cpu().numpy()
         texts = proc.batch_decode(gen.sequences, skip_special_tokens=True)

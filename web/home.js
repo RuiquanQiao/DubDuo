@@ -1,6 +1,6 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
 import { useEffect, useState } from "preact/hooks";
-import { api, fmt, fmtSpan, verOld, verName } from "./api.js";
+import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
 import { toast, native, useNow, jobTiming, html, Wait, revealExport } from "./ui.js";
 
@@ -8,6 +8,14 @@ import { toast, native, useNow, jobTiming, html, Wait, revealExport } from "./ui
 
 const LANG = { jpn: "ja", ja: "ja", eng: "en", en: "en", chi: "zh", zho: "zh", chs: "zh", cht: "zh", zh: "zh" };
 const LANG_NAME = { ja: "日文", en: "英文", zh: "中文" };
+
+// subtitles to use by default: those in the source language become the lines (no speech recognition),
+// those in the dub language (else another language) the reference / dub script
+function pickSubs(subs, src, tgt) {
+  const line = src === "auto" ? null : subs.find((s) => s.langs[0] === src) || subs.find((s) => s.langs.includes(src));
+  const ref = subs.find((s) => s !== line && s.langs[0] === tgt) || subs.find((s) => s !== line && s.langs.length && !s.langs.includes(src));
+  return { sub_ja: line ? line.key : "", ref: ref ? ref.key : "" };
+}
 
 // subtitle sources with text: streams in the video and files next to it, with their language
 function subSources(info) {
@@ -156,7 +164,7 @@ export function Home({ openSettings }) {
   return html`<div class="home">
     <div class="row"><h1 class="grow">项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}
       <button class="btn primary" onClick=${() => setCreating(true)}>新建项目</button></div>
-    <div class="lead">将视频对白译为英文，并以原配音演员的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
+    <div class="lead">将视频对白译为另一种语言，并以原说话人的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
     <${SetupCheck} openSettings=${openSettings}/>
     ${disk && used > 0 && html`<div class=${"hint" + (disk.free < LOW_DISK ? " warn-text" : "")}>
       各集共占用 ${fmtSize(used)}，所在磁盘剩余 ${fmtSize(disk.free)}。${disk.free < LOW_DISK ? "剩余空间不足，处理一整集约需 3～4 GB，导出另需 1～2 GB。可在「项目设置」中删除不再需要的集。" : ""}</div>`}
@@ -190,7 +198,7 @@ export function SeriesPanel({ sid, onClose }) {
   const rowEdit = (k, i, field, v) => { const r = [...s[k]]; r[i] = { ...r[i], [field]: v }; upd(k, r); };
   const save = async () => {
     try {
-      await api.patch(`/api/series/${sid}`, { name: s.name, context: s.context, honorifics: s.honorifics,
+      await api.patch(`/api/series/${sid}`, { name: s.name, context: s.context, honorifics: s.honorifics, src_lang: s.src_lang, tgt_lang: s.tgt_lang,
         cast: s.cast.filter((c) => c.name), glossary: s.glossary.filter((g) => g.src && g.tgt) });
       toast("已保存"); onClose();
     } catch (e) { toast(e.message, true); }
@@ -217,10 +225,19 @@ export function SeriesPanel({ sid, onClose }) {
       <div class="body">
         <div class="row">
           <label class="field grow">项目名称<input type="text" value=${s.name} onInput=${(e) => upd("name", e.target.value)}/></label>
-          <label class="field" title="新添加的集默认采用此设置。译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：英文中保留 -san、-kun 等后缀。">日语敬称
-            <select value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
-              <option value="adapt">译为英文称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option></select></label>
         </div>
+        <div class="row">
+          <label class="field" title="新添加的集默认采用此设置，添加时可逐集更改。">原声语言
+            <select value=${s.src_lang || "auto"} onChange=${(e) => upd("src_lang", e.target.value)}>
+              ${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+          <label class="field" title="新添加的集默认采用此设置，添加时可逐集更改。">配音语言
+            <select value=${s.tgt_lang || "en"} onChange=${(e) => upd("tgt_lang", e.target.value)}>
+              ${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+          <label class="field" title="仅用于日语视频。新添加的集默认采用此设置。译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：译文中保留 -san、-kun 等后缀。">日语敬称
+            <select value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
+              <option value="adapt">译为${langText(s.tgt_lang || "en")}称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option></select></label>
+        </div>
+        <div class="field-help">原声语言设为「自动识别」时，从台词的声音判断视频的语言。</div>
         <label class="field">背景说明
           <textarea rows="3" value=${s.context} onInput=${(e) => upd("context", e.target.value)} placeholder="例：咒术回战第二季。怀玉篇为五条、夏油的高专时期回忆。"></textarea></label>
         <div class="field-help">翻译和剧本分析时随每一集提供给模型。</div>
@@ -229,8 +246,8 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">剧本分析识别角色名时从此表中选择；说话风格用于翻译。</div>
         <div class="table">
           ${s.cast.map((c, i) => html`<div class="row">
-            <input type="text" style="flex:1 1 200px;min-width:0" value=${c.name} placeholder="英文名" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
-            <input type="text" style="flex:0 1 150px;min-width:0" value=${c.ja || ""} placeholder="日文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
+            <input type="text" style="flex:1 1 200px;min-width:0" value=${c.name} placeholder="译名" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
+            <input type="text" style="flex:0 1 150px;min-width:0" value=${c.ja || ""} placeholder="原文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
             <input type="text" style="flex:2 1 260px;min-width:0" value=${c.notes || ""} placeholder="说话风格，如自称、语气、口癖" onInput=${(e) => rowEdit("cast", i, "notes", e.target.value)}/>
             <button class="btn sm ghost" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}>✕</button></div>`)}
         </div>
@@ -255,8 +272,8 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">所有集共用。某一集的术语表中有同名条目时，该集以自己的为准。</div>
         <div class="table">
           ${s.glossary.map((g, i) => html`<div class="row">
-            <input type="text" style="width:130px;flex:none" value=${g.src} placeholder="日文" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
-            <input type="text" style="flex:1.2" value=${g.tgt} placeholder="英文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
+            <input type="text" style="width:130px;flex:none" value=${g.src} placeholder="原文" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
+            <input type="text" style="flex:1.2" value=${g.tgt} placeholder="译文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
             <input type="text" style="flex:1.6;min-width:0" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}/>
             <button class="btn sm ghost" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}>✕</button></div>`)}
         </div>
@@ -351,7 +368,7 @@ function LinkDownload({ sid, onDone }) {
     ${running && html`<div class="wait"><div class="progress"><i style=${{ width: Math.round(task.progress * 100) + "%" }}></i></div><span>${task.message}</span></div>`}
     ${task && task.status === "error" && html`<div class="hint" style="color:var(--bad)">${task.error}</div>`}
     ${task && task.status === "done" && html`<div class="hint">已下载：${task.path.split("\\").pop()}</div>`}
-    <div class="field-help">支持 YouTube、哔哩哔哩、niconico 等上千个网站，以及大多数直接播放视频的网页。视频最高下载 1080p，网站提供的日文、英文和中文字幕一并下载。下载的视频在本集导出后自动删除，需要时从原链接重新下载。</div>
+    <div class="field-help">支持 YouTube、哔哩哔哩、niconico 等上千个网站，以及大多数直接播放视频的网页。视频最高下载 1080p，网站提供的字幕一并下载。下载的视频在本集导出后自动删除，需要时从原链接重新下载。</div>
   </div>`;
 }
 
@@ -385,23 +402,26 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
   const [srcUrl, setSrcUrl] = useState("");
   const [info, setInfo] = useState(null);
   // 添加一集: one more episode of the project `series_id` (新建项目 only names the project: NewSeries)
-  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", context: "", purpose: "private", episode: "" });
+  const [f, setF] = useState({ name: "", audio_stream: 0, sub_ja: "", ref: "", context: "", purpose: "private", episode: "", src_lang: "auto", tgt_lang: "en" });
   const [range, setRange] = useState(null); // {start, end, skip}
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target ? e.target.value : e });
   const inSeries = series.find((s) => s.id === preset.series_id) || { id: preset.series_id, name: "", voices: [] };
+  useEffect(() => setF((f) => ({ ...f, src_lang: inSeries.src_lang || "auto", tgt_lang: inSeries.tgt_lang || "en" })), [inSeries.id]);
+  const setLang = (k) => (e) => {
+    const next = { ...f, [k]: e.target.value };
+    setF(info ? { ...next, ...pickSubs(subSources(info), next.src_lang, next.tgt_lang) } : next);
+  };
   useEffect(() => {
     if (!src) return;
     setInfo(null); setRange(null);
     api.get("/api/probe?path=" + encodeURIComponent(src)).then((i) => {
       setInfo(i);
       setRange({ start: 0, end: i.duration, skip: [] });
-      // subtitle data in the file or next to it: Japanese replaces speech recognition, English is the dub script
-      const subs = subSources(i);
-      const ja = subs.find((s) => s.langs[0] === "ja") || subs.find((s) => s.langs.includes("ja"));
-      const ref = subs.find((s) => s.langs[0] === "en") || subs.find((s) => s.langs.includes("zh"));
-      setF((f) => ({ ...f, name: i.name_guess || src.split("\\").pop().replace(/\.[^.]+$/, ""), ref: ref ? ref.key : "",
-        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")), sub_ja: ja ? ja.key : "",
+      // subtitle data in the file or next to it: the source language's replaces speech recognition, the dub
+      // language's is the dub script
+      setF((f) => ({ ...f, name: i.name_guess || src.split("\\").pop().replace(/\.[^.]+$/, ""), ...pickSubs(subSources(i), f.src_lang, f.tgt_lang),
+        audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")),
         episode: i.episode_guess || "" }));
     }).catch((e) => toast(e.message, true));
   }, [src]);
@@ -445,6 +465,15 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="field-help">${inSeries.voices.length
             ? `项目声音库中已有 ${inSeries.voices.length} 个角色（${inSeries.voices.map((v) => v.name).join("、")}），本集可按声音自动识别。`
             : "本集与项目中的其他集共用角色表、术语表和声音库。"}</div>
+          <div class="section-title">语言</div>
+          <div class="row">
+            <label class="field grow">原声语言
+              <select value=${f.src_lang} onChange=${setLang("src_lang")}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+            <span style="align-self:flex-end;padding-bottom:6px">→</span>
+            <label class="field grow">配音语言
+              <select value=${f.tgt_lang} onChange=${setLang("tgt_lang")}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+          </div>
+          <div class="field-help">${f.src_lang === "auto" ? "识别台词时从声音判断视频的语言，识别完成后可在本集概览中查看和更改。" : `台词按${langLabel(f.src_lang)}识别。`}配音语言可选 ${DUB_LANGS.length} 种，即配音模型支持的全部语言。</div>
           <div class="section-title">配音范围</div>
           <${ClipPicker} path=${src} info=${info} stream=${f.audio_stream} value=${range} onChange=${setRange}/>
           <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${est && !est.measured ? "（按 6 GB 显卡估算，处理过一集后按本机实际速度估算）" : "（按本机此前的处理速度估算）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
@@ -455,7 +484,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
               </select></label>
           </div>
           <div class="section-title">字幕（可选）</div>
-          <label class="field">日文台词字幕
+          <label class="field">原文台词字幕
             <select value=${f.sub_ja} onChange=${set("sub_ja")}>
               <option value="">不使用（语音识别）</option>
               ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
@@ -466,8 +495,8 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
               <option value="">不使用</option>
               ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
             </select></label>
-          <div class="field-help">${((subSources(info).find((s) => s.key === f.ref) || {}).langs || [])[0] === "en"
-            ? "英文字幕将直接用作配音台词，仅在与原句时长相差较大时调整措辞。"
+          <div class="field-help">${((subSources(info).find((s) => s.key === f.ref) || {}).langs || [])[0] === f.tgt_lang
+            ? `${langText(f.tgt_lang)}字幕将直接用作配音台词，仅在与原句时长相差较大时调整措辞。`
             : "用于理解语义和统一译名。带角色名的 ASS 字幕还可直接确定说话人。"}</div>
           <div class="section-title">翻译</div>
           <div class="row">
@@ -484,7 +513,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="field-help">仅记录在本集中，供日后查阅。配音中会嵌入人耳不可闻的 AI 水印（可在设置中关闭）。公开发布克隆声音前，请确认已获授权。</div>`}
       </div>
       <footer>
-        <span class="hint grow">添加后自动依次执行：分离人声、日语识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
+        <span class="hint grow">添加后自动依次执行：分离人声、语音识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
         <button class="btn" onClick=${onClose}>取消</button>
         <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? "正在添加…" : "添加"}</button>
       </footer>

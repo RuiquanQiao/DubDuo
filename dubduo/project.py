@@ -22,13 +22,14 @@ class Take:
     """One generated voice take for a segment. Several takes can coexist; one is selected."""
     id: str
     file: str            # relative to project dir
-    text: str            # the English text it was generated from
+    text: str            # the dub-language text it was generated from
     duration: float      # raw TTS duration (s)
     mode: str            # "timbre" | "performance"
     perf_ref: str = ""
     similarity: float = 0.0   # voiceprint similarity to the character (0–1)
     speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)
-    heard: str = ""           # what an English ASR heard in this take (qc.py)
+    heard: str = ""           # what speech recognition heard in this take (qc.py)
+    lang: str = ""            # language it speaks ("" = English, takes from before language choice)
     wer: float = -1.0         # word error rate of `heard` vs `text`; -1 = not checked
     arousal: Optional[float] = None  # how worked up the take sounds vs the character's other takes (prosody.arousal)
     prosody: dict = field(default_factory=dict)
@@ -42,8 +43,8 @@ class Segment:
     start: float
     end: float
     speaker: str = ""         # character id
-    src: str = ""             # Japanese transcript
-    tgt: str = ""             # English translation
+    src: str = ""             # transcript in the source language
+    tgt: str = ""             # translation in the dub language
     candidates: list = field(default_factory=list)  # alternative translations [{text, note}]
     note: str = ""            # translator note (pun, honorific choice …)
     perf_ref: str = ""        # performance reference: "" = this line's own original audio, or another segment id
@@ -84,7 +85,7 @@ class Character:
     color: str
     ref_segments: list = field(default_factory=list)  # segment ids used as voice reference
     library_id: str = ""      # its entry in the project's voice library (voicelib.py)
-    dub: bool = True          # False = keep original Japanese for this character
+    dub: bool = True          # False = keep this character's original voice
     name_source: str = ""     # where the name came from: "" placeholder | user | ai | library | subs
     name_evidence: str = ""   # why the AI thinks this is the name (shown to the user)
     ai_name: str = ""         # AI's guess when it was not confident enough to rename
@@ -99,8 +100,8 @@ class Project:
     clip_start: float = 0.0
     clip_dur: float = 0.0
     duration: float = 0.0
-    src_lang: str = "Japanese"
-    tgt_lang: str = "English"
+    src_lang: str = "ja"      # spoken in the video: a code of langs.LANGS, or "auto" until recognition detects it
+    tgt_lang: str = "en"      # the dub's language (langs.DUB)
     stage: str = "created"    # created → separated → transcribed → diarized → translated → voiced → rendered
     honorifics: str = "adapt"  # keep | adapt | drop
     default_mode: str = "performance"
@@ -164,6 +165,8 @@ class Project:
     @classmethod
     def from_json(cls, d):
         d = _known(cls, d)
+        from . import langs  # episodes before language choice stored "Japanese" / "English"
+        d["src_lang"], d["tgt_lang"] = langs.code(d.get("src_lang"), "ja"), langs.code(d.get("tgt_lang"), "en")
         chars = []
         for c in d.get("characters", []):
             if "name_source" not in c:  # before name tracking: anything not "角色 X" was named by the user

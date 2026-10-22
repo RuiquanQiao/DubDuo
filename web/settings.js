@@ -100,7 +100,7 @@ export function Settings({ onClose }) {
         ${rec && html`<div class="hint">${rec.text}</div>`}
         <div class="section-title">语音识别</div>
         <label class="field">日语识别模型<input type="text" class="mono" value=${s.asr.model} onInput=${(e) => upd("asr.model", e.target.value)}/></label>
-        <div class="field-help">默认 litagin/anime-whisper。该模型以动画与游戏台词训练，识别喊叫、喘息和口癖的准确率高于通用 Whisper。</div>
+        <div class="field-help">日语视频默认使用 litagin/anime-whisper。该模型以动画与游戏台词训练，识别喊叫、喘息和口癖的准确率高于通用 Whisper。其他语言使用 openai/whisper-large-v3-turbo（约 1.6 GB，首次使用时下载），支持约 100 种语言，并在原声语言设为「自动识别」时判断视频的语言。</div>
         <div class="section-title">模型下载源</div>
         <label class="field">下载源
           <select value=${s.hf_endpoint} onChange=${(e) => upd("hf_endpoint", e.target.value)}>
@@ -118,7 +118,7 @@ export function Settings({ onClose }) {
         <div class="section-title">下载</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.download_cleanup} onChange=${(e) => upd("download_cleanup", e.target.checked)}/>
           导出后删除从链接下载的原视频</label>
-        <div class="field-help">导出的 MKV 已包含原画面和日文原声。删除后若再次导出或重新处理，会从原链接重新下载。</div>
+        <div class="field-help">导出的 MKV 已包含原画面和原声。删除后若再次导出或重新处理，会从原链接重新下载。</div>
         <div class="section-title">AI 水印</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${s.watermark} onChange=${(e) => upd("watermark", e.target.checked)}/>
           在配音中嵌入人耳不可闻的 AI 水印（Meta AudioSeal），用于识别 AI 生成的声音</label>

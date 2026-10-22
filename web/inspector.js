@@ -1,6 +1,6 @@
 // Right-hand inspector for the selected line(s).
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, fmt, syllables, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
+import { api, fmt, syllables, sylUnit, langText, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
 import { toast, html, Wait, JobLine } from "./ui.js";
 
 export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
@@ -21,7 +21,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   const [vjob, setVjob] = useState(null);         // the voicing job, polled: its progress is shown in the panel
   const dirty = src !== seg.src || tgt !== seg.tgt;
   const budget = Math.max(1, Math.round((seg.end - seg.start) * rate));
-  const syl = syllables(tgt);
+  const syl = syllables(tgt, p.tgt_lang), unit = sylUnit(p.tgt_lang);
   const take = seg.takes.find((t) => t.id === seg.take_id);
   const c = chars[seg.speaker];
 
@@ -43,7 +43,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   };
   const refit = async () => {
     setThinking("refit");
-    try { const r = await api.post(`${base}/segments/${seg.id}/refit`); setOpts(r.options); toast(`已按约 ${r.target} 个音节${r.longer ? "扩写" : "缩写"}`); } catch (e) { toast(e.message, true); }
+    try { const r = await api.post(`${base}/segments/${seg.id}/refit`); setOpts(r.options); toast(`已按约 ${r.target} ${sylUnit(p.tgt_lang)}${r.longer ? "扩写" : "缩写"}`); } catch (e) { toast(e.message, true); }
     setThinking("");
   };
   const revoice = async (mode, n = 1) => {
@@ -66,7 +66,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     setVoicing(false);
     setVjob(null);
   };
-  const useOpt = async (o) => { setTgt(o.en); await patchSeg(seg.id, { tgt: o.en, note: o.note || seg.note }); };
+  const useOpt = async (o) => { const t = o.tgt || o.en; setTgt(t); await patchSeg(seg.id, { tgt: t, note: o.note || seg.note }); };
   const fitInfo = seg.fit && seg.fit.status ? STATUS_LABEL[seg.fit.status] : null;
 
   return html`
@@ -95,7 +95,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           </select>
           ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="margin-top:4px" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>确认为 ${c ? c.name : "此角色"}</button>`}
         </label>
-        <label class="field grow" title="识别有误时可直接修改">日文原文
+        <label class="field grow" title="识别有误时可直接修改">${langText(p.src_lang)}原文
           <input type="text" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
       </div>
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
@@ -105,11 +105,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.guess && html`<div class="notice"><span>此句识别结果与上下文不符，可能是「${seg.guess}」（由上下文推断，未经画面字幕核实）。翻译已参考此推断。</span>
         <button class="btn sm" onClick=${() => { setSrc(seg.guess); patchSeg(seg.id, { src: seg.guess }).catch((e) => toast(e.message, true)); }}>采用</button></div>`}
       ${seg.flags.includes("over_song") && html`<div class="hint">此句与歌曲重叠：配音时只去除说话声，歌声保留。</div>`}
-      <label class="field">英文台词
+      <label class="field">${langText(p.tgt_lang)}台词
         <textarea rows="2" value=${tgt} onInput=${(e) => setTgt(e.target.value)} onBlur=${saveText}></textarea></label>
       <div class="row hint">
-        <span class=${Math.abs(syl - budget) > budget * 0.25 ? "" : ""} style=${{ color: syl > budget * 1.25 ? "var(--bad)" : syl < budget * 0.6 ? "var(--accent2)" : "var(--ok)" }}>${syl} 音节</span>
-        <span>/ 原句时长约 ${budget} 音节</span>
+        <span class=${Math.abs(syl - budget) > budget * 0.25 ? "" : ""} style=${{ color: syl > budget * 1.25 ? "var(--bad)" : syl < budget * 0.6 ? "var(--accent2)" : "var(--ok)" }}>${syl} ${unit}</span>
+        <span>/ 原句时长约 ${budget} ${unit}</span>
         ${seg.note && html`<span>译注：${seg.note}</span>`}
         ${dirty && html`<span style="color:var(--warn)">未保存，离开输入框时自动保存</span>`}
       </div>
@@ -130,8 +130,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         ${take && html`<button class="btn sm" disabled=${!!thinking} onClick=${refit} title="根据实际配音时长改写译文，使其恰好容纳在原句时长内">按时长改写</button>`}</div>
       ${opts.length > 0 && html`<div class="col">
         ${opts.map((o) => html`<div class="opt" onClick=${() => useOpt(o)}>
-          <div class="grow"><div>${o.en}</div>${o.note && html`<div class="note">${o.note}</div>`}</div>
-          <span class="pill ${Math.abs(o.syllables - budget) <= budget * 0.2 ? "ok" : "warn"}">${o.syllables} 音节</span>
+          <div class="grow"><div>${o.tgt || o.en}</div>${o.note && html`<div class="note">${o.note}</div>`}</div>
+          <span class="pill ${Math.abs(o.syllables - budget) <= budget * 0.2 ? "ok" : "warn"}">${o.syllables} ${unit}</span>
         </div>`)}
         <div class="hint">单击选项即可替换译文，不会自动重新配音。</div>
       </div>`}
@@ -142,7 +142,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${vjob && vjob.status !== "done" && html`<${JobLine} job=${vjob}/>`}
       ${seg.flags.includes("song") ? html`<div class="row"><div class="hint grow">此句识别为歌词，保留原唱，不翻译也不配音。</div>
           <button class="btn sm" onClick=${() => patchSeg(seg.id, { song: false })} title="改为普通台词，按声音自动指定说话人">不是歌词，改为台词</button></div>`
-      : c && !c.dub ? html`<div class="hint">「${c.name}」设置为保留日文原声。</div>` : html`
+      : c && !c.dub ? html`<div class="hint">「${c.name}」设置为保留原声。</div>` : html`
       <div class="row">
         <div class="seg-toggle">
           ${[["performance", "音色与情绪"], ["timbre", "仅音色"], ["original", "保留原声"]].map(([m, l]) => html`
@@ -152,7 +152,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         <button class="btn primary" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined)}>${take ? "重新配音" : "生成配音"}</button>
         <button class="btn" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined, 3)} title="生成 3 个版本，自动选出音色最像角色的一个，其余保留可试听比较">生成 3 个</button>
       </div>
-      <div class="hint">「音色与情绪」以本句日文原声作为表演参考，喊叫、哽咽和耳语会随之保留。若生成的声音与角色不符，请改用「仅音色」。</div>
+      <div class="hint">「音色与情绪」以本句原声作为表演参考，喊叫、哽咽和耳语会随之保留。若生成的声音与角色不符，请改用「仅音色」。</div>
       <label class="field">情绪参考
         <select value=${seg.perf_ref} onChange=${(e) => patchSeg(seg.id, { perf_ref: e.target.value })}>
           <option value="">本句原声（默认）</option>
@@ -245,7 +245,7 @@ export function Direction({ p, seg, patchSeg, arousal }) {
       <label class="field" style="flex:2 1 300px">表演说明<input type="text" value=${note} placeholder="例：强忍怒气，压低声音" onInput=${(e) => setNote(e.target.value)} onBlur=${() => note !== (d.note || "") && set({ note })}/></label>
     </div>
     ${d.speaker_hint && html`<div class="hint" style="color:var(--warn)">根据台词内容，此句可能由「${d.speaker_hint}」说出。说话人未作更改。</div>`}
-    <div class="hint">翻译按此处的情绪与表达方式选择措辞和标点，修改后需重新翻译。配音的情绪主要取自本句日文原声，可在「情绪参考」中改用其他台词。</div>
+    <div class="hint">翻译按此处的情绪与表达方式选择措辞和标点，修改后需重新翻译。配音的情绪主要取自本句原声，可在「情绪参考」中改用其他台词。</div>
   </div>`;
 }
 

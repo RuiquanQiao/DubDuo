@@ -28,6 +28,8 @@ class Series:
     glossary: list = field(default_factory=list)  # [{src, tgt, note}]
     cast: list = field(default_factory=list)      # [{name, ja, notes}]  ja = how the name is written in Japanese
     honorifics: str = "adapt"
+    src_lang: str = "auto"                        # default for new episodes (langs.py); each episode keeps its own
+    tgt_lang: str = "en"
     created: float = field(default_factory=time.time)
 
     def save(self):

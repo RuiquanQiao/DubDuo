@@ -1,15 +1,15 @@
 """Stage 6: build the dub track.
 
 The track is the original soundtrack, untouched (stereo, every sample), except where a line is dubbed:
-there the Japanese voice (the separated dialogue stem, with short fades) is subtracted and the English
-take added in the centre. Music-only passages, lines kept in Japanese, non-verbal lines and song lyrics
+there the original voice (the separated dialogue stem, with short fades) is subtracted and the dubbed
+take added in the centre. Music-only passages, lines kept in the original language, non-verbal lines and song lyrics
 are therefore exactly the original. Inside songs the dialogue stem also holds the singing; there only
 the speech separated from it (dialogue.py) is subtracted, so a theme fading in under a dubbed line keeps
 its voice. (Until 2026-10 the track was rebuilt from mono stems everywhere,
 which collapsed the stereo image of the music for the whole episode.)
 A dubbed line is muted until the original voice actually stops, not just to the line's end time:
-line timing from speech detection often ends 0.2–0.6 s early, and that tail of Japanese would
-otherwise be heard right after the English line. The English takes
+line timing from speech detection often ends 0.2–0.6 s early, and that tail of the original voice would
+otherwise be heard right after the dubbed line. The takes
 are placed per the timing fit, levelled to the original actor's loudness for that line, and mixed
 over the music/effects stem.
 """
@@ -139,7 +139,7 @@ def render(project, vocals, bgm, out_path, only=None):
 
 def line_preview(project, seg, vocals, bgm, pad=0.6):
     """Short mix around one line (for the editor's ▶ button) without rendering the whole track; built
-    the same way as the full track (stereo original, Japanese voice removed only for the line)."""
+    the same way as the full track (stereo original, original voice removed only for the line)."""
     a = max(seg.start - pad, 0)
     b = seg.end + pad + 1.2
     ia, ib = int(a * SR), min(int(b * SR), len(vocals))

@@ -30,10 +30,11 @@ def glossary(project):
 
 
 def japanese_left(project):
-    """Flag English lines that still contain Japanese (script, or honorific suffixes the episode does not keep)."""
+    """Flag dubbed lines that still contain the original language (its script, or Japanese honorific suffixes
+    the episode does not keep). The flag keeps its old name "ja_left"."""
     from .translate import leftover
     for s in project.segments:
-        bad = bool(s.tgt) and bool(leftover(s.tgt, project.honorifics))
+        bad = bool(s.tgt) and bool(leftover(s.tgt, project.honorifics, project.src_lang, project.tgt_lang))
         s.flags = [f for f in s.flags if f != "ja_left"] + (["ja_left"] if bad else [])
 
 

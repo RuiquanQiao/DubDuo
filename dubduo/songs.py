@@ -59,15 +59,17 @@ def ask(project, segs):
     for n, s in enumerate(segs):
         m = melodic(s)
         rows.append(f"{n + 1} [{_fmt(s.start)}–{_fmt(s.end)}]" + (f" melodic={m}" if m is not None else "") + f" {s.src}")
+    from .translate import names
     user = {
-        "task": "This is the Japanese speech-recognition script of one anime episode, with times. Find every line that is SUNG "
+        "task": f"This is the {names(project)[0]} speech-recognition script of one episode of a video (anime, show or online video), with times. Find every line that is SUNG "
                 "(opening theme, ending theme, insert song), so it keeps the original singing instead of being dubbed.",
         "how": [
             "Judge by what the words are. Lyrics: imagery and feelings, repetition, no reply to anyone, not part of the scene's "
             "conversation. Dialogue: people talking to each other about what is happening, even when music plays underneath.",
             "The opening usually starts within the first few minutes after a short cold open and lasts about 90 seconds; the ending "
             "is near the end, before the next-episode preview. Insert songs can appear anywhere, often over an emotional scene.",
-            "Speech recognition garbles singing (odd words, stretched vowels like とーけーてー, half-English). That is a clue for lyrics.",
+            "Speech recognition garbles singing (odd words, stretched vowels, half-English). That is a clue for lyrics.",
+            "Many videos (vlogs, talks, interviews) have no songs at all: then return no songs.",
             "melodic (0–1) is measured from the voice: how much it holds musical notes. Singing is usually above 0.6; speech is "
             "usually below 0.4, but sobbing or chanting can be high. Use it together with the words, never alone.",
             "Dialogue that overlaps the start or end of a song (a character speaking while the theme starts) is NOT sung.",

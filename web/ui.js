@@ -30,7 +30,7 @@ export function revealExport(f) { native() && native().reveal(f.path); }
 
 export const STAGES = [
   ["separated", "分离人声", "prepare"],
-  ["transcribed", "日语识别", "transcribe"],
+  ["transcribed", "语音识别", "transcribe"],
   ["diarized", "区分角色", "diarize"],
   ["scripted", "剧本分析", "script"],
   ["translated", "翻译", "translate"],

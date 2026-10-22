@@ -1,6 +1,6 @@
 // Episode editor: layout, line list, playback, timeline, stage bar.
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
-import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue } from "./api.js";
+import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText } from "./api.js";
 import { Timeline } from "./timeline.js";
 import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport } from "./ui.js";
 import { Inspector } from "./inspector.js";
@@ -268,12 +268,12 @@ export function Editor({ pid }) {
                    : html`<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z" fill="currentColor"/></svg>`}</button>
         <span class="time">${fmt(now)} / ${fmt(p.duration)}</span>
         <div class="seg-toggle" title="切换音轨（Tab）">
-          <button class=${listen === "dub" ? "on" : ""} disabled=${!hasDub} onClick=${() => setListen("dub")}>英文配音</button>
-          <button class=${listen === "orig" ? "on" : ""} onClick=${() => setListen("orig")}>日文原声</button>
+          <button class=${listen === "dub" ? "on" : ""} disabled=${!hasDub} onClick=${() => setListen("dub")}>${langText(p.tgt_lang)}配音</button>
+          <button class=${listen === "orig" ? "on" : ""} onClick=${() => setListen("orig")}>原声</button>
         </div>
         ${stale && html`<button class="btn sm" disabled=${!!active} onClick=${() => run("mix")} title="修改已在单句试听中生效；连续播放需重新合成音轨。">重新合成音轨</button>`}
         <select class="btn sm" value=${subs} onChange=${(e) => setSubs(e.target.value)} title="画面字幕">
-          <option value="both">双语字幕</option><option value="tgt">英文字幕</option><option value="src">日文字幕</option><option value="none">关闭字幕</option>
+          <option value="both">双语字幕</option><option value="tgt">${langText(p.tgt_lang)}字幕</option><option value="src">${langText(p.src_lang)}字幕</option><option value="none">关闭字幕</option>
         </select>
         <button class="btn sm ${loop ? "on" : ""}" disabled=${!seg} onClick=${() => { setLoop(!loop); if (!loop && seg) seek(seg.start - 0.4, true); }} title="循环播放所选台词（L）">单句循环</button>
         <select class="btn sm" onChange=${(e) => videoRef.current && (videoRef.current.playbackRate = Number(e.target.value))} title="播放速度">
@@ -353,9 +353,9 @@ function ExportDialog({ p, exports, onClose, onExport }) {
       <div class="body">
         <div class="section-title">格式</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mkv")} onChange=${() => toggle("mkv")}/>MKV</label>
-        <div class="field-help">英文配音与日文原声两条音轨，附英文、日文和双语字幕，可在播放器中切换。画面直接复制，不损失画质，约 1 分钟完成。</div>
+        <div class="field-help">${langText(p.tgt_lang)}配音与原声两条音轨，附${langText(p.tgt_lang)}、${langText(p.src_lang)}和双语字幕，可在播放器中切换。画面直接复制，不损失画质，约 1 分钟完成。</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mp4")} onChange=${() => toggle("mp4")}/>MP4</label>
-        <div class="field-help">英文配音，双语字幕嵌入画面，适合手机和不支持切换字幕的播放器。需要重新编码画面，一集约需数分钟。</div>
+        <div class="field-help">${langText(p.tgt_lang)}配音，双语字幕嵌入画面，适合手机和不支持切换字幕的播放器。需要重新编码画面，一集约需数分钟。</div>
         <div class="section-title">保存位置</div>
         <div class="row"><span class="path grow">${dir}</span>${native() && dir && html`<button class="btn sm" onClick=${() => native().reveal(dir)}>打开</button>`}</div>
         <div class="field-help">导出的视频保存在项目文件夹的「导出」中，数据文件夹可在「设置」中更改。再次导出同一集时替换上次导出的同格式文件。</div>

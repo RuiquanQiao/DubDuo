@@ -222,10 +222,28 @@ check(subtitles.languages(L("山姆・威尔逊", "听听马文・盖伊的原�
 check(set(subtitles.languages(L("何かに使えるかもしれない", "也许能派上用场", "そんな!", "怎么会"))) == {"ja", "zh"}, "a bilingual fansub holds both languages")
 check(subtitles.languages(L("Who knows?", "In that case...", "Satoru.")) == ["en"], "English subtitles are English")
 
-# ---- official English subtitles are the dub script; other languages are only a reference
+# ---- reference subtitles in the dub language are the dub script; other languages are only a reference
 p = Project(id="t", name="t", source="")
-check(translate._english(p, [{"reference_translation": "Who knows?"}]) and not translate._english(p, [{"reference_translation": "那个时候并没有同化"}]),
-      "English reference subtitles are used as the line, Chinese ones only for meaning")
+check(translate._same_language(p, [{"reference_translation": "Who knows?"}]) and not translate._same_language(p, [{"reference_translation": "那个时候并没有同化"}]),
+      "English reference subtitles are used as the line of an English dub, Chinese ones only for meaning")
+p.tgt_lang = "zh"
+check(translate._same_language(p, [{"reference_translation": "那个时候并没有同化"}]) and not translate._same_language(p, [{"reference_translation": "Who knows?"}]),
+      "Chinese reference subtitles are the line of a Chinese dub")
+
+# ---- any language into any language (langs.py)
+from dubduo import langs  # noqa: E402
+
+check(Project.from_json({"id": "t", "name": "t", "source": "", "src_lang": "Japanese", "tgt_lang": "English"}).src_lang == "ja",
+      "episodes from before language choice read as Japanese → English")
+check(langs.syllables("我们今天来聊聊秋招", "zh") == 9 and langs.syllables("Hello there, my friend", "en") == 5,
+      "a Chinese line is counted in characters, an English one in syllables")
+check(translate.leftover("我是双非硕士", "adapt", "zh", "en") == "我" and translate.leftover("I'm a master's student", "adapt", "zh", "en") == "",
+      "Chinese left in an English dub is caught")
+check(translate.leftover("我是双非硕士", "adapt", "zh", "ja") == "", "a Japanese dub of a Chinese video may use kanji")
+check(translate.leftover("黒井さんに会った", "adapt", "ja", "zh") == "さ", "kana left in a Chinese dub of a Japanese video is caught")
+check(translate.leftover("Trade Riko for Kuroi-san.", "adapt", "zh", "en") == "", "honorific rules only apply to Japanese videos")
+check(subtitles.languages(L("안녕하세요", "감사합니다", "뭐라고?")) == ["ko"], "Korean subtitles are Korean")
+check(subtitles.pick.__defaults__ == ("ja", "en"), "subtitle choice defaults stay Japanese → English for the command line")
 
 # ---- emotion curves: a voice rising to a shout at the end reads as building up, stressed at the end;
 # the scene smoother marks a sudden outburst after calm lines as a turning point

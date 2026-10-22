@@ -43,15 +43,39 @@ export const fmtClock = (sec) => {
   return d.toDateString() === now.toDateString() ? hm : `明天 ${hm}`;
 };
 
-export const syllables = (text) => {
+// languages (dubduo/langs.py): an episode's source language (src_lang, "auto" until detected) and dub language
+const LANG_LABEL = { ja: "日语", zh: "中文", en: "英语", ko: "韩语", yue: "粤语", fr: "法语", de: "德语", es: "西班牙语", it: "意大利语",
+  pt: "葡萄牙语", ru: "俄语", th: "泰语", vi: "越南语", id: "印尼语", ar: "阿拉伯语", hi: "印地语", tr: "土耳其语", pl: "波兰语", nl: "荷兰语", uk: "乌克兰语" };
+const WRITTEN = { en: "英文", zh: "中文", ja: "日文", ko: "韩文", ru: "俄文" };
+export const langLabel = (c) => (c === "auto" ? "自动识别" : LANG_LABEL[c] || c || "");
+// as text: 英文台词, 日文原文, 法语台词 …
+export const langText = (c) => (c === "auto" || !c ? "原文" : WRITTEN[c] || LANG_LABEL[c] || c);
+export const SRC_LANGS = ["auto", ...Object.keys(LANG_LABEL)];
+export const DUB_LANGS = ["en", "zh", "ja", "ko", "fr", "de", "es", "it", "pt", "ru"];
+
+// spoken length in the dub language: syllables; Chinese characters; Japanese morae; Hangul blocks
+const HAN = /[一-鿿㐀-䶿]/g;
+const latin = (t, en) => {
   let n = 0;
-  for (const w of (text || "").toLowerCase().match(/[a-z']+/g) || []) {
-    let c = (w.match(/[aeiouy]+/g) || []).length;
-    if (w.endsWith("e") && !w.endsWith("le") && !w.endsWith("ee") && c > 1) c--;
+  for (const w of t.toLowerCase().match(/[a-zà-ɏ']+/g) || []) {
+    let c = (w.match(/[aeiouyàâäéèêëîïôöùûüáíóúãõåæøœ]+/g) || []).length;
+    if (en && w.endsWith("e") && !w.endsWith("le") && !w.endsWith("ee") && c > 1) c--;
     n += Math.max(c, 1);
   }
-  return n + ((text || "").match(/\d+/g) || []).length * 2;
+  return n;
 };
+export const syllables = (text, lang = "en") => {
+  const t = text || "";
+  const count = (re) => (t.match(re) || []).length;
+  const n = count(/\d+/g) * 2;
+  if (lang === "zh" || lang === "yue") return n + count(HAN) + latin(t, false);
+  if (lang === "ja") return n + count(/[ぁ-ゖァ-ヺー]/g) - count(/[ゃゅょャュョぁぃぅぇぉァィゥェォ]/g) + 2 * count(HAN) + latin(t, false);
+  if (lang === "ko") return n + count(/[가-힣]/g) + latin(t, false);
+  if (lang === "ru" || lang === "uk") return n + (t.match(/[А-яЁё]+/g) || []).reduce((k, w) => k + Math.max(1, (w.match(/[аеёиоуыэюяАЕЁИОУЫЭЮЯ]/g) || []).length), 0) + latin(t, false);
+  return n + latin(t, lang === "en");
+};
+// what that length is counted in, for the interface
+export const sylUnit = (lang) => ({ zh: "字", yue: "字", ja: "拍", ko: "字" }[lang] || "音节");
 
 export const FLAG_LABEL = {
   asr_low: ["识别不确定", "warn"],
@@ -67,7 +91,7 @@ export const FLAG_LABEL = {
   voice_off: ["音色不像", "warn"],
   asr_screen: ["已按画面字幕校正", "blue"],
   asr_guess: ["识别存疑", "warn"],
-  ja_left: ["译文含日语", "bad"],
+  ja_left: ["译文含原文", "bad"],
   recovered: ["补充识别", "blue"],
   over_song: ["与歌曲重叠", "blue"],
   lyrics_cut: ["已去除歌词", "blue"],

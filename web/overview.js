@@ -1,6 +1,6 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { useEffect, useState } from "preact/hooks";
-import { api, fmt, verName, hasIssue } from "./api.js";
+import { api, fmt, verName, hasIssue, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
@@ -30,14 +30,14 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       ${report.lines > 0 && html`<div class="qc">
         <div title="配音在原句时长内且未明显加速的比例"><b>${Math.round(report.fit_ok * 100)}%</b>时长吻合</div>
         <div title="加速超过 1.2 倍的台词比例，越低越自然"><b class=${report.fast > 0.15 ? "warn" : ""}>${Math.round(report.fast * 100)}%</b>加速超过 1.2 倍</div>
-        <div title="英文配音与原声说话时段的重合度。人工配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
-        <div title="经英文语音识别回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
+        <div title="配音与原声说话时段的重合度。人工配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
+        <div title="经语音识别回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
       </div>
       ${report.emo_checked > 0 && html`<div class="row hint"><span>情绪校验：已检查 ${report.emo_checked} 句，其中 <b style=${{ color: report.emo_flat ? "var(--warn)" : "inherit" }}>${report.emo_flat}</b> 句原句情绪强烈而配音明显平淡。</span>
         ${report.emo_flat > 0 && html`<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>查看</a>`}</div>`}
       <div class="row hint">
         ${report.checked < report.lines && html`<button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/qc`); load(); }}>回听校验其余 ${report.lines - report.checked} 句</button>`}
-        <span>回听校验以英文语音识别逐句核对配音，找出漏词、误读和截断。</span>
+        <span>回听校验以语音识别逐句核对配音，找出漏词、误读和截断。</span>
       </div>`}
       <${ReviewNote} p=${p} busy=${busy} run=${run}/>
       ${issues.length > 0 && html`<div class="hint">${issues.length} 句待处理。<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>筛选这些台词</a></div>`}
@@ -54,7 +54,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
         修改一句的说话人时，声音相近的台词会同步修改。按住 Shift 或 Ctrl 单击可多选。
       </div>
       ${guesses.length > 0 && html`<div class="hint">${guesses.length} 句说话人待确认。</div>`}
-      ${stale.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${stale.length} 句的说话人或英文台词已更改，配音仍为修改前的版本。</span>
+      ${stale.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${stale.length} 句的说话人或${langText(p.tgt_lang)}台词已更改，配音仍为修改前的版本。</span>
         <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: stale.map((s) => s.id) }); load(); }}>重新配音 ${stale.length} 句</button></div>`}
       ${merge.length > 0 && html`<div class="hint">以下角色声音相近，可能为同一人（如同一角色的平静与喊叫被分开）：
         <div class="chips" style="margin-top:4px">${merge.filter((m) => p.characters.find((c) => c.id === m.a) && p.characters.find((c) => c.id === m.b)).map((m) => {
@@ -80,7 +80,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
             <span title=${c.name_evidence}>建议名称：${c.ai_name}${c.name_evidence ? "。依据：" + c.name_evidence : ""}</span>
             <button class="btn sm" onClick=${() => patchChar(c.id, { accept_ai_name: true })}>采用</button></div>`}
           <div class="row">
-            <label class="row" style="gap:4px;font-size:12px" title="取消勾选则该角色保留日文原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
+            <label class="row" style="gap:4px;font-size:12px" title="取消勾选则该角色保留原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
             <select class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
               <option value="">合并至…</option>
               ${p.characters.filter((x) => x.id !== c.id).map((x) => html`<option value=${x.id}>${x.name}</option>`)}
@@ -99,19 +99,34 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
     <div class="box">
       <h4>批量操作</h4>
       <div class="row" style="flex-wrap:wrap">
+        <label class="field" title="视频中所说的语言。更改后需重新识别台词。">原声语言
+          <select value=${p.src_lang} onChange=${async (e) => {
+            const v = e.target.value;
+            if (!confirm(`将原声语言改为「${langLabel(v)}」并重新识别台词？未锁定的台词、译文和配音将被替换，识别完成后自动继续处理。`)) { e.target.value = p.src_lang; return; }
+            await api.patch(base, { src_lang: v });
+            await api.post(`${base}/run/transcribe`); await api.post(`${base}/run/all`); load();
+          }}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+        <label class="field" title="配音所用的语言。更改后需重新翻译并重新配音。">配音语言
+          <select value=${p.tgt_lang} onChange=${async (e) => {
+            const v = e.target.value;
+            if (!confirm(`将配音语言改为「${langLabel(v)}」并重新翻译、重新配音？已锁定的台词不受影响。`)) { e.target.value = p.tgt_lang; return; }
+            await api.patch(base, { tgt_lang: v });
+            await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) });
+            await api.post(`${base}/run/voice`, { regenerate: true }); load();
+          }}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
         <label class="field">默认配音方式
           <select value=${p.default_mode} onChange=${async (e) => { await api.patch(base, { default_mode: e.target.value }); load(); }}>
             <option value="performance">音色与情绪</option><option value="timbre">仅音色</option>
           </select></label>
-        <label class="field" title="译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：英文中保留 -san、-kun 等后缀。">日语敬称
+        ${p.src_lang === "ja" && html`<label class="field" title="译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：译文中保留 -san、-kun 等后缀。">日语敬称
           <select value=${p.honorifics} onChange=${async (e) => {
             const r = await api.patch(base, { honorifics: e.target.value }); load();
-            if (r.affected.length && confirm(`有 ${r.affected.length} 句英文台词含日语敬称，与新设置不符。是否重新翻译这些台词？已锁定的台词不受影响。`)) {
+            if (r.affected.length && confirm(`有 ${r.affected.length} 句${langText(p.tgt_lang)}台词含日语敬称，与新设置不符。是否重新翻译这些台词？已锁定的台词不受影响。`)) {
               await api.post(`${base}/run/translate`, { only: r.affected, fix: true }); load();
             }
           }}>
-            <option value="adapt">译为英文称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option>
-          </select></label>
+            <option value="adapt">译为${langText(p.tgt_lang)}称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option>
+          </select></label>`}
       </div>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn" disabled=${busy} onClick=${async () => { if (confirm("重新翻译所有未锁定的台词？")) { await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) }); load(); } }}>全部重新翻译</button>
@@ -212,13 +227,13 @@ export function VocabBox({ p, base, setP, onJump }) {
     try { const r = await api.post(`${base}/vocab`, {}); setP(r.project); toast(`已提取 ${r.project.vocab.length} 个表达`); } catch (e) { toast(e.message, true); }
     setBusy(false);
   };
-  if (!p.segments.some((s) => s.tgt)) return null;
+  if (!p.segments.some((s) => s.tgt) || p.tgt_lang === "zh") return null;  // the user is a Chinese speaker
   return html`<div class="box">
-    <h4>英语学习 <div class="grow"></div>
+    <h4>${langLabel(p.tgt_lang)}学习 <div class="grow"></div>
       ${p.vocab.length > 0 && html`<a class="btn sm" href=${`${base}/vocab.csv`} download="vocab.csv" title="CSV 格式，可直接导入 Anki。正面为表达与原句，背面为释义与用法。">导出 Anki 卡片</a>`}
       <button class="btn sm" disabled=${busy} onClick=${make}>${busy ? "正在提取…" : p.vocab.length ? "重新提取" : "提取表达"}</button></h4>
     ${busy && html`<${Wait} kind="vocab" label="正在提取表达"/>`}
-    ${p.vocab.length === 0 ? html`<div class="hint">从本集英文台词中提取习语、短语动词和常用表达，并附中文释义。单击条目可跳转到对应台词，配合「单句循环」跟读。</div>`
+    ${p.vocab.length === 0 ? html`<div class="hint">从本集${langText(p.tgt_lang)}台词中提取习语、短语动词和常用表达，并附中文释义。单击条目可跳转到对应台词，配合「单句循环」跟读。</div>`
       : html`<div class="vocab">${p.vocab.map((v) => html`<div class="v" onClick=${() => v.seg && onJump(v.seg)} title=${v.note}>
           <b>${v.en}</b><span>${v.zh}</span>${v.note && html`<span class="faint">${v.note}</span>`}</div>`)}</div>`}
   </div>`;
@@ -275,9 +290,9 @@ export function GlossaryButton({ p, base, setP, load, series }) {
           <button class=${!shared ? "on" : ""} onClick=${() => setShared(false)}>本集术语（${p.glossary.length}）</button></div>`}
         <div class="section-title">人名、招式与专有名词</div>
         ${rows.map((g, i) => html`<div class="row">
-          <input type="text" style="width:130px;flex:none" value=${g.src} placeholder="日文" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, src: e.target.value }; setRows(r); }}/>
+          <input type="text" style="width:130px;flex:none" value=${g.src} placeholder=${langText(p.src_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, src: e.target.value }; setRows(r); }}/>
           <span>→</span>
-          <input type="text" style="flex:1.2;min-width:0" value=${g.tgt} placeholder="英文" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, tgt: e.target.value }; setRows(r); }}/>
+          <input type="text" style="flex:1.2;min-width:0" value=${g.tgt} placeholder=${langText(p.tgt_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, tgt: e.target.value }; setRows(r); }}/>
           <input type="text" style="flex:1.6;min-width:0" value=${g.note || ""} placeholder="备注" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, note: e.target.value }; setRows(r); }}/>
           <button class="btn sm ghost" onClick=${() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
         </div>`)}

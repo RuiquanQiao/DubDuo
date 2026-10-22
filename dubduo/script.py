@@ -94,15 +94,19 @@ def name_characters(project):
     counts = {c.id: sum(1 for s in segs if s.speaker == c.id) for c in project.characters}
     cast = series.cast(project)
     gloss = [f"{g['src']} → {g['tgt']}" for g in series.glossary(project)]
+    from .translate import names
+    src, tgt = names(project)
+    ja = project.src_lang == "ja"
     user = {
-        "task": "This is the Japanese script of an anime episode. Speakers were grouped by VOICE only, so each group label "
+        "task": f"This is the {src} script of an episode of a video (anime, show, film or online video). Speakers were grouped by VOICE only, so each group label "
                 "(#A, #B …) is one unknown person. Work out the character name of every #label group.",
         "how": [
             "A name said IN a line belongs to the person being spoken TO or talked ABOUT, never to the speaker of that line. "
             "E.g. line '[#F] 硝子！心配したんだよ' means #F is NOT 硝子; #F is talking to her. The group of the NEXT line, answering, often IS that person.",
             "Being called something by others ('#D calls #E 歌姫先輩') is evidence for #E, not for #D. Read each clue carefully: who says it, to whom.",
-            "Strong clues: self-introductions (俺は…だ), others answering a vocative, what only that character would talk about "
-            "(their job, their abilities, their known catchphrases), first-person pronoun (俺/僕/私/あたし/わし) and sentence endings, personality.",
+            "Strong clues: self-introductions" + (" (俺は…だ)" if ja else "") + ", others answering a vocative, what only that character "
+            "would talk about (their job, their abilities, their known catchphrases), how they refer to themselves"
+            + (" (俺/僕/私/あたし/わし) and sentence endings" if ja else "") + ", personality.",
             "Use what you know about this series' characters and this part of the story.",
             "The groups come from voice clustering and can be slightly impure: a few lines in a group may belong to someone else. "
             "Decide by the majority of a group's lines.",
@@ -114,8 +118,10 @@ def name_characters(project):
             "confidence: high = the script makes it clear; medium = strongly suggested; low = a guess.",
             "clues: first list the line numbers and what they show (who speaks, to whom). Then decide the name.",
             "evidence: for the user, in formal written Chinese (书面语, no colloquialisms), at most 40 characters, quoting the decisive line. Your reasoning belongs in clues, not here.",
-            "Use the spelling of the series cast list when the character is in it; otherwise the name as the official English "
-            "release writes it (family name or given name, whichever the show mostly uses, e.g. Gojo, Eren).",
+            "Use the spelling of the series cast list when the character is in it; otherwise the name as the official "
+            f"{tgt} release writes it (family name or given name, whichever the show mostly uses"
+            + (", e.g. Gojo, Eren" if tgt == "English" else "") + "). A real person (a vlogger, a host) without a known name: "
+            "name them by role in Chinese, e.g. 主讲人, 采访者.",
         ],
         "series_notes": series.context(project),
         "series_cast": cast,
@@ -179,6 +185,8 @@ def apply_names(project, guesses):
 
 def direct(project, segs=None, progress=None, chunk=40):
     """Per-line acting direction. Returns ({seg_id: direction}, scene_summary)."""
+    from .translate import names
+    src, tgt = names(project)
     segs = sorted(segs or [s for s in project.segments if s.src], key=lambda s: s.start)
     allsegs = sorted(project.segments, key=lambda s: s.start)
     bases = baselines(project)
@@ -197,7 +205,7 @@ def direct(project, segs=None, progress=None, chunk=40):
                 row["voice"] = hint
             lines.append(row)
         user = {
-            "role": "You are the voice director of an English dub of this anime. Read the scene and decide how each line is performed.",
+            "role": f"You are the voice director of a {tgt} dub of this {src} video. Read the scene and decide how each line is performed.",
             "series_notes": series.context(project),
             "story_so_far": summary,
             "previous_lines": before,

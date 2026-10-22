@@ -1,8 +1,8 @@
 """Stage 5: voice. Two ways to speak a line in the character's voice:
 
 - timbre       speaker embedding only → stable voice, neutral delivery
-- performance  in-context prompt = a short sample of the character + THIS line's original Japanese
-               audio, so the English take inherits the original actor's energy (shouts, whispers, sobs)
+- performance  in-context prompt = a short sample of the character + THIS line's original audio, so the
+               dubbed take inherits the original actor's energy (shouts, whispers, sobs)
 
 How emotion is steered (Qwen3-TTS voice cloning takes no "say it angrily" instruction; it continues
 whatever the reference audio sounds like):
@@ -10,8 +10,8 @@ whatever the reference audio sounds like):
 2. The character sample before it: the cleanest clips (from other episodes of the series too when
    the character barely speaks here, voicelib.py). Picking it by emotion was measured to hurt.
 3. The text: translation words and punctuates the line by the script reading's emotion/delivery.
-Takes are NOT picked by how closely their pitch/loudness follow the original: English word order differs,
-so fitting the Japanese contour is the wrong target (docs/vision.md §6). Retries only guard against
+Takes are NOT picked by how closely their pitch/loudness follow the original: word order differs between
+languages, so fitting the original contour is the wrong target (docs/vision.md §6). Retries only guard against
 accidents: a voice that is not the character's, a take that runs away.
 
 Every generation becomes a new Take; old takes are kept so the user can compare and pick.
@@ -19,7 +19,7 @@ Every generation becomes a new Take; old takes are kept so the user can compare 
 import numpy as np
 import torch
 
-from . import models, prosody, versions, voiceprint
+from . import langs, models, prosody, versions, voiceprint
 from .media import SR, write
 from .project import Take, new_id
 
@@ -129,7 +129,7 @@ class VoiceBank:
         return self._timbre[char.id]
 
     def context(self, char, target, max_sec=6.0, skip=()):
-        """Short in-context sample of the character (audio, japanese text) placed before the performance line:
+        """Short in-context sample of the character (audio, its original text) placed before the performance line:
         the cleanest clips (this episode first). skip = clip ids to avoid (a retry tries a different sample).
 
         Choosing these clips by the target line's emotion was tried and made delivery WORSE
@@ -150,7 +150,7 @@ class VoiceBank:
     # ------------------------------------------------------------ delivery check
 
     def take_base(self, char):
-        """How this character's English takes usually sound (from takes generated so far)."""
+        """How this character's dubbed takes usually sound (from takes generated so far)."""
         if char.id not in self._take_base:
             feats = [t.prosody for s in self.p.segments if s.speaker == char.id for t in s.takes if t.prosody]
             self._take_base[char.id] = prosody.baseline(feats)
@@ -197,12 +197,13 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
             prompt[0].ref_spk_embedding = timbre[0].ref_spk_embedding
         else:
             prompt = timbre
-        wavs, sr = tts.generate_voice_clone(text=text, language=project.tgt_lang, voice_clone_prompt=prompt, max_new_tokens=max_tokens)
+        wavs, sr = tts.generate_voice_clone(text=text, language=langs.DUB.get(project.tgt_lang, "auto"), voice_clone_prompt=prompt,
+                                            max_new_tokens=max_tokens)
         return _resample(wavs[0], sr, SR)
 
     # Sampling is random and some draws drift away from the character's voice (seen as voiceprint
     # similarity collapsing to ~0.1). Generate, retry a couple of times; keep the one most like the character.
-    longest = max(seg.dur * 1.3, *_expected(text))
+    longest = max(seg.dur * 1.3, *_expected(text, project.tgt_lang))
     best = None
 
     def score(wav, kind):
@@ -229,7 +230,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         if cur["sim"] > best["sim"]:
             best = cur
     take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, duration=len(best["wav"]) / SR, mode=best["kind"],
-                perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(),
+                perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(), lang=project.tgt_lang,
                 arousal=best["aro"], prosody=best["feats"])
     (project.dir / "takes").mkdir(exist_ok=True)
     write(project.dir / take.file, best["wav"])
@@ -241,10 +242,9 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     return take
 
 
-def _expected(text):
+def _expected(text, lang="en"):
     """(natural length of the text, a little slack) in seconds: longer than the larger one means the take ran away."""
-    from . import translate
-    n = translate.syllables(text) / translate.DEFAULT_RATE
+    n = langs.syllables(text, lang) / langs.rate(lang)
     return n * 1.8, n + 1.0
 
 

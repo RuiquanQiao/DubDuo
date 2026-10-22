@@ -31,7 +31,7 @@ DEFAULTS = {
     "render": 15,
     "review": 12,      # 复查台词: missed lines + song check + two-speaker lines, before translating/voicing what changed
 }
-LABELS = {"prepare": "分离人声", "transcribe": "日语识别", "diarize": "区分角色", "script": "剧本分析", "translate": "翻译",
+LABELS = {"prepare": "分离人声", "transcribe": "语音识别", "diarize": "区分角色", "script": "剧本分析", "translate": "翻译",
           "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出", "review": "复查台词",
           "voice_load": "加载配音模型", "voice_line": "生成配音"}
 

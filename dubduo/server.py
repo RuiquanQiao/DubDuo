@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, download, eta, exports, fit, history, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -121,6 +121,12 @@ def system():
     cfg = settings.load()
     return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC,
             "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"]}
+
+
+@app.get("/api/langs")
+def get_langs():
+    """Languages a video can be in (source) and the voice model can dub into."""
+    return langs.public()
 
 
 @app.get("/api/version")
@@ -349,7 +355,8 @@ def create_project(data: dict = Body(...)):
     skip = [(float(a), float(b)) for a, b in data.get("skip") or [] if float(b) > float(a)]
     p = pipeline.create(data["source"], data.get("name", ""), float(data.get("start") or 0), float(data.get("duration") or 0),
                         int(data.get("audio_stream") or 0), data.get("sub_ja") or "", data.get("sub_ref") or "", data.get("sub_ref_stream"),
-                        skip=skip, series_id=sid, episode=data.get("episode", ""), source_url=data.get("source_url", ""))
+                        skip=skip, series_id=sid, episode=data.get("episode", ""), source_url=data.get("source_url", ""),
+                        src_lang=data.get("src_lang") or "", tgt_lang=data.get("tgt_lang") or "")
     if "honorifics" in data:
         p.honorifics = data.get("honorifics", "adapt")
     p.purpose = data.get("purpose", "private")
@@ -426,7 +433,11 @@ def delete_project(pid: str):
 
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, data: dict = Body(...)):
-    allowed = {"name", "honorifics", "default_mode", "glossary", "context", "tgt_lang", "series_id", "episode"}
+    allowed = {"name", "honorifics", "default_mode", "glossary", "context", "src_lang", "tgt_lang", "series_id", "episode"}
+    if "src_lang" in data and data["src_lang"] not in langs.LANGS and data["src_lang"] != langs.AUTO:
+        raise HTTPException(400, "不支持该原声语言。")
+    if "tgt_lang" in data and data["tgt_lang"] not in langs.DUB:
+        raise HTTPException(400, "配音模型不支持该语言。")
     history.record(pid, "修改本集设置")
     affected = []
 
@@ -469,7 +480,8 @@ def list_series():
 
 @app.post("/api/series")
 def create_series(data: dict = Body(...)):
-    return _series_json(series_mod.create(data.get("name", ""), context=data.get("context", ""), honorifics=data.get("honorifics", "adapt")))
+    return _series_json(series_mod.create(data.get("name", ""), context=data.get("context", ""), honorifics=data.get("honorifics", "adapt"),
+                                          **{k: data[k] for k in ("src_lang", "tgt_lang") if data.get(k)}))
 
 
 @app.get("/api/series/{sid}")
@@ -486,7 +498,7 @@ def patch_series(sid: str, data: dict = Body(...)):
     if not s:
         raise HTTPException(404, "该项目不存在，可能已被删除。")
     old = list(s.glossary)
-    for k in ("name", "context", "glossary", "cast", "honorifics"):
+    for k in ("name", "context", "glossary", "cast", "honorifics", "src_lang", "tgt_lang"):
         if k in data:
             setattr(s, k, data[k])
     s.save()
@@ -840,7 +852,7 @@ def refit(pid: str, sid: str):
     rate = pipeline.calibrated_rate(p)
     window = s.fit.get("window") or s.dur
     if t and t.duration > 0:
-        target = max(1, round(translate.syllables(t.text) * window / (t.duration * 1.05)))
+        target = max(1, round(translate.syllables(t.text, p.tgt_lang) * window / (t.duration * 1.05)))
         longer = t.duration < s.dur * fit.SHORT_RATIO
         if longer:
             target = max(target, round(s.dur * rate))

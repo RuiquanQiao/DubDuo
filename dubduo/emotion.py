@@ -30,6 +30,8 @@ whether it breaks off, or how this line sits in the scene. Three levels:
    where the delivery matters most (turning points, strong arousal, voice cracks) get more takes to
    choose from.
 """
+import re
+
 import numpy as np
 
 from .media import SR
@@ -156,8 +158,13 @@ def encode(fr, base, text=""):
            "loud": round(float(np.median(l)), 2), "dur": round(float((b - a) * DT), 2)}
     if np.isfinite(p).any() and voiced.sum() >= 4:
         out["pshape"] = [round(x, 2) for x in _legendre(tau[voiced], p[voiced], deg=2)[1:]]
-    # stress peaks, located on the Japanese characters spoken there (spread evenly over the voice)
-    chars = [ch for ch in text if ch.strip() and ch not in "…・、。，,.!?！？～〜「」『』()（）　"]
+    # stress peaks, located on the characters (words, in a language written with spaces) spoken there,
+    # spread evenly over the voice
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text or "")
+    if len(words) >= 2 and sum(len(w) for w in words) >= 4 * len(words):
+        chars = [w + " " for w in words]
+    else:
+        chars = [ch for ch in text if ch.strip() and ch not in "…・、。，,.!?！？～〜「」『』()（）　"]
     # a peak counts by how far it stands above the rest of the line (a rise to a final shout has
     # little "prominence" on its own side but stands far above the line)
     pk, _ = find_peaks(np.pad(A, 1, constant_values=-1e9), distance=8)
@@ -191,7 +198,7 @@ def _chars_at(chars, tau, width=1):
     if not chars:
         return ""
     i = int(round((tau + 1) / 2 * (len(chars) - 1)))
-    return "".join(chars[max(0, i - width):i + width + 1])
+    return "".join(chars[max(0, i - width):i + width + 1]).strip()
 
 
 def sentence_type(text):

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, download, eta, exports, fit, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from . import layout
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -191,8 +191,10 @@ def stems(p: Project):
 
 # ---------------------------------------------------------------- create
 
-def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None, skip=(), series_id="", episode="", source_url=""):
-    """dur 0 = to the end. skip: [(a, b)] in source time; lines there are left in the original language."""
+def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_ref="", sub_ref_stream=None, skip=(), series_id="", episode="", source_url="",
+           src_lang="", tgt_lang=""):
+    """dur 0 = to the end. skip: [(a, b)] in source time; lines there are left in the original language.
+    src_lang / tgt_lang: codes of langs.py ("" = the project's default; source "auto" = detect from the audio)."""
     src = Path(source)
     if not src.exists():
         raise FileNotFoundError(source)
@@ -205,6 +207,8 @@ def create(source, name="", start=0.0, dur=0.0, audio_stream=0, sub_ja="", sub_r
     s = series_mod.load(series_id)
     if s:
         p.honorifics = s.honorifics
+    p.src_lang = langs.code(src_lang or (s.src_lang if s else ""), langs.AUTO)
+    p.tgt_lang = langs.code(tgt_lang or (s.tgt_lang if s else ""), "en")
     skip = [(max(a - start, 0.0), min(b - start, dur)) for a, b in skip if b > start and a < start + dur]
     p.dir.mkdir(parents=True, exist_ok=True)
     (p.dir / "input.json").write_text(
@@ -290,7 +294,8 @@ def stage_prepare(p: Project, job: Job):
 
 
 def _ja_subs(p, sub_ja):
-    """Path of the Japanese subtitles: an external file, or "stream:N" = a text subtitle stream of the video."""
+    """Path of the subtitles in the source language (the key keeps its old name "sub_ja"): an external file,
+    or "stream:N" = a text subtitle stream of the video."""
     if not str(sub_ja).startswith("stream:"):
         return sub_ja
     f = p.dir / "ja_sub.ass"
@@ -304,9 +309,9 @@ def _ref_lines(p):
     if not f or f.suffix == ".json":
         return []
     lines = subtitles.load(f)
-    langs = subtitles.languages(lines)
-    # a bilingual fansub (Chinese + Japanese) as reference: its translation is the reference, not the Japanese
-    lang = next((x for x in langs if x != "ja"), langs[0] if langs else "en")
+    found = subtitles.languages(lines)
+    # a bilingual fansub (Chinese + Japanese) as reference: its translation is the reference, not the original
+    lang = next((x for x in found if x != p.src_lang), found[0] if found else "en")
     lines = subtitles.dialogue_only(lines, lang)
     return [l | {"start": l["start"] - p.clip_start, "end": l["end"] - p.clip_start} for l in lines
             if p.clip_start - 1 <= l["start"] <= p.clip_start + p.clip_dur + 1]
@@ -322,21 +327,37 @@ def stage_transcribe(p: Project, job: Job):
     def skipped(a, b):  # ranges the user excluded in the clip picker stay untouched (original audio)
         m = (a + b) / 2
         return any(x <= m <= y for x, y in skip)
+    lines = []
     if inp.get("sub_ja"):
-        job.say("正在从日文字幕导入台词…", 0.05)
-        lines = subtitles.dialogue_only(subtitles.load(_ja_subs(p, inp["sub_ja"])), "ja")
+        job.say("正在从原文字幕导入台词…", 0.05)
+        lines = subtitles.load(_ja_subs(p, inp["sub_ja"]))
+        if p.src_lang == langs.AUTO:
+            update(p.id, lambda fresh: setattr(fresh, "src_lang", subtitles.guess_lang(lines)))
+            p = Project.load(p.id)
+        # subtitles in another language than the one now chosen for the episode: recognise the speech instead
+        lines = subtitles.dialogue_only(lines, p.src_lang)
         lines = [l for l in lines if p.clip_start <= l["start"] < p.clip_start + p.clip_dur
                  and not skipped(l["start"] - p.clip_start, l["end"] - p.clip_start)]
+    if lines:
         segs = []
         for l in lines:
             a, b = asr.tighten(vocals, l["start"] - p.clip_start, l["end"] - p.clip_start)
-            segs.append(Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=l["text"].replace(" ", "　"), asr_conf=1.0))
+            text = l["text"].replace(" ", "　") if p.src_lang == "ja" else l["text"]
+            segs.append(Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=text, asr_conf=1.0))
         segs = _merge_dupes(segs)
     else:
         job.say("正在检测台词位置…", 0.05)
         spans = [(a, b) for a, b in asr.find_lines(vocals) if not skipped(a, b)]
-        job.say(f"正在识别日语，共 {len(spans)} 句…", 0.1)
-        res = asr.transcribe(vocals, spans, cfg["asr"]["model"], progress=lambda f: job.say(f"正在识别日语… {int(f * 100)}%", 0.1 + 0.85 * f))
+        if p.src_lang == langs.AUTO:
+            job.say("正在识别视频的语言…", 0.08)
+            lang, share = asr.detect(vocals, spans)
+            job.say(f"视频语言：{langs.label(lang)}（{round(share * 100)}% 的抽样台词判断为此语言）", 0.09)
+            update(p.id, lambda fresh: setattr(fresh, "src_lang", lang))
+            p = Project.load(p.id)
+        what = langs.label(p.src_lang)
+        job.say(f"正在识别{what}，共 {len(spans)} 句…", 0.1)
+        res = asr.transcribe(vocals, spans, cfg["asr"]["model"], lang=p.src_lang,
+                             progress=lambda f: job.say(f"正在识别{what}… {int(f * 100)}%", 0.1 + 0.85 * f))
         segs = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=t, asr_conf=round(c, 3)) for (a, b), (t, c) in zip(spans, res) if t]
         for s in segs:
             if s.asr_conf < 0.45 and len(s.src.strip("…・.!?！？ っッー")) >= 3:
@@ -345,12 +366,12 @@ def stage_transcribe(p: Project, job: Job):
     refs = _ref_lines(p)
     for s in segs:
         s.ref = subtitles.overlap_text(refs, s.start, s.end)
-        if checks.is_nonverbal(s.src):
+        if p.src_lang == "ja" and checks.is_nonverbal(s.src):
             s.mode = "original"  # gasps / laughs keep the actor's own breath; switchable per line
     p.segments = sorted(list(keep.values()) + [s for s in segs if not any(_overlaps(s, k) for k in keep.values())], key=lambda s: s.start)
     find_songs(p, job, vocals, 0.86)
     separate_songs(p, job, 0.9)
-    if not inp.get("sub_ja"):
+    if not lines:
         proofread.apply(p, check_hearing(p, job, 0.93, 0.06))
     p.checked = {k: versions.stamp() for k in ("recover", "songs", "proofread")}
     p.add_usage(translate.take_usage())
@@ -547,7 +568,7 @@ def split_mixed(p: Project, job, vocals, emb=None):
     for sid, at, _, _ in cuts:
         s = p.seg(sid)
         halves += [(s.start, at), (at, s.end)]
-    texts = asr.transcribe(vocals, halves, settings.load()["asr"]["model"])
+    texts = asr.transcribe(vocals, halves, settings.load()["asr"]["model"], lang=src_lang(p))
     models.release()
     new = {}
     for n, (sid, at, ca, cb) in enumerate(cuts):
@@ -583,7 +604,7 @@ def recover_missed(p: Project, job, vocals):
         _checked(p.id, "recover")
         return []
     job.say(f"正在识别 {len(runs)} 处未被识别的人声…")
-    texts = asr.transcribe(vocals, runs, settings.load()["asr"]["model"])
+    texts = asr.transcribe(vocals, runs, settings.load()["asr"]["model"], lang=src_lang(p))
     models.release()
     found = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=tx, asr_conf=round(q, 3), flags=["recovered"])
              for (a, b), (tx, q) in zip(runs, texts) if tx and not checks.is_nonverbal(tx) and q >= 0.35]
@@ -648,7 +669,7 @@ def stage_review(p: Project, job: Job):
             fresh.checked = {**fresh.checked, "proofread": versions.stamp()}
         update(p.id, correct)
     p = Project.load(p.id)
-    # lines with lyrics cut out or corrected Japanese are translated anew (and the director reads them again)
+    # lines with lyrics cut out or a corrected original are translated anew (and the director reads them again)
     new = [i for i in dict.fromkeys(added + split + cut + fixed) if p.find(i)]
     if fixed and stage_index(p.stage) >= stage_index("scripted"):
         redirect(p, set(fixed))
@@ -775,7 +796,7 @@ def measure_emotion(p: Project, job, vocals, at=0.0):
 
 
 def redirect(p: Project, ids):
-    """Direct these lines again (their Japanese changed); the user's own directions stay."""
+    """Direct these lines again (their original text changed); the user's own directions stay."""
     from . import script
     todo = [s for s in p.segments if s.id in ids and s.src and not s.locked and (s.direction or {}).get("by") != "user"]
     if not todo:
@@ -802,8 +823,8 @@ def stage_index(stage):
 
 
 def stage_translate(p: Project, job: Job, only=None, fix=False):
-    """fix: the lines only need their leftover Japanese removed (the honorific setting changed): each
-    current English line is edited minimally instead of translated again from the Japanese."""
+    """fix: the lines only need their leftover source-language bits removed (the honorific setting changed):
+    each current dubbed line is edited minimally instead of translated again from the original."""
     todo = [s for s in p.segments if not s.locked and s.src and (only is None or s.id in only) and not songs.is_song(s)]
     if only is None:
         todo = [s for s in todo if not s.tgt]
@@ -812,20 +833,20 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
     rate = calibrated_rate(p)
     job.say(f"正在翻译，共 {len(todo)} 句…", 0.05)
     if fix:
-        prev = {s.id: s.tgt for s in todo if s.tgt and translate.leftover(s.tgt, p.honorifics)}
-        res = {s.id: {"en": s.tgt, "note": s.note} for s in todo if s.tgt and s.id not in prev}
-        job.say(f"正在修改 {len(prev)} 句译文中的日语称谓…", 0.1)
+        prev = {s.id: s.tgt for s in todo if s.tgt and left_in(p, s.tgt)}
+        res = {s.id: {"tgt": s.tgt, "note": s.note} for s in todo if s.tgt and s.id not in prev}
+        job.say(f"正在修改 {len(prev)} 句译文中残留的原文称谓…", 0.1)
         todo_fix = [s for s in todo if s.id in prev]
         res.update(translate.translate_batch(p, todo_fix, rate=rate, fix=prev) if todo_fix else {})
     else:
         res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.85 * f))
-    # lines that kept Japanese ("Kuroi-san", kana) get one more try with the problem pointed out
-    left = {s.id: res[s.id]["en"] for s in todo if s.id in res and translate.leftover(res[s.id]["en"], p.honorifics)}
+    # lines that kept some of the original ("Kuroi-san", kana) get one more try with the problem pointed out
+    left = {s.id: res[s.id]["tgt"] for s in todo if s.id in res and left_in(p, res[s.id]["tgt"])}
     if left:
-        job.say(f"{len(left)} 句译文仍含日语称谓或日文，正在重新翻译…", 0.92)
+        job.say(f"{len(left)} 句译文仍含原文称谓或原文文字，正在重新翻译…", 0.92)
         try:
             again = translate.translate_batch(p, [s for s in todo if s.id in left], rate=rate, fix=left)
-            res.update({k: v for k, v in again.items() if v.get("en") and not translate.leftover(v["en"], p.honorifics)})
+            res.update({k: v for k, v in again.items() if v.get("tgt") and not left_in(p, v["tgt"])})
         except Exception:  # the first version stays; the line is flagged below
             pass
     ids = {s.id for s in todo}
@@ -842,12 +863,12 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
             if only is None and s.tgt:
                 continue  # the user typed a translation while this ran: theirs stays
             r = res.get(s.id)
-            if not r or not r["en"]:
+            if not r or not r["tgt"]:
                 missing += 1
                 if "untranslated" not in s.flags:
                     s.flags.append("untranslated")
                 continue
-            s.tgt, s.note, s.tgt_ver = r["en"], r["note"], stamp
+            s.tgt, s.note, s.tgt_ver = r["tgt"], r["note"], stamp
             s.flags = [f for f in s.flags if f != "untranslated"]
         checks.glossary(fresh)
         checks.japanese_left(fresh)
@@ -859,13 +880,25 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
         job.say(f"{missing} 句未获得译文，已标记，可单独重新翻译")
 
 
+def src_lang(p):
+    """The episode's source language; Japanese while it is still to be detected (older episodes)."""
+    return p.src_lang if p.src_lang in langs.LANGS else "ja"
+
+
+def left_in(p, text):
+    """What of the original a dubbed line of this episode should not contain (translate.leftover)."""
+    return translate.leftover(text, p.honorifics, p.src_lang, p.tgt_lang)
+
+
 def calibrated_rate(p):
-    """English syllables per second actually produced by the TTS for this project (falls back to default)."""
-    pairs = [(translate.syllables(t.text), t.duration) for s in p.segments for t in s.takes if t.duration > 0.6]
+    """Syllables per second (in the dub language's unit, langs.syllables) the TTS actually produced for this
+    episode, from takes in the episode's current dub language (falls back to the language's default)."""
+    pairs = [(translate.syllables(t.text, p.tgt_lang), t.duration) for s in p.segments for t in s.takes
+             if t.duration > 0.6 and (t.lang or "en") == p.tgt_lang]
     if len(pairs) < 5:
-        return translate.DEFAULT_RATE
+        return langs.rate(p.tgt_lang)
     syl, dur = zip(*pairs)
-    return float(np.clip(sum(syl) / sum(dur), 3.2, 5.5))
+    return float(np.clip(sum(syl) / sum(dur), *langs.rate_range(p.tgt_lang)))
 
 
 def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mode=None):
@@ -1040,7 +1073,7 @@ def stage_render(p: Project, job: Job, kind="mkv"):
     finally:
         (p.dir / "dub.wav").unlink(missing_ok=True)
         shutil.rmtree(tmp, ignore_errors=True)
-    # a video downloaded from a link was only a working file: the export holds its picture and Japanese track
+    # a video downloaded from a link was only a working file: the export holds its picture and original track
     freed = download.release(Project.load(p.id), busy=lambda pid: any(j.pid == pid and j.status in ("running", "queued") for j in _jobs.values()))
     if freed:
         job.say(f"{job.message}；已删除下载的原视频（{freed / 2 ** 30:.1f} GB），需要时会从原链接重新下载")
@@ -1050,9 +1083,11 @@ def _render(p: Project, job: Job, kinds, tmp):
     p = Project.load(p.id)
     sig, at = exports.signature(p), time.time()
     tmp.mkdir(exist_ok=True)
-    en = subtitles.export(p, tmp / "en.ass", "tgt")
-    ja = subtitles.export(p, tmp / "ja.ass", "src")
+    en = subtitles.export(p, tmp / "dub.ass", "tgt")
+    ja = subtitles.export(p, tmp / "original.ass", "src")
     both = subtitles.export(p, tmp / "bilingual.ass", "both")
+    src, tgt = src_lang(p), p.tgt_lang
+    sn, tn = langs.name(src).split(" ")[0], langs.name(tgt).split(" ")[0]
     exports.folder(p).mkdir(parents=True, exist_ok=True)
     made = []
     for i, kind in enumerate(kinds):
@@ -1060,7 +1095,8 @@ def _render(p: Project, job: Job, kinds, tmp):
         if kind == "mkv":
             job.say("正在封装 MKV…", 0.5)
             media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", _inputs(p).get("audio_stream", 0),
-                            [(en, "eng", "English"), (ja, "jpn", "Japanese"), (both, "eng", "English + Japanese")], dst)
+                            [(en, langs.iso3(tgt), tn), (ja, langs.iso3(src), sn), (both, langs.iso3(tgt), f"{tn} + {sn}")], dst,
+                            langs=(tgt, src))
         else:
             job.say("正在压制双语字幕 MP4…", 0.5 + 0.4 * i / len(kinds))
             media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], dst, burn=both)
@@ -1149,7 +1185,7 @@ def card(pid):
     directed = any(s.direction for s in p.segments)
     steps = [
         ("prepare", "分离人声", i >= 1, 0),
-        ("transcribe", "日语识别", i >= 2, 0),
+        ("transcribe", "语音识别", i >= 2, 0),
         ("diarize", "区分角色", i >= 3, 0),
         # episodes translated before script reading existed went straight past it (and a full run won't redo it)
         ("script", "剧本分析", i >= 4 and (directed or i >= 5), 0),

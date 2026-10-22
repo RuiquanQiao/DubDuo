@@ -30,10 +30,16 @@ def folder(p):
     return layout.series_dir(p.series_id) / paths.EXPORTS_NAME
 
 
+def tag(p):
+    """「[英文配音]」, 「[中文配音]」 …: the dub language in the file name."""
+    from . import langs
+    return f"[{langs.written(p.tgt_lang)}配音]"
+
+
 def file_name(p, kind):
     """The episode's own name, readable in a file list: 「<name> [英文配音].mkv」."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", p.name).strip(" .") or p.id
-    return f"{name[:150]} [英文配音].{kind}"
+    return f"{name[:150]} {tag(p)}.{kind}"
 
 
 def target(p, kind):
@@ -44,7 +50,7 @@ def target(p, kind):
     f = d / file_name(p, kind)
     n = 2
     while f.exists() and f not in ours:
-        f = d / file_name(p, kind).replace(" [英文配音]", f" [英文配音] ({n})")
+        f = d / file_name(p, kind).replace(f" {tag(p)}", f" {tag(p)} ({n})")
         n += 1
     return f
 
@@ -87,7 +93,7 @@ def tidy():
     import time
     from . import layout
     for d in layout.series_dirs():
-        for f in (d / paths.EXPORTS_NAME).glob("* [[]英文配音]*.part.*"):
+        for f in (d / paths.EXPORTS_NAME).glob("* [[]*配音]*.part.*"):
             if time.time() - f.stat().st_mtime > 3600:
                 f.unlink(missing_ok=True)
 
