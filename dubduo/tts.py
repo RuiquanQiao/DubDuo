@@ -211,7 +211,10 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         feats, aro = bank.judge(char, wav)
         return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "score": sim}
 
+    from . import control
     for attempt in range(1 + RETRIES):
+        if attempt:
+            control.check(pause=False)  # a retry of a hard line: stopping need not wait for all of them
         kind = mode
         wav = _trim(run(kind))
         if kind == "performance" and len(wav) / SR > longest:

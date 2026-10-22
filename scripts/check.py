@@ -74,7 +74,8 @@ def check_syntax():
                        ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong"),
                        ("test_exports.py", "exported videos: folder, naming, up-to-date check or moving old exports is wrong"),
                        ("test_download.py", "videos from a link: kept, deleted after export or fetched again at the wrong time"),
-                       ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong")):
+                       ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong"),
+                       ("test_control.py", "pausing or stopping a job: it does not wait, does not stop, or loses the lines already done")):
         r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode:
             fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
@@ -124,7 +125,7 @@ def start_server(home):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(Path(home) / ".cache"), PYTHONIOENCODING="utf-8",
-               DUBDUO_CHECK_JOBS="whole_episode_s2:running,standalone_s3:queued")
+               DUBDUO_CHECK_JOBS="whole_episode_s2:running,long_names_s1:paused,standalone_s3:queued")
     log = open(OUT / "server.log", "w", encoding="utf-8")
     proc = subprocess.Popen([PY, "-m", "dubduo", "serve", "--port", str(port)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"

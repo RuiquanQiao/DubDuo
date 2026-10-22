@@ -10,7 +10,7 @@ The whole scene is sent at once so the model sees context, characters and runnin
 import re
 import threading
 
-from . import langs, llm
+from . import control, langs, llm
 
 _local = threading.local()  # tokens spent by this thread since the last take_usage()
 
@@ -208,10 +208,20 @@ def _same_language(project, rows):
 
 
 def translate_batch(project, segs, rate=DEFAULT_RATE, context_before=(), progress=None, chunk=25, fix=None):
-    """Translate many lines with scene context. Returns {seg_id: {"tgt":…, "note":…}}."""
+    """Translate many lines with scene context. Returns {seg_id: {"tgt":…, "note":…}}. Stopped by the user
+    (control.Stopped), the exception carries the lines translated so far as .partial."""
+    out = {}
+    try:
+        return _translate_batch(project, segs, rate, context_before, progress, chunk, fix, out)
+    except control.Stopped as e:
+        e.partial = out
+        raise
+
+
+def _translate_batch(project, segs, rate, context_before, progress, chunk, fix, out):
     import json
     src, tgt = names(project)
-    out, failed = {}, None
+    failed = None
     for i in range(0, len(segs), chunk):
         part = segs[i:i + chunk]
         prev = [{"speaker": _who(project, s), "original": s.src, "dub": out.get(s.id, {}).get("tgt") or s.tgt}

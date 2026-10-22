@@ -5,7 +5,7 @@ import re
 
 import httpx
 
-from . import settings
+from . import control, settings
 
 
 class LLMError(RuntimeError):
@@ -24,7 +24,7 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage
     last = None
     for attempt in range(retries + 1):
         if attempt:
-            time.sleep(min(30, 3 * 2 ** (attempt - 1)))  # 3, 6, 12 s
+            control.sleep(min(30, 3 * 2 ** (attempt - 1)))  # 3, 6, 12 s
         try:
             return _chat_once(messages, temperature, json_mode, cfg, timeout, usage)
         except LLMError as e:
@@ -44,10 +44,7 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
     body = {"model": cfg["model"], "messages": messages, "temperature": temperature, "stream": False}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
-    try:
-        r = httpx.post(cfg["base_url"].rstrip("/") + "/chat/completions", json=body, headers=headers, timeout=timeout)
-    except httpx.HTTPError as e:
-        raise LLMError(f"无法连接语言模型 {cfg['base_url']}：{e}") from e
+    r = _post(cfg["base_url"].rstrip("/") + "/chat/completions", body, headers, timeout)
     if r.status_code >= 400:
         e = LLMError(f"语言模型返回错误 {r.status_code}：{r.text[:300]}")
         e.status = r.status_code
@@ -63,6 +60,25 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
             usage[k] = usage.get(k, 0) + int(u.get(k) or 0)
         usage["calls"] = usage.get("calls", 0) + 1
     return parse_json(content) if json_mode else content
+
+
+def _post(url, body, headers, timeout):
+    """The request runs in a helper thread so a job stopped by the user does not wait up to minutes for the
+    answer (control.wait); a pause lets the request in flight finish."""
+    import threading
+    got = {}
+
+    def run():
+        try:
+            got["r"] = httpx.post(url, json=body, headers=headers, timeout=timeout)
+        except httpx.HTTPError as e:
+            got["e"] = e
+    t = threading.Thread(target=run, daemon=True, name="dubduo-llm")
+    t.start()
+    control.wait(t)
+    if "e" in got:
+        raise LLMError(f"无法连接语言模型 {url.rsplit('/chat/', 1)[0]}：{got['e']}") from got["e"]
+    return got["r"]
 
 
 def parse_json(text):

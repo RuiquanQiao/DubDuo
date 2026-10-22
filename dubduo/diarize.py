@@ -31,8 +31,10 @@ LOW_CONF = 0.10           # best-minus-second similarity margin under this → "
 
 
 def embed_segments(vocals, segments):
+    from . import control
     embs = {}
     for s in segments:
+        control.check()
         a, b = int(s.start * SR), int(s.end * SR)
         if b - a < SR * 0.25:
             continue

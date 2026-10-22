@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,22 @@ SR = 44100  # working sample rate for all audio stems
 
 
 def _run(args):
-    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """ffmpeg / ffprobe. Inside a job the user may stop it: the process is killed (control.py)."""
+    from . import control
+    if not control.current():
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    else:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        out = {}
+        t = threading.Thread(target=lambda: out.update(zip(("stdout", "stderr"), proc.communicate())), daemon=True)
+        t.start()
+        try:
+            control.wait(t)
+        except control.Stopped:
+            proc.kill()
+            t.join(5)
+            raise
+        r = subprocess.CompletedProcess(args, proc.returncode, out.get("stdout", ""), out.get("stderr", ""))
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {' '.join(map(str, args[:6]))} …\n{r.stderr[-1500:]}")
     return r.stdout

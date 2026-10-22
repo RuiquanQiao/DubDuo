@@ -23,7 +23,7 @@ export function useProject(pid) {
     return r;
   }, [pid]);
   useEffect(() => { load().catch((e) => toast(e.message, true)); }, [load]);
-  const active = jobs.find((j) => j.status === "running" || j.status === "queued");
+  const active = jobs.find((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
   useEffect(() => {
     if (!active) return;
     const id = setInterval(() => load().catch(() => {}), 1500);
@@ -240,8 +240,11 @@ export function Editor({ pid }) {
             onClick=${() => setExporting(true)}>${old ? "重新导出" : "导出视频"}</button>`;
       })()}
     </div>
-    ${active && html`<${JobBar} job=${active}/>`}
+    ${active && html`<${JobBar} job=${active} onChange=${load}/>`}
     ${!active && jobs.at(-1)?.status === "error" && html`<div class="jobbar" style="color:var(--bad)">处理未完成：${jobs.at(-1).error}</div>`}
+    ${!active && jobs.at(-1)?.status === "stopped" && html`<div class="banner">
+      <span>处理已终止。已完成的台词已保存，继续处理将补全未完成的步骤和台词。</span>
+      <button class="btn sm" onClick=${() => run("all")}>继续处理</button></div>`}
     ${!active && !jobs.length && (p.running?.kind || p.failed?.kind) && html`<div class="banner">
       <span>${p.running?.kind ? "上次处理在应用关闭时尚未完成。" : `上次处理失败：${p.failed.error}`}继续处理将补全未完成的步骤和台词，已完成的部分保持不变。</span>
       <button class="btn sm" onClick=${() => run("all")}>继续处理</button></div>`}

@@ -21,6 +21,8 @@ import subprocess
 
 import numpy as np
 
+from . import control
+
 FPS = 12
 W = 1280
 DETECT_EVERY = 4   # detection runs at 3 fps; boxes are reused in between
@@ -123,6 +125,8 @@ def analyze(video, progress=None, duration=None):
         prev_gray = gray
         if progress and total and i % 60 == 0:
             progress(min(i / total, 1.0))
+        if i % 30 == 0:
+            control.check()  # a helper thread of the job: it pauses and stops with it
     return {"fps": FPS, "activity": act, "faces": faces}
 
 

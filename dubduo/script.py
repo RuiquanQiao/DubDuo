@@ -17,7 +17,7 @@ import re
 
 import numpy as np
 
-from . import llm, prosody, series
+from . import control, llm, prosody, series
 from .media import SR
 from .project import is_placeholder
 
@@ -184,14 +184,24 @@ def apply_names(project, guesses):
 # ---------------------------------------------------------------- 3. direction
 
 def direct(project, segs=None, progress=None, chunk=40):
-    """Per-line acting direction. Returns ({seg_id: direction}, scene_summary)."""
+    """Per-line acting direction. Returns ({seg_id: direction}, scene_summary). Stopped by the user
+    (control.Stopped), the exception carries what was directed so far as .partial."""
+    got = {}
+    try:
+        return _direct(project, segs, progress, chunk, got)
+    except control.Stopped as e:
+        e.partial = (got, project.scene or "")
+        raise
+
+
+def _direct(project, segs, progress, chunk, out):
     from .translate import names
     src, tgt = names(project)
     segs = sorted(segs or [s for s in project.segments if s.src], key=lambda s: s.start)
     allsegs = sorted(project.segments, key=lambda s: s.start)
     bases = baselines(project)
     name = {c.id: c.name for c in project.characters}
-    out, summary = {}, project.scene or ""
+    summary = project.scene or ""
     for i in range(0, len(segs), chunk):
         part = segs[i:i + chunk]
         first = allsegs.index(part[0])

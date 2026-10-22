@@ -56,7 +56,8 @@ export function useNow(on) {
 
 // what the user needs while a job runs: how far, which step, how long it has taken, how long it will still take
 export function jobTiming(job, now) {
-  const age = (now - (job._at || now)) / 1000; // seconds since this snapshot arrived
+  // seconds since this snapshot arrived; a paused job's clock stands still
+  const age = job.status === "paused" ? 0 : (now - (job._at || now)) / 1000;
   const elapsed0 = (job.elapsed || 0) + age, rest0 = job.eta == null ? null : Math.max(0, job.eta - age);
   // a step that reports no progress of its own (voicing one line) still moves: time spent / time expected
   const byTime = job.status === "running" && rest0 != null ? elapsed0 / (elapsed0 + rest0) : 0;
@@ -69,6 +70,9 @@ export function jobTiming(job, now) {
   }
   const elapsed = (job.elapsed || 0) + age;
   const rest = job.eta == null ? null : Math.max(0, job.eta - age);
+  if (job.status === "paused") {
+    return { pct, step, elapsed, rest, text: `已暂停${rest != null && rest >= 5 ? `，继续后约需 ${fmtSpan(rest)}` : ""}` };
+  }
   return { pct, step, elapsed, rest,
     text: rest == null ? "正在估算剩余时间…" : rest < 5 ? "即将完成" : `剩余约 ${fmtSpan(rest)}，预计 ${fmtClock(rest)} 完成` };
 }
@@ -79,7 +83,7 @@ export function JobLine({ job }) {
   const t = jobTiming(job, now);
   return html`<div class="wait">
     <div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
-    <span>${job.status === "queued" ? t.text : `${t.step ? t.step + "，" : ""}${t.text}`}</span>
+    <span>${job.status === "queued" || job.status === "paused" ? t.text : `${t.step ? t.step + "，" : ""}${t.text}`}</span>
   </div>`;
 }
 
@@ -99,7 +103,32 @@ export function Wait({ kind, label, n = 1 }) {
   </div>`;
 }
 
-export function JobBar({ job }) {
+// 暂停 / 继续 / 终止 for a running job; a queued one can only be cancelled. The job acts on it at its next
+// checkpoint (between two batches of lines, or at once while it waits on the language model).
+export function JobControls({ job, onChange }) {
+  const [sent, setSent] = useState("");
+  useEffect(() => setSent(""), [job.status, job.control]);
+  const ask = async (e, action) => {
+    e.stopPropagation();
+    if (action === "stop" && !confirm(job.status === "queued" ? "取消这项排队中的处理？"
+      : "终止当前处理？已完成的台词保留，未完成的部分可稍后用「继续处理」补全。")) return;
+    setSent(action);
+    try { await api.post(`/api/jobs/${job.id}/${action}`); onChange && onChange(); }
+    catch (err) { setSent(""); toast(err.message, true); }
+  };
+  const stopping = job.control === "stop" || sent === "stop";
+  const pausing = job.status === "running" && (job.control === "pause" || sent === "pause");
+  if (stopping) return html`<span class="job-ctl faint">正在终止…</span>`;
+  if (job.status === "queued") return html`<span class="job-ctl"><button class="btn sm ghost" onClick=${(e) => ask(e, "stop")}>取消</button></span>`;
+  return html`<span class="job-ctl">
+    ${job.status === "paused"
+      ? html`<button class="btn sm" disabled=${sent === "resume"} onClick=${(e) => ask(e, "resume")}>继续</button>`
+      : html`<button class="btn sm" disabled=${pausing} title="在当前这批台词完成后暂停；暂停期间可照常编辑"
+          onClick=${(e) => ask(e, "pause")}>${pausing ? "暂停中…" : "暂停"}</button>`}
+    <button class="btn sm danger" title="已完成的台词保留，未完成的部分可稍后继续处理" onClick=${(e) => ask(e, "stop")}>终止</button></span>`;
+}
+
+export function JobBar({ job, onChange }) {
   const now = useNow(true);
   const t = jobTiming(job, now);
   const plan = (job.steps || []).map((s, i) => `${i < job.step ? "✓" : i === job.step ? "▸" : "　"} ${s.label}　约 ${fmtSpan(s.expect)}`).join("\n");
@@ -110,6 +139,7 @@ export function JobBar({ job }) {
     <span class="job-msg">${job.message}</span>
     ${t.elapsed != null && html`<span class="faint" style="flex:none">已用 ${fmtSpan(t.elapsed)}</span>`}
     <span class="job-eta">${t.text}</span>
+    <${JobControls} job=${job} onChange=${onChange}/>
   </div>`;
 }
 

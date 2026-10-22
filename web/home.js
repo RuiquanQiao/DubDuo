@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -138,9 +138,10 @@ export function Home({ openSettings }) {
       ${p.job ? (() => {
         const t = jobTiming(p.job, now);
         return html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
-          <div class="dim" title=${p.job.message}>${p.job.status === "queued"
+          <div class="row card-job"><div class="dim grow" title=${p.job.message}>${p.job.status === "queued"
             ? `排队中${p.job.wait != null ? `，约 ${fmtSpan(Math.max(0, p.job.wait - (now - p.job._at) / 1000))}后开始` : ""}`
-            : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>`;
+            : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${p.job.status === "paused" ? "已暂停" : t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>
+            <${JobControls} job=${p.job} onChange=${loadList}/></div>`;
       })() : html`<div class="row"><span class=${"pill " + st.tone}>${st.label}</span>
           ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}</div>
         ${st.detail && html`<div class="hint card-detail" title=${st.full || st.detail}>${st.detail}</div>`}`}
@@ -157,8 +158,8 @@ export function Home({ openSettings }) {
     const ps = eps.map((e) => (list || []).find((p) => p.id === e.id)).filter(Boolean);
     // the same words as the cards say, so the summary and the cards never disagree
     const by = {};
-    for (const p of ps) { const l = p.job ? "处理中" : cardState(p).label; by[l] = (by[l] || 0) + 1; }
-    return ["处理中", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
+    for (const p of ps) { const l = p.job ? (p.job.status === "paused" ? "已暂停" : "处理中") : cardState(p).label; by[l] = (by[l] || 0) + 1; }
+    return ["处理中", "已暂停", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
   };
   const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">

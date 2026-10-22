@@ -3,6 +3,7 @@
 Each stage only fills in what is missing or not locked, so re-running is cheap and never
 clobbers the user's manual edits.
 """
+import functools
 import queue
 import shutil
 import threading
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import series as series_mod
 from . import layout
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -21,6 +22,7 @@ from .project import PALETTE, Character, Project, Segment, is_placeholder, new_i
 
 _jobs = {}
 _queue_lock = threading.Lock()  # guards starting the single job worker (one GPU job at a time)
+LIVE = ("running", "paused", "queued")  # a job that holds or waits for the worker
 
 
 class Job:
@@ -35,10 +37,52 @@ class Job:
         self.step_started = None
         self.clock = eta.Clock()
         self.learn = None               # (step, video minutes): refine this machine's speed on success
+        self.control = "run"            # what the user asked for: run / pause / stop (control.py)
+        self.paused_at = None
+        self._wake = threading.Event()
 
     def remaining(self):
         return self.clock.remaining(self.started, self.progress, steps=[e for _, e in self.steps], step=self.step,
-                                    step_started=self.step_started)
+                                    step_started=self.step_started, now=self.paused_at)
+
+    def ask(self, what):
+        """The user pauses, resumes or stops the job. A queued job is only stopped (it never starts)."""
+        if self.status not in LIVE or (self.status == "queued" and what == "pause"):
+            return False
+        self.control = what
+        self._wake.set()
+        return True
+
+    def checkpoint(self, pause=True, main=True):
+        """Called by the job's own thread wherever it can stop or wait (control.check, every say).
+        main=False: a helper thread of the job (stage_prepare); it waits too, the main thread keeps the books."""
+        if self.control == "stop":
+            raise control.Stopped()
+        if pause and not main:
+            while self.control == "pause":
+                time.sleep(0.5)
+            if self.control == "stop":
+                raise control.Stopped()
+            return
+        if not pause or self.control != "pause" or self.status != "running":
+            return
+        self.status, self.paused_at = "paused", time.time()
+        self.log.append(f"{time.strftime('%H:%M:%S')} 已暂停")
+        while self.control == "pause":
+            self._wake.wait(1.0)
+            self._wake.clear()
+        # the time spent paused is not working time: the elapsed time and the estimate skip it
+        gap = time.time() - self.paused_at
+        self.started += gap
+        if self.step_started:
+            self.step_started += gap
+        if self.clock.end is not None:
+            self.clock.end += gap
+            self.clock.at += gap
+        self.status, self.paused_at = "running", None
+        if self.control == "stop":
+            raise control.Stopped()
+        self.log.append(f"{time.strftime('%H:%M:%S')} 继续处理")
 
     def plan(self, steps):
         self.steps = list(steps)
@@ -49,18 +93,20 @@ class Job:
         self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
         if progress is not None:
             self.progress = progress
+        if control.current() == self.checkpoint:  # only the job's own thread may stop or wait here
+            self.checkpoint()
 
     def to_json(self):
-        out = {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished")}
+        out = {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished", "control")}
         out["log"] = self.log[-30:]
         out["steps"] = [{"key": n, "label": eta.LABELS.get(n, n), "expect": round(e)} for n, e in self.steps]
         out["step"] = self.step
-        if self.status == "running":
-            out["elapsed"] = round(time.time() - self.started)
+        if self.status in ("running", "paused"):
+            out["elapsed"] = round((self.paused_at or time.time()) - self.started)
             rem = self.remaining()
             out["eta"] = None if rem is None else round(rem)
         elif self.status == "queued":
-            ahead = [j for j in _jobs.values() if j.status in ("running", "queued") and j.created < self.created]
+            ahead = [j for j in _jobs.values() if j.status in LIVE and j.created < self.created]
             out["ahead"] = len(ahead)
             # the wait is what the jobs in front still need, as far as they know
             waits = [j.remaining() if j.started else j.clock.plan for j in ahead]
@@ -101,24 +147,40 @@ def _start_worker():
 def _work():
     while True:
         job = _queue.get()
+        if job.control == "stop":  # cancelled while it waited
+            job.status, job.finished = "stopped", time.time()
+            job.say("已取消")
+            continue
         job.status, job.started = "running", time.time()
         if job.kind != "voice-line":
             _mark(job.pid, lambda p: setattr(p, "running", {"kind": job.kind, "at": round(time.time())}))
+        control.bind(job.checkpoint)
         try:
             with storage.LOCK:  # storage.tidy never converts or removes a file a job is reading
                 job.fn(job)
+            control.bind(None)
             job.status, job.progress = "done", 1.0
             job.say("完成")
             if job.learn:
                 eta.learn(job.learn[0], time.time() - job.started, job.learn[1])
             _record_run(job.pid, job.kind)
+        except control.Stopped:
+            # what was finished is saved; the rest is left undone, as after a closed window, but not a failure
+            control.bind(None)
+            job.status = "stopped"
+            job.say("已终止")
+            _mark(job.pid, lambda p: setattr(p, "running", {}))
         except Exception as e:  # surface every failure to the UI
+            control.bind(None)
             job.status, job.error = "error", f"{type(e).__name__}: {e}"
             job.say("处理未完成：" + job.error)
             traceback.print_exc()
             # one line failing is reported in the editor; the home page shows what stopped episode-level work
             err = {"kind": job.kind, "error": job.error, "at": round(time.time())} if job.kind != "voice-line" else None
             _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
+        finally:
+            control.bind(None)
+        job.paused_at = None
         job.finished = time.time()
         try:  # what this run left behind (a failed export's dub.wav, superseded takes…)
             d = layout.find(job.pid)
@@ -146,22 +208,24 @@ def _record_run(pid, kind):
 
 def demo_jobs(spec):
     """For scripts/check.py only: jobs frozen in each state (no thread runs them), so the progress UI
-    is laid out and audited like everything else. spec: 'pid:running,pid:queued'."""
+    is laid out and audited like everything else. spec: 'pid:running,pid:paused,pid:queued'."""
     for item in filter(None, spec.split(",")):
         pid, state = item.split(":")
         job = Job(pid, "auto", None)
         job.plan([(n, eta.expect(n, 24)) for n, _ in AUTO_STEPS])
-        if state == "running":
-            job.status, job.started, job.step, job.progress = "running", time.time() - 3725, 5, 0.47
+        if state in ("running", "paused"):
+            job.status, job.started, job.step, job.progress = state, time.time() - 3725, 5, 0.47
             job.step_started = time.time() - 1500
             job.message = "正在为「Satoru Gojo the Strongest Sorcerer」生成配音（第 173 / 400 句，含 3 个候选版本）…"
+            if state == "paused":
+                job.paused_at = time.time() - 600
         _jobs[job.id] = job
 
 
 def active_for(pid):
     """The episode's running job, else its first queued one (for the progress on the home page)."""
-    live = [j for j in _jobs.values() if j.pid == pid and j.status in ("running", "queued")]
-    live.sort(key=lambda j: (j.status != "running", j.created))
+    live = [j for j in _jobs.values() if j.pid == pid and j.status in LIVE]
+    live.sort(key=lambda j: (j.status == "queued", j.created))
     return live[0].to_json() if live else None
 
 
@@ -244,8 +308,10 @@ def stage_prepare(p: Project, job: Job):
     # Two independent chains run side by side, each about as long as the video: the preview video and
     # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
     state = {"video": 0.0, "error": None}
+    check = functools.partial(control.current(), main=False) if control.current() else None
 
     def video_chain():
+        control.bind(check)
         try:
             if not (p.dir / "video.mp4").exists():
                 media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
@@ -255,15 +321,20 @@ def stage_prepare(p: Project, job: Job):
                 mouth.save(p, mouth.analyze(p.dir / "video.mp4", duration=p.duration,
                                             progress=lambda f: state.update(video=0.3 + 0.7 * f)))
             state["video"] = 1.0
+        except control.Stopped:
+            pass
         except Exception as e:  # reported by the main thread
             state["error"] = e
 
     def separation():
+        control.bind(check)
         try:
             if not media.stem(p.dir, "vocals").exists():
                 from . import separate
                 separate.run(media.stem(p.dir, "audio"), p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: None)
                 models.release()
+        except control.Stopped:
+            models.release()
         except Exception as e:
             state["error"] = e
 
@@ -271,14 +342,18 @@ def stage_prepare(p: Project, job: Job):
     for t in chains:
         t.start()
     t0 = time.time()
-    while any(t.is_alive() for t in chains):
-        # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU
-        sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / (0.75 * max(p.duration, 1)))
-        vid = state["video"]
-        parts = ["人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
-                 "画外音检测" + ("已完成" if vid >= 1 else f" {int(vid * 100)}%")]
-        job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2)
-        chains[0].join(3) if chains[0].is_alive() else chains[1].join(3)
+    try:
+        while any(t.is_alive() for t in chains):
+            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU
+            sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / (0.75 * max(p.duration, 1)))
+            vid = state["video"]
+            parts = ["人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
+                     "画外音检测" + ("已完成" if vid >= 1 else f" {int(vid * 100)}%")]
+            job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2)
+            chains[0].join(1) if chains[0].is_alive() else chains[1].join(1)
+    except control.Stopped:
+        chains[1].join(30)  # the next job must not share the GPU with a separation still winding down
+        raise
     if state["error"]:
         raise state["error"]
     job.say("正在生成试听音频…", 0.92)
@@ -769,7 +844,13 @@ def stage_script(p: Project, job: Job, names=True):
         p = Project.load(p.id)
     todo = [s for s in p.segments if s.src and not s.locked and (s.direction or {}).get("by") != "user" and not songs.is_song(s)]
     job.say(f"正在标注情绪与表达方式，共 {len(todo)} 句…", 0.32)
-    res, summary = script.direct(p, todo, progress=lambda f: job.say(f"正在进行剧本分析… {int(f * 100)}%", 0.32 + 0.66 * f))
+    stopped = None
+    try:
+        res, summary = script.direct(p, todo, progress=lambda f: job.say(f"正在进行剧本分析… {int(f * 100)}%", 0.32 + 0.66 * f))
+    except control.Stopped as e:  # the lines already directed keep their direction
+        if not e.partial:
+            raise
+        (res, summary), stopped = e.partial, e
     stamp = versions.stamp()
 
     def commit(fresh):
@@ -780,9 +861,11 @@ def stage_script(p: Project, job: Job, names=True):
         # a second opinion on songs: the director thought it sung and it sounds melodic
         songs.mark(fresh, {s.id for s in fresh.segments if res.get(s.id, {}).get("sung") and (songs.melodic(s) or 0) >= 0.5})
         fresh.scene = summary
-        if stage_index(fresh.stage) < stage_index("scripted"):
+        if not stopped and stage_index(fresh.stage) < stage_index("scripted"):
             fresh.stage = "scripted"
     update(p.id, commit)
+    if stopped:
+        raise stopped
 
 
 def measure_emotion(p: Project, job, vocals, at=0.0):
@@ -839,7 +922,12 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
         todo_fix = [s for s in todo if s.id in prev]
         res.update(translate.translate_batch(p, todo_fix, rate=rate, fix=prev) if todo_fix else {})
     else:
-        res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.85 * f))
+        try:
+            res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.85 * f))
+        except control.Stopped as e:  # the batches already translated are kept; the rest stays untranslated
+            if e.partial:
+                _commit_translation(p, todo, e.partial, only, partial=True)
+            raise
     # lines that kept some of the original ("Kuroi-san", kana) get one more try with the problem pointed out
     left = {s.id: res[s.id]["tgt"] for s in todo if s.id in res and left_in(p, res[s.id]["tgt"])}
     if left:
@@ -849,8 +937,17 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
             res.update({k: v for k, v in again.items() if v.get("tgt") and not left_in(p, v["tgt"])})
         except Exception:  # the first version stays; the line is flagged below
             pass
-    ids = {s.id for s in todo}
+        except control.Stopped:
+            _commit_translation(p, todo, res, only)
+            raise
+    missing = _commit_translation(p, todo, res, only)
+    if missing:
+        job.say(f"{missing} 句未获得译文，已标记，可单独重新翻译")
 
+
+def _commit_translation(p, todo, res, only, partial=False):
+    """partial: the run was stopped; only the lines it translated change (no "untranslated" flags, no stage)."""
+    ids = {s.id for s in todo if not partial or s.id in res}
     spent = translate.take_usage()
     stamp = versions.stamp()
 
@@ -872,12 +969,10 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
             s.flags = [f for f in s.flags if f != "untranslated"]
         checks.glossary(fresh)
         checks.japanese_left(fresh)
-        if only is None and stage_index(fresh.stage) < stage_index("translated"):
+        if only is None and not partial and stage_index(fresh.stage) < stage_index("translated"):
             fresh.stage = "translated"
         return missing
-    missing = update(p.id, commit)
-    if missing:
-        job.say(f"{missing} 句未获得译文，已标记，可单独重新翻译")
+    return update(p.id, commit)
 
 
 def src_lang(p):
@@ -986,7 +1081,11 @@ def stage_qc(p: Project, job: Job):
     todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original"]
     if todo:
         job.say(f"正在回听校验，共 {len(todo)} 句…", 0.05)
-        res = qc.listen(p, todo, progress=lambda f: job.say(f"正在回听校验… {int(f * 100)}%", 0.05 + 0.9 * f))
+        stopped = None
+        try:
+            res = qc.listen(p, todo, progress=lambda f: job.say(f"正在回听校验… {int(f * 100)}%", 0.05 + 0.9 * f))
+        except control.Stopped as e:
+            res, stopped = e.partial or {}, e
         models.release()
 
         def commit(fresh):
@@ -998,6 +1097,8 @@ def stage_qc(p: Project, job: Job):
                         t.heard, t.wer = heard, w
             mark_misread(fresh)
         update(p.id, commit)
+        if stopped:
+            raise stopped
     measure_takes(Project.load(p.id), job)
 
 
@@ -1074,7 +1175,7 @@ def stage_render(p: Project, job: Job, kind="mkv"):
         (p.dir / "dub.wav").unlink(missing_ok=True)
         shutil.rmtree(tmp, ignore_errors=True)
     # a video downloaded from a link was only a working file: the export holds its picture and original track
-    freed = download.release(Project.load(p.id), busy=lambda pid: any(j.pid == pid and j.status in ("running", "queued") for j in _jobs.values()))
+    freed = download.release(Project.load(p.id), busy=lambda pid: any(j.pid == pid and j.status in LIVE for j in _jobs.values()))
     if freed:
         job.say(f"{job.message}；已删除下载的原视频（{freed / 2 ** 30:.1f} GB），需要时会从原链接重新下载")
 

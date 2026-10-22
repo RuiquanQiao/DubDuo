@@ -212,6 +212,8 @@ details summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .job-step { flex: none; font-weight: 600; color: var(--text); }
 .job-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-eta { flex: none; color: var(--text); }
+.job-ctl { flex: none; display: inline-flex; gap: 4px; align-items: center; }
+.card-job { flex-wrap: nowrap; } .card-job > .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .progress { width: 100%; margin-top: 2px; }
 .card .steps-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
 .card .steps-row .mono { font-size: 11px; flex: none; }

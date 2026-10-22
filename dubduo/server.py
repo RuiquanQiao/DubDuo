@@ -306,7 +306,7 @@ def projects():
             update(x["id"], lambda p, n=stem: setattr(p, "name", n))
             x["name"] = stem
         j = pipeline.active_for(x["id"])
-        x["job"] = j and {k: j.get(k) for k in ("status", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
+        x["job"] = j and {k: j.get(k) for k in ("id", "status", "control", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
         try:
             x.update(pipeline.card(x["id"]))
         except Exception:
@@ -684,6 +684,21 @@ def get_job(jid: str):
     j = pipeline.get_job(jid)
     if not j:
         raise HTTPException(404)
+    return j.to_json()
+
+
+@app.post("/api/jobs/{jid}/{action}")
+def control_job(jid: str, action: str):
+    """暂停 / 继续 / 终止 a running job (a queued one can only be cancelled). It takes effect at the job's next
+    checkpoint: between two batches of lines, or at once while it waits on the language model or ffmpeg."""
+    j = pipeline.get_job(jid)
+    if not j:
+        raise HTTPException(404, "该任务已结束。")
+    what = {"pause": "pause", "resume": "run", "stop": "stop"}.get(action)
+    if not what:
+        raise HTTPException(400, "未知的操作。")
+    if not j.ask(what):
+        raise HTTPException(409, "该任务已结束，或尚未开始、无法暂停。")
     return j.to_json()
 
 

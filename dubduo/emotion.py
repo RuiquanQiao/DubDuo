@@ -280,7 +280,9 @@ def analyze(project, vocals, progress=None):
     scene arcs. Writes seg.emotion and the curves for display (curves.npz). Returns lines measured."""
     segs = [s for s in project.segments if s.dur >= 0.4 and s.src and "song" not in s.flags]
     fr = {}
+    from . import control
     for n, s in enumerate(segs):
+        control.check()
         f = frames(vocals[int(s.start * SR):int(s.end * SR)])
         if f:
             fr[s.id] = f

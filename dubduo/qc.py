@@ -11,7 +11,7 @@ import re
 import numpy as np
 import torch
 
-from . import langs, models
+from . import control, langs, models
 from .media import SR, read_mono
 
 ASR_MODEL = "openai/whisper-small.en"   # MIT, ~1 GB VRAM in fp16
@@ -104,7 +104,11 @@ def listen(project, segs, progress=None, batch=8):
             t = project.take(s)
             out[s.id] = (t.id, text.strip(), round(wer(t.text, text, names, lang), 2) if checkable(t.text, lang) else 0.0)
         if progress:
-            progress(min(i + batch, len(segs)) / len(segs))
+            try:
+                progress(min(i + batch, len(segs)) / len(segs))
+            except control.Stopped as e:
+                e.partial = out
+                raise
     return out
 
 
