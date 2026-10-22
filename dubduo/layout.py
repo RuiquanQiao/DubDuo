@@ -323,6 +323,28 @@ def _merge(src, dst):
 
 # ---------------------------------------------------------------- the move to a data folder (once)
 
+def _adopt_exports(old_folder, log=print):
+    """Exported videos into the 导出 folder of their project. A video no longer at its recorded path (the
+    user moved the export folder's files by hand) is looked for by name in the last export folder."""
+    from .project import update
+    for d in episode_dirs():
+        def fix(p):
+            folder = series_dir(p.series_id) / EXPORTS_NAME
+            for e in p.exports:
+                f = Path(e["path"])
+                if not f.is_file() and (old_folder / f.name).is_file():
+                    f = old_folder / f.name
+                if f.is_file() and not _under(f, folder):
+                    try:
+                        e["path"] = str(_move_file_into(f, folder))
+                    except OSError as err:
+                        log(f"export {f.name} not moved yet: {err}")
+        try:
+            update(d.name, fix)
+        except (OSError, ValueError):
+            continue
+
+
 def migrate(log=print):
     """Move the work kept in <program>\\workspace (and exports in the old export folder) into the data folder.
     The data folder is the export folder the user had chosen, if any (their videos are already there),
@@ -331,6 +353,9 @@ def migrate(log=print):
     cfg = settings.load()
     legacy = [d for d in (paths.LEGACY_PROJECTS, paths.LEGACY_SERIES, paths.LEGACY_LIBRARY, paths.LEGACY_DOWNLOADS)
               if d.is_dir() and any(d.iterdir())]
+    if cfg.get("data_dir") and not legacy:
+        _adopt_exports(Path(cfg.get("export_dir") or paths.data()), log)
+        return
     if not cfg.get("data_dir"):
         root = Path(os.environ.get("DUBDUO_DATA") or (cfg.get("export_dir") if legacy else "") or paths.default_data())
         settings.save({"data_dir": str(root)})
@@ -384,18 +409,7 @@ def migrate(log=print):
             continue
         for x in users:
             update(x["id"], lambda p: setattr(p, "source", _moved(p.source, d, dst)))
-    # exported videos: into the 导出 folder of their project
-    for x in eps:
-        def fix(p):
-            for e in p.exports:
-                f = Path(e["path"])
-                folder = series_dir(p.series_id) / EXPORTS_NAME
-                if f.is_file() and not _under(f, folder):
-                    try:
-                        e["path"] = str(_move_file_into(f, folder))
-                    except OSError as err:
-                        log(f"export {f.name} not moved yet: {err}")
-        update(x["id"], fix)
+    _adopt_exports(Path(cfg.get("export_dir") or root), log)
     for d in (paths.LEGACY_PROJECTS, paths.LEGACY_SERIES, paths.LEGACY_LIBRARY, paths.LEGACY_DOWNLOADS):
         try:
             if d.is_dir() and not any(d.iterdir()):
