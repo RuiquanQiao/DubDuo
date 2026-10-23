@@ -100,7 +100,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       </div>
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
       ${seg.heard && (seg.flags.includes("asr_screen") || !seg.flags.includes("lyrics_cut")
-        ? html`<div class="hint" title="语音识别结果与上下文不符，已更正">语音识别原文：${seg.heard}（${seg.flags.includes("asr_screen") ? "已按画面字幕更正" : "已更正"}）</div>`
+        ? html`<div class="row hint" title="语音识别结果与上下文不符，已更正">语音识别原文：${seg.heard}（${seg.flags.includes("asr_screen") ? "已按画面字幕更正" : "已按上下文更正"}）
+            <button class="btn sm ghost" title="改回语音识别原文" onClick=${() => { setSrc(seg.heard); patchSeg(seg.id, { src: seg.heard }).catch((e) => toast(e.message, true)); }}>还原</button></div>`
         : html`<div class="hint" title="歌曲渐入时，语音识别把台词和歌词识别在了同一句；翻译和配音只使用上方的台词部分">识别原文（含歌词）：${seg.heard}</div>`)}
       ${seg.guess && html`<div class="notice"><span>此句识别结果与上下文不符，可能是「${seg.guess}」（由上下文推断，未经画面字幕核实）。翻译已参考此推断。</span>
         <button class="btn sm" onClick=${() => { setSrc(seg.guess); patchSeg(seg.id, { src: seg.guess }).catch((e) => toast(e.message, true)); }}>采用</button></div>`}

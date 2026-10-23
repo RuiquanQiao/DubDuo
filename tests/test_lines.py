@@ -208,8 +208,14 @@ changed = proofread.apply(p, {"q2": {"ja": "同化はなし！", "basis": "scree
 q2, q4 = p.find("q2"), p.find("q4")
 check(q2.src == "同化はなし！" and q2.heard == "どうかなし" and "asr_screen" in q2.flags and q2.ref == "并没有同化",
       "a line corrected from the picture keeps what was heard and gets the on-screen translation as reference")
-check(q4.src == "天苗はこのまま交戦に連れていく" and q4.guess.startswith("天内") and "asr_guess" in q4.flags and set(changed) == {"q2", "q4"},
-      "a guess from context leaves the Japanese alone and becomes a suggestion")
+check(q4.src.startswith("天内") and q4.heard == "天苗はこのまま交戦に連れていく" and "asr_fixed" in q4.flags and not q4.guess and set(changed) == {"q2", "q4"},
+      "a correction from context is applied, what was heard is kept for 还原")
+# the translator's correction (translate.py "said") goes the same way; spacing or punctuation alone changes nothing
+from dubduo.project import Segment  # noqa: E402
+z = Segment(id="z", start=0, end=1, src="然后我是双飞的硕士")
+check(proofread.correct(z, "然后我是双非的硕士") and z.src == "然后我是双非的硕士" and z.heard == "然后我是双飞的硕士" and "asr_fixed" in z.flags,
+      "双飞 heard, 双非 meant: the original is corrected and what was heard kept")
+check(not proofread.correct(z, "然后我是双非的硕士。"), "a correction that only adds punctuation changes nothing")
 
 # ---- a take far longer than its words is a runaway (a word held as a long shout), whatever the line's length
 nat, slack = tts._expected("who knows!")

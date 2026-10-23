@@ -967,6 +967,8 @@ def _commit_translation(p, todo, res, only, partial=False):
                 continue
             s.tgt, s.note, s.tgt_ver = r["tgt"], r["note"], stamp
             s.flags = [f for f in s.flags if f != "untranslated"]
+            if r.get("said"):  # the translator worked out a misheard word: the original is corrected too
+                proofread.correct(s, r["said"])
         checks.glossary(fresh)
         checks.japanese_left(fresh)
         if only is None and not partial and stage_index(fresh.stage) < stage_index("translated"):

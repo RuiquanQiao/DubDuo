@@ -128,8 +128,10 @@ def glossary(project):
 
 
 def context(project):
+    """Notes for the language model: the series, the episode's own notes and the video's title (a title like
+    「满身debuff的双非硕大厂学长…」 names words that speech recognition mishears, here 双非 heard as 双飞)."""
     s = of(project)
-    parts = [f"Series: {s.name}. {s.context}".strip() if s else "", project.context]
+    parts = [f"Series: {s.name}. {s.context}".strip() if s else "", f"Video title: {project.name}" if project.name else "", project.context]
     return "\n".join(p for p in parts if p)
 
 

@@ -12,8 +12,10 @@ picture (fansubs: Chinese + Japanese), which read both lines exactly.
    first), the bottom of the frame is read (OCR) during each suspicious line.
 3. The language model decides each line with that evidence; verify() keeps what the evidence supports.
    A correction read on screen is applied ("asr_screen", the recognised text kept in seg.heard; the
-   on-screen translation becomes the line's reference). A correction from context alone is only a
-   suggestion (seg.guess, "asr_guess"): the translator sees it, the user can accept it.
+   on-screen translation becomes the line's reference). A correction from context alone is applied too
+   ("asr_fixed", 2026-10-23: the user wants recognition errors put right after the script is read, e.g.
+   「双飞的硕士」 → 「双非的硕士」), with what was heard kept in seg.heard and one click to put it back.
+   The translator corrects lines this step missed the same way (translate.py "said", correct()).
 """
 import json
 import re
@@ -287,8 +289,19 @@ def apply(project: Project, decisions):
                 s.src = ja
                 s.flags = [f for f in s.flags if f != "asr_screen"] + ["asr_screen"]
                 changed.append(s.id)
-        elif ja != s.src and ja != s.guess:
-            s.guess = ja
-            s.flags = [f for f in s.flags if f not in ("asr_low", "asr_guess")] + ["asr_guess"]
+        elif correct(s, ja):
             changed.append(s.id)
     return changed
+
+
+def correct(s, said):
+    """Correct a line's original from context: what was heard stays in s.heard (还原 in the editor puts it
+    back), the line is marked "asr_fixed". Only real changes count, not spacing or punctuation. Returns True
+    when the line changed."""
+    said = re.sub(r"(?<=[^\x00-\x7f])[ 　]+(?=[^\x00-\x7f])", "", said or "").strip()
+    if not said or s.locked or _norm(said) == _norm(s.src):
+        return False
+    s.heard = s.heard or s.src
+    s.src, s.guess = said, ""
+    s.flags = [f for f in s.flags if f not in ("asr_low", "asr_guess", "asr_fixed")] + ["asr_fixed"]
+    return True

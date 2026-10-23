@@ -128,7 +128,10 @@ def _system(project):
         f"If a line is only a gasp/scream/laugh with no words, output it as a short {tgt} equivalent.",
         f"The {src} comes from speech recognition and may contain homophone mistakes"
         + (" (e.g. 樹齢 heard instead of 呪霊 in a sorcery anime)" if ja else "")
-        + ". Translate what the speaker most plausibly SAID given the context, and mention the correction in \"note\".",
+        + ". Translate what the speaker most plausibly SAID given the context (the lines around it, the video title, the "
+        f"series notes). For EVERY line, write in \"said\" the {src} line as the speaker actually said it: copy the original "
+        "character for character and change only the words that were misheard (fillers, stammers, repetitions and word "
+        "order stay exactly as they are; nothing is polished). If a correction is made, mention it in \"note\".",
         "A line may contain two speakers when someone interrupts; translate it as one line anyway.",
         "If you are unsure of the meaning (pun, wordplay), still translate and explain in \"note\".",
         "A line may come with \"acting\" (emotion, delivery, who it is said to) from the voice director. Word and punctuate it so "
@@ -232,7 +235,8 @@ def _translate_batch(project, segs, rate, context_before, progress, chunk, fix, 
             "previous_lines_for_context": prev,
             "lines": _line_block(project, part, rate),
             **({"following_lines_for_context": after} if after else {}),
-            "reply_format": {"lines": [{"id": "…", "tgt": f"the line in {tgt}", "note": "optional short note"}]},
+            "reply_format": {"lines": [{"id": "…", "tgt": f"the line in {tgt}", "note": "optional short note",
+                                        "said": f"the {src} line as actually said (the original, misheard words corrected)"}]},
         }
         if fix:  # a second pass for lines that came back with some of the original left in them
             for r in user["lines"]:
@@ -267,7 +271,8 @@ def _translate_batch(project, segs, rate, context_before, progress, chunk, fix, 
         for item in res.get("lines", []) if isinstance(res, dict) else res:
             if isinstance(item, dict) and item.get("id"):
                 text = item.get("tgt", item.get("en", ""))  # some models keep the old key
-                out[item["id"]] = {"tgt": str(text or "").strip(), "note": str(item.get("note", "")).strip()}
+                out[item["id"]] = {"tgt": str(text or "").strip(), "note": str(item.get("note", "")).strip(),
+                                   "said": str(item.get("said") or "").strip()}
         if progress:
             progress(min(i + chunk, len(segs)) / len(segs))
     if failed and not out:

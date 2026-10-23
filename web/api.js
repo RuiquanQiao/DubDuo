@@ -105,6 +105,7 @@ export const FLAG_LABEL = {
   emo_flat: ["情绪不足", "warn"],
   voice_off: ["音色不像", "warn"],
   asr_screen: ["已按画面字幕校正", "blue"],
+  asr_fixed: ["已按上下文更正", "blue"],
   asr_guess: ["识别存疑", "warn"],
   ja_left: ["译文含原文", "bad"],
   recovered: ["补充识别", "blue"],
@@ -112,7 +113,7 @@ export const FLAG_LABEL = {
   lyrics_cut: ["已去除歌词", "blue"],
 };
 // flags that describe a line rather than a problem with it
-const INFO_FLAGS = new Set(["short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen"]);
+const INFO_FLAGS = new Set(["short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen", "asr_fixed"]);
 export const hasIssue = (s) => s.flags.some((f) => !INFO_FLAGS.has(f));
 
 // script reading (dubduo/script.py)

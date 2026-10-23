@@ -722,6 +722,9 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
         if "src" in changed:
             if s.guess:  # the suggestion was taken (or the user wrote their own): keep what was recognised
                 s.heard, s.guess = s.heard or heard, ""
+            if s.heard and s.src == s.heard and "lyrics_cut" not in s.flags:  # 还原: back to what was heard, no correction left
+                s.heard = ""
+                s.flags = [f for f in s.flags if f not in ("asr_fixed", "asr_screen")]
             s.flags = [f for f in s.flags if f not in ("asr_low", "asr_guess")]
             s.asr_conf = 1.0
         if "direction" in changed:
