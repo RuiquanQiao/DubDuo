@@ -50,6 +50,9 @@ def _tidy_storage():
         time.sleep(15)
         _sync()
         storage.tidy_all(active=_busy)
+        for d in layout.episode_dirs():  # dub tracks that still hold part of the original voice (separate.scale)
+            if not _busy(d.name) and storage.stale_mix(d):
+                pipeline.submit(d.name, "mix", lambda j, pid=d.name: STAGES["mix"](Project.load(pid), j), plan=_plan(Project.load(d.name), "mix", {})[0])
         for d in layout.episode_dirs():  # videos exported before the export folder existed
             if not _busy(d.name):
                 exports.migrate(d)

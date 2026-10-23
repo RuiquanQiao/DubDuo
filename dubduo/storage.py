@@ -69,7 +69,8 @@ def _rescaled(d):
     """Episodes mixed before the dialogue stem was subtracted at its true level (separate.scale, 2026-10-23):
     where the stem had been written quieter, part of the original voice is still in the dub track and in
     the exported video. Measured once; such an episode counts as changed, so the editor offers to rebuild the
-    dub track and the home page shows the export as needing a new one."""
+    dub track and the home page shows the export as needing a new one; the server rebuilds the dub track
+    itself right after (stale_mix)."""
     import json
     import time
 
@@ -80,6 +81,19 @@ def _rescaled(d):
     mixed = json.loads((d / "project.json").read_text(encoding="utf-8")).get("mixed_at", 0)
     if separate.scale(d) > 1.001 and mixed:
         update(d.name, lambda p: setattr(p, "edited_at", time.time()))
+
+
+def stale_mix(d):
+    """The dub track was built before the stem's true level was measured, and the stem had been lowered:
+    it still holds part of the original voice. Rebuilding it takes seconds and changes nothing the user made."""
+    import json
+    c = d / "vocals.scale.json"
+    try:
+        k = json.loads(c.read_text())["scale"]
+        mixed = json.loads((d / "project.json").read_text(encoding="utf-8")).get("mixed_at", 0)
+    except (OSError, ValueError, KeyError):
+        return False
+    return k > 1.001 and 0 < mixed < c.stat().st_mtime and (d / "dub.m4a").exists()
 
 
 def tidy_all(active=lambda pid: False, log=print):
