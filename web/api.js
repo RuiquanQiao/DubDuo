@@ -47,6 +47,21 @@ export const fmtClock = (sec) => {
 const LANG_LABEL = { ja: "日语", zh: "中文", en: "英语", ko: "韩语", yue: "粤语", fr: "法语", de: "德语", es: "西班牙语", it: "意大利语",
   pt: "葡萄牙语", ru: "俄语", th: "泰语", vi: "越南语", id: "印尼语", ar: "阿拉伯语", hi: "印地语", tr: "土耳其语", pl: "波兰语", nl: "荷兰语", uk: "乌克兰语" };
 const WRITTEN = { en: "英文", zh: "中文", ja: "日文", ko: "韩文", ru: "俄文" };
+// An episode's name as shown: episodes added before 2026-10-23 were named with the whole release file name
+// ('【字幕组】咒术回战.Jujutsu.Kaisen.S02E16.BD1080P.x265…'); those show its title, as dubduo/series.py
+// episode_name names new ones. A name the user gave stays as it is; the full name is in the tooltip.
+const RELEASE = /(?:^|[^a-z0-9])(?:\d{3,4}p|x26[45]|hevc|avc|bd-?rip|web-?(?:dl|rip)|aac|flac|10-?bit|bd\d{3,4}p)(?![a-z0-9])/i;
+export function epTitle(name) {
+  if (!name || !RELEASE.test(name)) return name;
+  const tech = /raws|rip|\d{3,4}p|hevc|avc|x26\d|flac|aac|bit|mkv|mp4|字幕|简|繁|双语|^\d+$/i;
+  let t = name.replace(/\.(mkv|mp4|webm|mov|avi|flv|ts|m2ts)$/i, "")
+    .replace(/[\[【(（][^\]】)）]*[\]】)）]/g, " ").replace(/[\[【(（][^\]】)）]*$/, "")
+    .replace(/[Ss]\d{1,2}[ ._-]?[Ee]\d{1,3}.*$|\s-\s*\d{1,3}\b.*$|\s-\s*$/, "")
+    .replace(/[\s._]+/g, " ").trim().replace(/^[\s_-]+|[\s_-]+$/g, "");
+  if (t.length < 2) t = ([...name.matchAll(/[\[【(（]([^\]】)）]+)/g)].map((m) => m[1].trim()).find((p) => p.length >= 2 && !tech.test(p))) || "";
+  return t || name;
+}
+
 export const langLabel = (c) => (c === "auto" ? "自动识别" : LANG_LABEL[c] || c || "");
 // as text: 英文台词, 日文原文, 法语台词 …
 export const langText = (c) => (c === "auto" || !c ? "原文" : WRITTEN[c] || LANG_LABEL[c] || c);

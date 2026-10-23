@@ -214,7 +214,7 @@ def probe(path: str):
         guess = next((x["series_id"] for x in list_projects() if x["series_id"] and Path(x["source"]).parent == p.parent), "")
     stem = re.sub(r" \[[\w-]+\]$", "", p.stem) if download.owns(p) else p.stem  # downloads are named "<title> [<site id>]"
     return info | {"sidecars": sidecars, "sidecar_langs": langs, "series_guess": guess, "episode_guess": series_mod.guess_episode(p),
-                   "title_guess": series_mod.title_from(stem), "name_guess": stem}
+                   "title_guess": series_mod.title_from(stem), "name_guess": series_mod.episode_name(stem)}
 
 
 # ------------------------------------------------------------------ videos from a link (download.py)
@@ -1095,11 +1095,13 @@ def delete_voice(sid: str, vid: str):
 
 class _UI(StaticFiles):
     """UI files must never be served from the WebView cache: after the exe is updated in place
-    (post-commit fast sync) a cached app.js would keep running the old version."""
+    (post-commit fast sync) a cached app.js would keep running the old version. The fonts never change
+    in place (scripts/fetch_fonts.py), so they are kept: 10 MB need not be checked on every start."""
 
-    def file_response(self, *args, **kwargs):
-        r = super().file_response(*args, **kwargs)
-        r.headers["Cache-Control"] = "no-cache"
+    def file_response(self, full_path, *args, **kwargs):
+        r = super().file_response(full_path, *args, **kwargs)
+        fonts = str(full_path).endswith(".woff2")
+        r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if fonts else "no-cache"
         return r
 
 

@@ -102,7 +102,7 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
               style=${{ left: l + "px", width: Math.max(r - l, 3) + "px", top: "32px", background: (c ? c.color : "#555") + "55", borderColor: c ? c.color : "#555" }}
               onMouseDown=${(e) => { e.stopPropagation(); onSelect(s.id); onSeek(s.start - 0.2); }}>
             <div class="h l" onMouseDown=${(e) => { e.stopPropagation(); setDrag({ id: s.id, kind: "l", x0: e.clientX }); }}></div>
-            ${s.src}
+            <span class="srctext">${s.src}</span>
             <div class="h r" onMouseDown=${(e) => { e.stopPropagation(); setDrag({ id: s.id, kind: "r", x0: e.clientX }); }}></div>
           </div>`;
         })}

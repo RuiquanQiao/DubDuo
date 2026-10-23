@@ -25,7 +25,7 @@ function App() {
   return html`
     <div class="top">
       <div class="logo" onClick=${() => (location.hash = "")}><${Logo}/> DubDuo</div>
-      <div class="crumb">${!pid ? html`保留原声的 AI 配音工作室` : crumb ? html`/ <a href="#" title="返回项目列表">${crumb.project}</a> / <b>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
+      <div class="crumb">${!pid ? html`保留原声的 AI 配音工作室` : crumb ? html`/ <a href="#" title="返回项目列表">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
       <div class="grow"></div>
       <${SystemBadge}/>
       <button class="btn ghost" onClick=${() => setShowSettings(true)}>设置</button>

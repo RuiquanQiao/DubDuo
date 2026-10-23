@@ -1,6 +1,6 @@
 // Episode editor: layout, line list, playback, timeline, stage bar.
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
-import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText } from "./api.js";
+import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText, epTitle } from "./api.js";
 import { Timeline } from "./timeline.js";
 import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport } from "./ui.js";
 import { Inspector } from "./inspector.js";
@@ -36,7 +36,7 @@ export function useProject(pid) {
 export function Editor({ pid }) {
   const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
   const [exporting, setExporting] = useState(false);
-  useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", episode: p.episode, name: p.name }); }, [p?.name, p?.episode, series?.name]);
+  useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
   const [sel, setSel] = useState(null);
   const [listen, setListen] = useState("dub"); // dub | orig
@@ -214,9 +214,9 @@ export function Editor({ pid }) {
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
-    ${(subs === "both" || subs === "src") && html`<span class=${subs === "both" ? "ja" : ""}>${playing.src}</span>`}</div>`;
+    ${(subs === "both" || subs === "src") && html`<span class=${"srctext" + (subs === "both" ? " ja" : "")}>${playing.src}</span>`}</div>`;
 
-  return html`<div class="editor" ref=${editorRef} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
+  return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
     <div class="stagebar">
       ${STAGES.map(([st, label, stage], i) => {
         // projects from before script reading went straight past it
@@ -396,7 +396,7 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
     <div class="n">${n}</div>
     <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ color: c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
     <div>
-      <div class="src">${s.src || html`<span class="faint">无识别结果</span>`}</div>
+      <div class="src srctext">${s.src || html`<span class="faint">无识别结果</span>`}</div>
       <div class=${"tgt" + (s.tgt ? "" : " empty")}>${s.flags.includes("song") ? html`<span class="faint">歌词 · 保留原唱</span>` : kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
       <div class="meta">
         ${issues[0] && html`<span class="pill ${issues[0][1]}">${issues[0][0]}</span>`}

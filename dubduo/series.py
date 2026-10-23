@@ -150,6 +150,16 @@ def add_to_cast(sid, names):
         s.save()
 
 
+# a release file name rather than a title: fansub brackets with codec, resolution or source tags
+RELEASE = re.compile(r"\b(?:\d{3,4}p|x26[45]|hevc|avc|bd-?rip|web-?(?:dl|rip)|bdrip|aac|flac|10-?bit|bd\d{3,4}p)\b", re.I)
+
+
+def episode_name(stem):
+    """The name an episode starts with: the title in a release file name ('[Group] Show - 05 [1080p HEVC]'
+    → 'Show'), else the file name as it is. web/api.js epTitle shows older episodes the same way."""
+    return title_from(stem) if RELEASE.search(stem) else stem
+
+
 def guess_episode(path):
     """'…S02E05…' → 'S02E05', '… - 87 (BDRip…' → 'E87'."""
     import re

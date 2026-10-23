@@ -1,6 +1,6 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
+import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
 import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu } from "./ui.js";
 
@@ -84,7 +84,7 @@ export function cardState(p) {
 
 // Deleting an episode, from its card's menu or from 项目设置: asks first. Returns whether it was deleted.
 async function deleteEpisode(e) {
-  if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${e.name}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return false;
+  if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${epTitle(e.name)}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return false;
   try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); return true; }
   catch (err) { toast(err.message, true); return false; }
 }
@@ -126,9 +126,10 @@ export function SetupCheck({ openSettings }) {
     [s.gpu.cuda, "显卡", s.recommend.text],
     [s.llm_ok === true, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次连接测试未通过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>打开设置</a>` : html`尚未配置。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>打开设置</a>，选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。`],
   ];
-  if (items.every((i) => i[0])) return null;
+  const todo = items.filter((i) => !i[0]);
+  if (!todo.length) return null;
   return html`<div class="box setup"><h4>使用前检查</h4>
-    ${items.map(([ok, name, text]) => html`<div class="row"><span class=${"pill " + (ok ? "ok" : "warn")}>${ok ? "✓" : "!"} ${name}</span><span class="hint">${text}</span></div>`)}
+    ${todo.map(([, name, text]) => html`<div class="row"><span class="pill warn">${name}</span><span class="hint grow">${text}</span></div>`)}
   </div>`;
 }
 
@@ -190,7 +191,7 @@ export function Home({ openSettings }) {
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
     return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
       onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, p }); }}>
-      <div class="title" title=${(p.episode ? p.episode + " " : "") + p.name}>${p.episode && html`<span class="ep">${p.episode}</span>`}${p.name}</div>
+      <div class="title" title=${(p.episode ? p.episode + " " : "") + p.name}>${p.episode && html`<span class="ep">${p.episode}</span>`}${epTitle(p.name)}</div>
       <div class="dim mono">${fmtLen(p.duration)}　${p.lines} 句台词${p.size ? `　${fmtSize(p.size)}` : ""}</div>
       ${p.steps && html`<div class="steps-row">
         <div class="steps" role="img" aria-label="处理步骤">${p.steps.map((s) => html`<i
@@ -210,7 +211,7 @@ export function Home({ openSettings }) {
       ${(p.issues > 0 || p.source_missing || old) && html`<div class="row">
         ${p.issues > 0 && html`<span class="pill warn" title="有问题标记的台词，打开本集后可用「待处理」筛选">${p.issues} 句待处理</span>`}
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
-        ${old && html`<span class="pill warn" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
+        ${old && html`<span class="pill" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
       ${p.created && html`<div class="card-foot"><div class="faint card-dates mono"><div>添加于 ${fmtWhen(p.created)}</div>${p.updated && p.updated - p.created > 60 && html`<div>更新于 ${fmtWhen(p.updated)}</div>`}</div>
         ${p.exports?.length > 0 && native() && html`<button class="btn sm ghost" title=${"在资源管理器中显示导出的视频：" + p.exports[0].path}
           onClick=${(e) => { e.stopPropagation(); revealExport(p.exports[0]); }}>导出的视频</button>`}</div>`}
@@ -235,12 +236,11 @@ export function Home({ openSettings }) {
     ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并输入作品名称，然后在项目中添加一集即可开始。</div>`}
     ${series.map((s) => html`<div class="series">
       <div class="series-head">
-        <h2>${s.name}</h2>
-        <span class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</span>
-        <div class="grow"></div>
-        <button class="btn sm" onClick=${() => setManaging(s.id)}>项目设置</button>
+        <div class="grow"><h2>${s.name}</h2>
+          <div class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</div></div>
+        <button class="btn" onClick=${() => setManaging(s.id)}>项目设置</button>
       </div>
-      <div class="cards" style="margin-top:10px">
+      <div class="cards">
         ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
         <div class="card new" onClick=${() => setAdding(s.id)}><div style="font-size:20px">＋</div>添加一集</div>
       </div>
@@ -347,7 +347,7 @@ export function SeriesPanel({ sid, onClose }) {
 
         <div class="section-title">各集</div>
         <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
-        <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose}>${e.episode && `${e.episode}　`}${e.name}</a>
+        <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose} title=${e.name}>${e.episode && `${e.episode}　`}${epTitle(e.name)}</a>
           <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
           <button class="btn sm ghost" onClick=${async () => { if (await deleteEpisode(e)) setS(await api.get(`/api/series/${sid}`)); }}>删除</button></div>`)}</div>
       </div>

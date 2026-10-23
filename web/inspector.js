@@ -96,7 +96,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="margin-top:4px" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>确认为 ${c ? c.name : "此角色"}</button>`}
         </label>
         <label class="field grow" title="识别有误时可直接修改">${langText(p.src_lang)}原文
-          <input type="text" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
+          <input type="text" class="srctext" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}/></label>
       </div>
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
       ${seg.heard && (seg.flags.includes("asr_screen") || !seg.flags.includes("lyrics_cut")
@@ -242,7 +242,8 @@ export function Direction({ p, seg, patchSeg, arousal }) {
     </div>
     <div class="row">
       <label class="field" style="flex:1 1 240px">对象<input type="text" value=${to} onInput=${(e) => setTo(e.target.value)} onBlur=${() => to !== (d.to || "") && set({ to })}/></label>
-      <label class="field" style="flex:2 1 300px">表演说明<input type="text" value=${note} placeholder="例：强忍怒气，压低声音" onInput=${(e) => setNote(e.target.value)} onBlur=${() => note !== (d.note || "") && set({ note })}/></label>
+      <label class="field" style="flex:2 1 300px">表演说明<textarea class="autogrow" rows="1" value=${note} placeholder="例：强忍怒气，压低声音"
+        onInput=${(e) => setNote(e.target.value)} onBlur=${() => note !== (d.note || "") && set({ note })}></textarea></label>
     </div>
     ${d.speaker_hint && html`<div class="hint" style="color:var(--warn)">根据台词内容，此句可能由「${d.speaker_hint}」说出。说话人未作更改。</div>`}
     <div class="hint">翻译按此处的情绪与表达方式选择措辞和标点，修改后需重新翻译。配音的情绪主要取自本句原声，可在「情绪参考」中改用其他台词。</div>
