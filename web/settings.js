@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { fmtSize } from "./home.js";
-import { toast, html, Wait, native } from "./ui.js";
+import { toast, html, Wait, native, ask, Select } from "./ui.js";
 
 // ======================================================================= Storage
 
@@ -23,7 +23,7 @@ function Storage() {
     setBusy(false);
   };
   const del = async (m) => {
-    if (!confirm(`删除模型 ${m.id}（${fmtSize(m.size)}）？${m.use === "optional" ? "之后在设置中选用时会重新下载。" : ""}`)) return;
+    if (!(await ask(`删除模型 ${m.id}（${fmtSize(m.size)}）？${m.use === "optional" ? "之后在设置中选用时会重新下载。" : ""}`, { ok: "删除", danger: true }))) return;
     try { const r = await api.del(`/api/models/${m.id}`); toast(`已释放 ${fmtSize(r.freed)}`); load(); } catch (e) { toast(e.message, true); }
   };
   return html`
@@ -94,19 +94,19 @@ export function Settings({ onClose }) {
         ${test === "…" ? html`<${Wait} kind="test_llm" label="正在测试连接"/>` : test && html`<div class="path" style="white-space:pre-wrap">${test}</div>`}
         <div class="section-title">配音模型</div>
         <label class="field">声音克隆模型
-          <select value=${s.tts.model} onChange=${(e) => upd("tts.model", e.target.value)}>
+          <${Select} value=${s.tts.model} onChange=${(e) => upd("tts.model", e.target.value)}>
             ${Object.entries(d.tts_models).map(([k, v]) => html`<option value=${k}>${v}${rec && rec.tts === k ? "（推荐）" : ""}</option>`)}
-          </select></label>
+          <//></label>
         ${rec && html`<div class="hint">${rec.text}</div>`}
         <div class="section-title">语音识别</div>
         <label class="field">日语识别模型<input type="text" class="mono" value=${s.asr.model} onInput=${(e) => upd("asr.model", e.target.value)}/></label>
         <div class="field-help">日语视频默认使用 litagin/anime-whisper。该模型以动画与游戏台词训练，识别喊叫、喘息和口癖的准确率高于通用 Whisper。其他语言使用 openai/whisper-large-v3-turbo（约 1.6 GB，首次使用时下载），支持约 100 种语言，并在原声语言设为「自动识别」时判断视频的语言。</div>
         <div class="section-title">模型下载源</div>
         <label class="field">下载源
-          <select value=${s.hf_endpoint} onChange=${(e) => upd("hf_endpoint", e.target.value)}>
+          <${Select} value=${s.hf_endpoint} onChange=${(e) => upd("hf_endpoint", e.target.value)}>
             <option value="">Hugging Face 官方</option>
             <option value="https://hf-mirror.com">hf-mirror.com（国内镜像）</option>
-          </select></label>
+          <//></label>
         <div class="field-help">模型在首次使用时自动下载，共约 10 GB。更改后需重启 DubDuo。</div>
         <div class="section-title">数据文件夹</div>
         <div class="row">

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -84,7 +84,7 @@ export function cardState(p) {
 
 // Deleting an episode, from its card's menu or from 项目设置: asks first. Returns whether it was deleted.
 async function deleteEpisode(e) {
-  if (!confirm(`删除「${e.episode ? e.episode + " " : ""}${epTitle(e.name)}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`)) return false;
+  if (!(await ask(`删除「${e.episode ? e.episode + " " : ""}${epTitle(e.name)}」？台词、译文和配音将被移除${e.size ? `，释放 ${fmtSize(e.size)}` : ""}，此操作无法撤销。原视频、导出的视频与声音库不受影响。`, { ok: "删除", danger: true }))) return false;
   try { await api.del(`/api/projects/${encodeURIComponent(e.id)}`); toast("已删除"); return true; }
   catch (err) { toast(err.message, true); return false; }
 }
@@ -277,11 +277,11 @@ export function SeriesPanel({ sid, onClose }) {
   };
   const voice = async (v, act) => {
     if (act === "play") return new Audio(`/api/series/${sid}/voices/${v.id}/sample?t=${Date.now()}`).play();
-    if (act === "del" && confirm(`从声音库删除「${v.name}」？已生成的配音不受影响。`)) {
+    if (act === "del" && await ask(`从声音库删除「${v.name}」？已生成的配音不受影响。`, { ok: "删除", danger: true })) {
       await api.del(`/api/series/${sid}/voices/${v.id}`); setS(await api.get(`/api/series/${sid}`));
     }
     if (act === "rename") {
-      const name = prompt("新名称", v.name);
+      const name = await askText("新名称", v.name, { ok: "重命名" });
       if (name) { await api.patch(`/api/series/${sid}/voices/${v.id}`, { name }); setS(await api.get(`/api/series/${sid}`)); }
     }
   };
@@ -294,14 +294,14 @@ export function SeriesPanel({ sid, onClose }) {
         </div>
         <div class="row">
           <label class="field" title="新添加的集默认采用此设置，添加时可逐集更改。">原声语言
-            <select value=${s.src_lang || "auto"} onChange=${(e) => upd("src_lang", e.target.value)}>
-              ${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+            <${Select} value=${s.src_lang || "auto"} onChange=${(e) => upd("src_lang", e.target.value)}>
+              ${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
           <label class="field" title="新添加的集默认采用此设置，添加时可逐集更改。">配音语言
-            <select value=${s.tgt_lang || "en"} onChange=${(e) => upd("tgt_lang", e.target.value)}>
-              ${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+            <${Select} value=${s.tgt_lang || "en"} onChange=${(e) => upd("tgt_lang", e.target.value)}>
+              ${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
           <label class="field" title="仅用于日语视频。新添加的集默认采用此设置。译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：译文中保留 -san、-kun 等后缀。">日语敬称
-            <select value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
-              <option value="adapt">译为${langText(s.tgt_lang || "en")}称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option></select></label>
+            <${Select} value=${s.honorifics} onChange=${(e) => upd("honorifics", e.target.value)}>
+              <option value="adapt">译为${langText(s.tgt_lang || "en")}称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option><//></label>
         </div>
         <div class="field-help">原声语言设为「自动识别」时，从台词的声音判断视频的语言。</div>
         <label class="field">背景说明
@@ -353,8 +353,8 @@ export function SeriesPanel({ sid, onClose }) {
       </div>
       <footer>
         ${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {
-          const ask = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
-          if (confirm(ask)) { await api.del(`/api/series/${sid}`); onClose(); }
+          const msg = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
+          if (await ask(msg, { ok: s.episodes.length ? "拆分项目" : "删除项目", danger: true })) { await api.del(`/api/series/${sid}`); onClose(); }
         }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}
         <div class="grow"></div>
         <button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
@@ -530,10 +530,10 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="section-title">语言</div>
           <div class="row">
             <label class="field grow">原声语言
-              <select value=${f.src_lang} onChange=${setLang("src_lang")}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+              <${Select} value=${f.src_lang} onChange=${setLang("src_lang")}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
             <span style="align-self:flex-end;padding-bottom:6px">→</span>
             <label class="field grow">配音语言
-              <select value=${f.tgt_lang} onChange=${setLang("tgt_lang")}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+              <${Select} value=${f.tgt_lang} onChange=${setLang("tgt_lang")}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
           </div>
           <div class="field-help">${f.src_lang === "auto" ? "识别台词时从声音判断视频的语言，识别完成后可在本集概览中查看和更改。" : `台词按${langLabel(f.src_lang)}识别。`}配音语言可选 ${DUB_LANGS.length} 种，即配音模型支持的全部语言。</div>
           <div class="section-title">配音范围</div>
@@ -541,22 +541,22 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${est && !est.measured ? "（按 6 GB 显卡估算，处理过一集后按本机实际速度估算）" : "（按本机此前的处理速度估算）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
           <div class="row">
             <label class="field grow">原声音轨
-              <select value=${f.audio_stream} onChange=${(e) => setF({ ...f, audio_stream: Number(e.target.value) })}>
+              <${Select} value=${f.audio_stream} onChange=${(e) => setF({ ...f, audio_stream: Number(e.target.value) })}>
                 ${info.audio.map((a, i) => html`<option value=${i}>#${i} ${a.codec_name} ${(a.tags || {}).language || ""} ${(a.tags || {}).title || ""}</option>`)}
-              </select></label>
+              <//></label>
           </div>
           <div class="section-title">字幕（可选）</div>
           <label class="field">原文台词字幕
-            <select value=${f.sub_ja} onChange=${set("sub_ja")}>
+            <${Select} value=${f.sub_ja} onChange=${set("sub_ja")}>
               <option value="">不使用（语音识别）</option>
               ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
-            </select></label>
+            <//></label>
           <div class="field-help">${f.sub_ja ? "台词直接取自字幕，不经语音识别。" : "未提供字幕时使用语音识别；与上下文不符的句子会自动对照画面中的字幕（如有）校正。"}</div>
           <label class="field">参考译文
-            <select value=${f.ref} onChange=${set("ref")}>
+            <${Select} value=${f.ref} onChange=${set("ref")}>
               <option value="">不使用</option>
               ${subSources(info).map((s) => html`<option value=${s.key}>${s.label}</option>`)}
-            </select></label>
+            <//></label>
           <div class="field-help">${((subSources(info).find((s) => s.key === f.ref) || {}).langs || [])[0] === f.tgt_lang
             ? `${langText(f.tgt_lang)}字幕将直接用作配音台词，仅在与原句时长相差较大时调整措辞。`
             : "用于理解语义和统一译名。带角色名的 ASS 字幕还可直接确定说话人。"}</div>
@@ -567,11 +567,11 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           </div>
           <div class="field-help">项目的背景说明会自动提供给模型，此处只需补充本集的情况。</div>
           <label class="field">用途
-            <select value=${f.purpose} onChange=${set("purpose")}>
+            <${Select} value=${f.purpose} onChange=${set("purpose")}>
               <option value="private">个人观看与学习</option>
               <option value="own">本人原创内容或本人声音</option>
               <option value="licensed">已获版权方及配音演员授权</option>
-            </select></label>
+            <//></label>
           <div class="field-help">仅记录在本集中，供日后查阅。配音中会嵌入人耳不可闻的 AI 水印（可在设置中关闭）。公开发布克隆声音前，请确认已获授权。</div>`}
       </div>
       <footer>

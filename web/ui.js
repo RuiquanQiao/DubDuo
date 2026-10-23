@@ -1,5 +1,5 @@
 // Shared bits: html, toast, stage names, the native bridge, job timing and the progress bar.
-import { h } from "preact";
+import { h, render, toChildArray } from "preact";
 import htm from "htm";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, fmtSpan, fmtClock } from "./api.js";
@@ -108,10 +108,10 @@ export function Wait({ kind, label, n = 1 }) {
 export function JobControls({ job, onChange }) {
   const [sent, setSent] = useState("");
   useEffect(() => setSent(""), [job.status, job.control]);
-  const ask = async (e, action) => {
+  const send = async (e, action) => {
     e.stopPropagation();
-    if (action === "stop" && !confirm(job.status === "queued" ? "取消这项排队中的处理？"
-      : "终止当前处理？已完成的台词保留，未完成的部分可稍后用「继续处理」补全。")) return;
+    if (action === "stop" && !(await ask(job.status === "queued" ? "取消这项排队中的处理？"
+      : "终止当前处理？已完成的台词保留，未完成的部分可稍后用「继续处理」补全。", job.status === "queued" ? { ok: "取消处理", no: "保留" } : { ok: "终止", no: "继续处理", danger: true }))) return;
     setSent(action);
     try { await api.post(`/api/jobs/${job.id}/${action}`); onChange && onChange(); }
     catch (err) { setSent(""); toast(err.message, true); }
@@ -119,13 +119,13 @@ export function JobControls({ job, onChange }) {
   const stopping = job.control === "stop" || sent === "stop";
   const pausing = job.status === "running" && (job.control === "pause" || sent === "pause");
   if (stopping) return html`<span class="job-ctl faint">正在终止…</span>`;
-  if (job.status === "queued") return html`<span class="job-ctl"><button class="btn sm ghost" onClick=${(e) => ask(e, "stop")}>取消</button></span>`;
+  if (job.status === "queued") return html`<span class="job-ctl"><button class="btn sm ghost" onClick=${(e) => send(e, "stop")}>取消</button></span>`;
   return html`<span class="job-ctl">
     ${job.status === "paused"
-      ? html`<button class="btn sm" disabled=${sent === "resume"} onClick=${(e) => ask(e, "resume")}>继续</button>`
+      ? html`<button class="btn sm" disabled=${sent === "resume"} onClick=${(e) => send(e, "resume")}>继续</button>`
       : html`<button class="btn sm" disabled=${pausing} title="在当前这批台词完成后暂停；暂停期间可照常编辑"
-          onClick=${(e) => ask(e, "pause")}>${pausing ? "暂停中…" : "暂停"}</button>`}
-    <button class="btn sm danger" title="已完成的台词保留，未完成的部分可稍后继续处理" onClick=${(e) => ask(e, "stop")}>终止</button></span>`;
+          onClick=${(e) => send(e, "pause")}>${pausing ? "暂停中…" : "暂停"}</button>`}
+    <button class="btn sm danger" title="已完成的台词保留，未完成的部分可稍后继续处理" onClick=${(e) => send(e, "stop")}>终止</button></span>`;
 }
 
 export function JobBar({ job, onChange }) {
@@ -207,3 +207,224 @@ export const takeStale = (s) => {
   const t = s.takes.find((t) => t.id === s.take_id);
   return !!t && ((t.speaker && t.speaker !== s.speaker) || (!!s.tgt && t.text.trim() !== s.tgt.trim()));
 };
+
+// ======================================================================= controls drawn by DubDuo
+// The window's own <select> list, confirm() / prompt() boxes, colour picker and tooltips are drawn by the
+// system and look like it. These replace them in the app's palette and type.
+
+// renders its children at the end of <body>: a popup is not cut off by a scrolling box, and clicks in it do
+// not reach the <label> or dialog the opener sits in
+function Layer({ children }) {
+  const host = useRef(null);
+  if (!host.current) { host.current = document.createElement("div"); host.current.className = "layer"; }
+  useLayoutEffect(() => { document.body.appendChild(host.current); const el = host.current; return () => { render(null, el); el.remove(); }; }, []);
+  useLayoutEffect(() => { render(children, host.current); });
+  return null;
+}
+
+// closes a popup on a press outside `refs`, Esc, scrolling outside it, resizing or leaving the window
+function useDismiss(open, refs, onClose) {
+  useEffect(() => {
+    if (!open) return;
+    const inside = (t) => refs.some((r) => r.current && r.current.contains(t));
+    const away = (e) => !inside(e.target) && onClose();
+    const key = (e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    addEventListener("mousedown", away, true); addEventListener("scroll", away, true); addEventListener("keydown", key, true);
+    addEventListener("resize", onClose); addEventListener("blur", onClose);
+    return () => {
+      removeEventListener("mousedown", away, true); removeEventListener("scroll", away, true); removeEventListener("keydown", key, true);
+      removeEventListener("resize", onClose); removeEventListener("blur", onClose);
+    };
+  }, [open]);
+}
+
+// where a popup goes: under its opener (over it when there is more room above), at least as wide as it
+function place(anchor, box) {
+  const a = anchor.getBoundingClientRect(), h = box.scrollHeight;
+  const below = innerHeight - a.bottom - 8, above = a.top - 8;
+  const up = h > below && above > below;
+  const room = Math.max(120, Math.min(up ? above : below, 360));
+  const w = Math.max(a.width, box.offsetWidth), tall = Math.min(h, room);
+  const edge = (v) => Math.max(4, Math.min(v, innerHeight - tall - 4)); // an opener half out of view still gets a whole popup
+  return { left: Math.max(4, Math.min(a.left, innerWidth - w - 4)) + "px", minWidth: a.width + "px", maxHeight: room + "px",
+    [up ? "bottom" : "top"]: edge(up ? innerHeight - a.top + 4 : a.bottom + 4) + "px" };
+}
+
+const textOf = (c) => Array.isArray(c) ? c.map(textOf).join("") : c == null || typeof c === "boolean" ? "" : typeof c === "object" ? textOf(c.props && c.props.children) : String(c);
+
+// A drop-down list. Written like a <select>: <${Select} value=… onChange=${(e) => …e.target.value}> with
+// <option value=…> children. ↑ ↓ Home End move, Enter or Space picks, a letter jumps, Esc closes.
+export function Select({ value, onChange, children, class: cls, disabled, title, style }) {
+  const opts = toChildArray(children).filter((c) => c && c.type === "option")
+    .map((c) => ({ value: String(c.props.value ?? textOf(c.props.children)), label: textOf(c.props.children), disabled: !!c.props.disabled }));
+  const [own, setOwn] = useState(null); // the choice of a list nobody controls (no value given)
+  const cur = value === undefined ? (own ?? opts[0]?.value) : String(value);
+  const at = opts.findIndex((o) => o.value === cur);
+  const [open, setOpen] = useState(false);
+  const [act, setAct] = useState(-1);
+  const [pos, setPos] = useState(null);
+  const btn = useRef(null), list = useRef(null);
+  const close = () => { setOpen(false); setPos(null); };
+  useDismiss(open, [btn, list], close);
+  useLayoutEffect(() => { if (open && list.current) setPos(place(btn.current, list.current)); }, [open]);
+  useLayoutEffect(() => { open && pos && list.current?.children[act]?.scrollIntoView({ block: "nearest" }); }, [act, !!pos]);
+  const show = () => { if (disabled) return; setAct(at >= 0 ? at : opts.findIndex((o) => !o.disabled)); setOpen(true); };
+  const pick = (i) => {
+    const o = opts[i];
+    if (!o || o.disabled) return;
+    close();
+    if (o.value === cur) return;
+    if (value === undefined) setOwn(o.value);
+    onChange && onChange({ target: { value: o.value }, currentTarget: { value: o.value } });
+  };
+  const step = (from, d) => { for (let i = from + d; i >= 0 && i < opts.length; i += d) if (!opts[i].disabled) return i; return from; };
+  const key = (e) => {
+    if (e.key === "Tab") { open && close(); return; }
+    if (e.key === "Escape" && !open) return;
+    e.stopPropagation(); // the editor's shortcuts (↑ ↓, number keys) do not act while a list has the focus
+    if (!open) { if (["ArrowDown", "ArrowUp", "Enter", " ", "F4"].includes(e.key)) { e.preventDefault(); show(); } return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setAct(step(act, e.key === "ArrowDown" ? 1 : -1)); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); setAct(e.key === "Home" ? step(-1, 1) : step(opts.length, -1)); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(act); }
+    else if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key.length === 1) {
+      const k = e.key.toLowerCase(), n = opts.length;
+      for (let j = 1; j <= n; j++) { const i = (act + j) % n; if (!opts[i].disabled && opts[i].label.trim().toLowerCase().startsWith(k)) { setAct(i); break; } }
+    }
+  };
+  return html`<button type="button" ref=${btn} class=${"select" + (cls ? " " + cls : "") + (open ? " open" : "")} style=${style} disabled=${disabled}
+      title=${title} role="combobox" aria-expanded=${open} onClick=${() => (open ? close() : show())} onKeyDown=${key}>
+    <span class="select-box">${opts.map((o, i) => html`<span class=${"select-opt" + (i === at ? " cur" : "")}>${o.label}</span>`)}
+      ${at < 0 && html`<span class="select-opt cur">—</span>`}</span>
+    <svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.8 5 6.8 8 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    ${open && html`<${Layer}><div ref=${list} class="select-list" role="listbox" style=${{ ...(pos || {}), visibility: pos ? "visible" : "hidden" }}
+        onMouseDown=${(e) => e.preventDefault()}>
+      ${opts.map((o, i) => html`<div role="option" aria-selected=${i === at} aria-disabled=${o.disabled}
+          class=${"select-item" + (i === act ? " act" : "") + (i === at ? " cur" : "") + (o.disabled ? " off" : "")} title=${o.label.length > 40 ? o.label : null}
+          onMouseMove=${() => i !== act && !o.disabled && setAct(i)} onClick=${() => pick(i)}>
+        <svg class="tick" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6 9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>${o.label}</span></div>`)}</div><//>`}
+  </button>`;
+}
+
+// A number box with − / ＋ steps drawn in the app's style (the system's spin arrows are tiny and grey).
+// Typing and ↑ ↓ in the box work as before. onChange gets {target: {value}}.
+export function NumberField({ value, step = 1, min, max, onChange, style, title }) {
+  const dp = (String(step).split(".")[1] || "").length;
+  const nudge = (d) => {
+    let v = Math.round(((Number(value) || 0) + d * step) * 10 ** dp) / 10 ** dp;
+    if (min != null) v = Math.max(Number(min), v);
+    if (max != null) v = Math.min(Number(max), v);
+    onChange({ target: { value: v.toFixed(dp) } });
+  };
+  return html`<span class="num" style=${style} title=${title}>
+    <input type="number" step=${step} min=${min} max=${max} value=${value} onChange=${onChange}/>
+    <button type="button" tabindex="-1" title="减小" onClick=${() => nudge(-1)}>−</button>
+    <button type="button" tabindex="-1" title="增大" onClick=${() => nudge(1)}>＋</button></span>`;
+}
+
+// A colour well: the character colours to pick from, any colour as #rrggbb, or the full picker.
+export const SWATCHES = ["#e8590c", "#f08c00", "#fab005", "#74b816", "#2f9e44", "#0ca678", "#1098ad", "#1c7ed6",
+  "#4263eb", "#7048e8", "#ae3ec9", "#d6336c", "#e03131", "#868e96"];
+export function ColorField({ value, onChange, title = "更改颜色" }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const [hex, setHex] = useState(value);
+  const btn = useRef(null), box = useRef(null), more = useRef(null);
+  const close = () => { setOpen(false); setPos(null); };
+  useDismiss(open, [btn, box], close);
+  useLayoutEffect(() => { if (open && box.current) setPos(place(btn.current, box.current)); }, [open]);
+  useEffect(() => setHex(value), [value, open]);
+  const ok = (c) => /^#[0-9a-f]{6}$/i.test(c);
+  const pick = (c) => { close(); c.toLowerCase() !== (value || "").toLowerCase() && onChange({ target: { value: c } }); };
+  const typed = () => ok(hex.trim()) && hex.trim().toLowerCase() !== (value || "").toLowerCase() && pick(hex.trim());
+  return html`<button type="button" ref=${btn} class="swatch-btn" title=${title} style=${{ background: value }} onClick=${() => (open ? close() : setOpen(true))}>
+    ${open && html`<${Layer}><div ref=${box} class="color-pop" style=${{ ...(pos || {}), visibility: pos ? "visible" : "hidden" }}>
+      <div class="swatches">${SWATCHES.map((c) => html`<button type="button" class=${"swatch" + (c.toLowerCase() === (value || "").toLowerCase() ? " cur" : "")}
+        style=${{ background: c }} title=${c} onClick=${() => pick(c)}></button>`)}</div>
+      <div class="color-row">
+        <span class="swatch" style=${{ background: ok(hex.trim()) ? hex.trim() : value, cursor: "default" }}></span>
+        <input type="text" class="mono" value=${hex} spellcheck="false" onInput=${(e) => setHex(e.target.value)}
+          onKeyDown=${(e) => e.key === "Enter" && typed()} onBlur=${typed}/>
+        <button type="button" class="btn sm ghost" onClick=${() => more.current.click()}>更多颜色…</button>
+        <input type="color" ref=${more} value=${value} class="hidden-color" tabindex="-1" onChange=${(e) => pick(e.target.value)}/>
+      </div></div><//>`}
+  </button>`;
+}
+
+// ---- confirm and prompt in a DubDuo window instead of the system's box
+let dialogSet = () => {};
+// resolves to true / false. ok: the action on the button (「删除」, not 「确定」); danger: it removes something
+// no: the button that keeps things as they are (「取消」 unless that reads as the action itself)
+export const ask = (msg, { ok = "确定", no = "取消", danger = false } = {}) => new Promise((res) => dialogSet({ msg, ok, no, danger, res }));
+// resolves to the text typed, or null when cancelled
+export const askText = (label, value = "", { ok = "确定", hint = "" } = {}) => new Promise((res) => dialogSet({ msg: label, input: String(value ?? ""), ok, no: "取消", hint, res }));
+
+export function Dialogs() {
+  const [d, set] = useState(null);
+  const [text, setText] = useState("");
+  const okRef = useRef(null), noRef = useRef(null), inRef = useRef(null);
+  dialogSet = (v) => { setText(v.input ?? ""); set(v); };
+  // Enter answers with the focused button: the action, except for a removal, where it keeps things as they are
+  useLayoutEffect(() => { if (d) { if (d.input != null) { inRef.current.focus(); inRef.current.select(); } else (d.danger ? noRef : okRef).current.focus(); } }, [d]);
+  if (!d) return null;
+  const done = (v) => { set(null); d.res(v); };
+  const ok = () => done(d.input != null ? (text.trim() || null) : true);
+  const cancel = () => done(d.input != null ? null : false);
+  const key = (e) => {
+    e.stopPropagation(); // the editor's shortcuts and the window behind do not act while this asks
+    if (e.key === "Escape") { e.preventDefault(); cancel(); }
+    if (e.key === "Enter" && d.input != null && text.trim()) { e.preventDefault(); ok(); }
+  };
+  return html`<div class="scrim ask-scrim" onMouseDown=${(e) => e.target === e.currentTarget && cancel()} onKeyDown=${key}>
+    <div class="modal small ask" role="alertdialog" aria-modal="true">
+      <div class="body">
+        ${d.input != null ? html`<label class="field">${d.msg}
+          <input type="text" ref=${inRef} value=${text} onInput=${(e) => setText(e.target.value)}/></label>
+          ${d.hint && html`<div class="hint">${d.hint}</div>`}` : html`<div class="ask-msg">${d.msg}</div>`}
+      </div>
+      <footer><button ref=${noRef} class="btn" onClick=${cancel}>${d.no}</button>
+        <button ref=${okRef} class=${"btn " + (d.danger ? "bad" : "primary")} disabled=${d.input != null && !text.trim()} onClick=${ok}>${d.ok}</button></footer>
+    </div></div>`;
+}
+
+// ---- tooltips: every title="…" shows in a DubDuo box after the pointer rests on it, instead of the system's
+// box. The text stays on the element (moved to data-tip while the pointer is on it, so the system box stays away).
+export function Tooltips() {
+  const [tip, setTip] = useState(null);
+  const [pos, setPos] = useState(null);
+  const ref = useRef(null);
+  useEffect(() => {
+    let el = null, timer = 0;
+    const restore = () => { if (el && el.dataset.tip != null) { if (!el.hasAttribute("title")) el.setAttribute("title", el.dataset.tip); delete el.dataset.tip; } };
+    const hide = () => { clearTimeout(timer); restore(); el = null; setTip(null); };
+    const over = (e) => {
+      const t = e.target.closest ? e.target.closest("[title]") : null;
+      if (t === el) return;
+      hide();
+      const text = t && t.getAttribute("title");
+      if (!text || !text.trim()) return;
+      el = t;
+      t.dataset.tip = text; t.removeAttribute("title");
+      timer = setTimeout(() => { if (el === t && t.isConnected) setTip({ text, r: t.getBoundingClientRect() }); }, 450);
+    };
+    const opts = [["pointerover", over], ["pointerdown", hide], ["scroll", hide], ["keydown", hide]];
+    opts.forEach(([k, f]) => addEventListener(k, f, true));
+    addEventListener("blur", hide);
+    document.documentElement.addEventListener("pointerleave", hide);
+    return () => {
+      hide();
+      opts.forEach(([k, f]) => removeEventListener(k, f, true));
+      removeEventListener("blur", hide);
+      document.documentElement.removeEventListener("pointerleave", hide);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!tip) { setPos(null); return; }
+    const b = ref.current.getBoundingClientRect(), r = tip.r;
+    const top = r.bottom + 6 + b.height < innerHeight - 4 ? r.bottom + 6 : r.top - 6 - b.height;
+    setPos({ left: Math.max(4, Math.min(r.left + r.width / 2 - b.width / 2, innerWidth - b.width - 4)), top: Math.max(4, top) });
+  }, [tip]);
+  return tip && html`<div ref=${ref} class="tip" role="tooltip"
+    style=${{ left: (pos ? pos.left : 0) + "px", top: (pos ? pos.top : 0) + "px", visibility: pos ? "visible" : "hidden" }}>${tip.text}</div>`;
+}

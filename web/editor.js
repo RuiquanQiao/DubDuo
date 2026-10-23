@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
 import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText, epTitle } from "./api.js";
 import { Timeline } from "./timeline.js";
-import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport } from "./ui.js";
+import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport, ask, Select } from "./ui.js";
 import { Inspector } from "./inspector.js";
 import { Overview, GlossaryButton } from "./overview.js";
 
@@ -253,7 +253,7 @@ export function Editor({ pid }) {
       <button class="btn sm" onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起" : "查看更新内容"}</button>
       <button class="btn sm" onClick=${() => setFilter("old")}>筛选这些台词</button>
       ${versions.old_voice.length > 0 && html`<button class="btn sm" disabled=${!!active} title="已锁定的台词不受影响。原配音版本保留，可在每句中切换对比。"
-        onClick=${() => confirm(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>用当前版本重新配音</button>`}
+        onClick=${async () => (await ask(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`, { ok: "重新配音" })) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>用当前版本重新配音</button>`}
       ${showChanges && html`<div class="changes">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
     </div>`}
 
@@ -275,13 +275,13 @@ export function Editor({ pid }) {
           <button class=${listen === "orig" ? "on" : ""} onClick=${() => setListen("orig")}>原声</button>
         </div>
         ${stale && html`<button class="btn sm" disabled=${!!active} onClick=${() => run("mix")} title="修改已在单句试听中生效；连续播放需重新合成音轨。">重新合成音轨</button>`}
-        <select class="btn sm" value=${subs} onChange=${(e) => setSubs(e.target.value)} title="画面字幕">
+        <${Select} class="btn sm" value=${subs} onChange=${(e) => setSubs(e.target.value)} title="画面字幕">
           <option value="both">双语字幕</option><option value="tgt">${langText(p.tgt_lang)}字幕</option><option value="src">${langText(p.src_lang)}字幕</option><option value="none">关闭字幕</option>
-        </select>
+        <//>
         <button class="btn sm ${loop ? "on" : ""}" disabled=${!seg} onClick=${() => { setLoop(!loop); if (!loop && seg) seek(seg.start - 0.4, true); }} title="循环播放所选台词（L）">单句循环</button>
-        <select class="btn sm" onChange=${(e) => videoRef.current && (videoRef.current.playbackRate = Number(e.target.value))} title="播放速度">
+        <${Select} class="btn sm" onChange=${(e) => videoRef.current && (videoRef.current.playbackRate = Number(e.target.value))} title="播放速度">
           <option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option>
-        </select>
+        <//>
         <div class="grow"></div>
         <span class="faint keys"><span class="kbd">↑↓</span> 选择 <span class="kbd">Enter</span> 试听配音 <span class="kbd">O</span> 试听原声 <span class="kbd">Tab</span> 切换音轨</span>
       </div>
@@ -304,10 +304,10 @@ export function Editor({ pid }) {
         <div class="grow"></div>
         ${p.characters.length > 0 && html`<label class="char-filter" title="只看某个角色的台词">
           ${chars[filter] && html`<span class="dot" style=${{ background: chars[filter].color }}></span>`}
-          <select class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
+          <${Select} class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
             <option value="">全部角色</option>
             ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
-          </select></label>`}
+          <//></label>`}
       </div>
       <div class="list">
         ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理。台词识别完成后将显示在此处。" : "没有符合条件的台词。"}</div>`}

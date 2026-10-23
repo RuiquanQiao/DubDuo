@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api.js";
-import { Logo, Toast, crumbBus, html } from "./ui.js";
+import { Logo, Toast, Dialogs, Tooltips, crumbBus, html } from "./ui.js";
 import { Home } from "./home.js";
 import { Settings } from "./settings.js";
 import { Editor } from "./editor.js";
@@ -33,6 +33,8 @@ function App() {
     ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<div class="page"><${Home} openSettings=${() => setShowSettings(true)} key=${showSettings}/></div>`}
     ${showSettings && html`<${Settings} onClose=${() => setShowSettings(false)}/>`}
     <${Toast}/>
+    <${Dialogs}/>
+    <${Tooltips}/>
   `;
 }
 

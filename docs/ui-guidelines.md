@@ -51,6 +51,21 @@ DubDuo 是一个**后期制作工具**，同类是 Premiere、Audition、DaVinci
 | `--ok` / `--warn` / `--bad` | `#2d9d78` / `#e68619` / `#e34850` | 状态（色块、进度） |
 | `--ok-text` + `--ok-tint` 等 | 见 `style.css` | 状态标签：字色 + 暗底 |
 
+### 控件（2026-10-23）
+
+系统绘制的控件（Windows 的下拉列表、`confirm()` / `prompt()` 弹窗、取色器、数字框的小箭头、浅黄色悬停提示）不跟随调色板和字体，所以一律不用，改用 `web/ui.js` 里的版本：
+
+| 不用 | 改用 | 说明 |
+|---|---|---|
+| `<select>` | `Select` | 写法同 `<select>`（`<option>` 子元素、`onChange` 里读 `e.target.value`）；↑ ↓ Home End 移动，Enter 或空格选中，按字母跳到对应项，Esc 关闭；当前项打勾；靠窗口底部时向上展开 |
+| `confirm()` | `await ask(问题, { ok, danger })` | 确认按钮写动作（「删除」「重新翻译」），不写「确定」；删除类用红色按钮，且回车默认落在「取消」上 |
+| `prompt()` | `await askText(字段名, 默认值, { ok, hint })` | |
+| `<input type="color">` | `ColorField` | 常用色板 + 输入 #rrggbb；「更多颜色…」仍可打开完整取色器，自由度不减 |
+| `<input type="number">` 的小箭头 | `NumberField` | 数字框右侧是 − ＋ 两个按钮；键盘输入与 ↑ ↓ 照旧 |
+| 浏览器的悬停提示 | 自动替换 | 所有 `title="…"` 在指针停留约 0.45 秒后显示为深色提示框，写法不变 |
+
+勾选框、单选圈、`<details>` 的折叠三角由 `style.css` 统一绘制。`scripts/check.py` 的 dropdown、ask_dialog、color_pop 三个视图会打开这些控件检查，页面上若还留有系统下拉框或取色器会报错。
+
 ## 2. 文案
 
 **语气：书面、简洁、中性。** 像专业软件的说明，不像聊天。

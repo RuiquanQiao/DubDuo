@@ -1,7 +1,7 @@
 // Right-hand inspector for the selected line(s).
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, sylUnit, langText, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
-import { toast, html, Wait, JobLine } from "./ui.js";
+import { toast, html, Wait, JobLine, ask, askText, NumberField, Select } from "./ui.js";
 
 export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
   const [src, setSrc] = useState(seg.src);
@@ -81,9 +81,9 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       </h4>
       <div class="row">
         <label class="field" style="width:180px" title="选中台词后按数字键 1–9 可快速设置">角色
-          <select value=${seg.speaker} onChange=${async (e) => {
+          <${Select} value=${seg.speaker} onChange=${async (e) => {
             if (e.target.value !== "__new__") return patchSeg(seg.id, { speaker: e.target.value });
-            const name = prompt("新角色名称", "");
+            const name = await askText("新角色名称", "", { ok: "添加角色" });
             if (!name) { e.target.value = seg.speaker; return; }
             const r = await api.post(`${base}/characters`, { name });
             setP(r.project);
@@ -92,7 +92,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
             <option value="">未指定</option>
             ${p.characters.map((c, k) => html`<option value=${c.id}>${k + 1}. ${c.name}</option>`)}
             <option value="__new__">新建角色…</option>
-          </select>
+          <//>
           ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="margin-top:4px" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>确认为 ${c ? c.name : "此角色"}</button>`}
         </label>
         <label class="field grow" title="识别有误时可直接修改">${langText(p.src_lang)}原文
@@ -154,10 +154,10 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       </div>
       <div class="hint">「音色与情绪」以本句原声作为表演参考，喊叫、哽咽和耳语会随之保留。若生成的声音与角色不符，请改用「仅音色」。</div>
       <label class="field">情绪参考
-        <select value=${seg.perf_ref} onChange=${(e) => patchSeg(seg.id, { perf_ref: e.target.value })}>
+        <${Select} value=${seg.perf_ref} onChange=${(e) => patchSeg(seg.id, { perf_ref: e.target.value })}>
           <option value="">本句原声（默认）</option>
           ${p.segments.filter((s) => s.speaker === seg.speaker && s.id !== seg.id).map((s) => html`<option value=${s.id}>${fmt(s.start)} ${s.src.slice(0, 24)}</option>`)}
-        </select></label>`}
+        <//></label>`}
       ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听校验识别为「${take.heard}」，与台词不一致。可生成多个版本择优，或简化台词。</div>`}
       ${seg.flags.includes("voice_off") && take && html`<div class="hint" style="color:var(--warn)">此版本与角色音色的相似度为 ${Math.round(take.similarity * 100)}%，听起来不像该角色（常见于模仿原句的嘶喊）。可重新生成，或将配音方式改为「仅音色」。</div>`}
       ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句情绪强烈，此版本明显平淡。可重新生成，或在「情绪参考」中改用一句同样强烈的台词。</div>`}
@@ -186,26 +186,26 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.fit.status === "overflow" && html`<div class="hint" style="color:var(--bad)">配音超出可用时长。可使用「按时长改写」缩短译文，将此句设为画外音以放宽时长，或手动提高语速。</div>`}
       ${seg.fit.status === "short" && html`<div class="hint">配音明显短于原句。可使用「按时长改写」适当扩写；较短的配音通常也可接受。</div>`}
       <div class="row">
-        <label class="field">起点偏移（秒）<input type="number" step="0.05" value=${seg.offset} style="width:90px" onChange=${(e) => patchSeg(seg.id, { offset: Number(e.target.value) })}/></label>
-        <label class="field">语速<input type="number" step="0.02" min="0.8" max="1.5" value=${seg.speed} style="width:90px" onChange=${(e) => patchSeg(seg.id, { speed: Number(e.target.value) })}/></label>
+        <label class="field">起点偏移（秒）<${NumberField} step="0.05" value=${seg.offset} style="width:110px" onChange=${(e) => patchSeg(seg.id, { offset: Number(e.target.value) })}/></label>
+        <label class="field">语速<${NumberField} step="0.02" min="0.8" max="1.5" value=${seg.speed} style="width:110px" onChange=${(e) => patchSeg(seg.id, { speed: Number(e.target.value) })}/></label>
         <label class="field" title="说话人口型可见时严格对齐时长；画外音允许配音延长 1.5 秒">口型可见性
-          <select value=${seg.offscreen === null || seg.offscreen === undefined ? "" : seg.offscreen ? "off" : "on"}
+          <${Select} value=${seg.offscreen === null || seg.offscreen === undefined ? "" : seg.offscreen ? "off" : "on"}
             onChange=${(e) => patchSeg(seg.id, { offscreen: e.target.value === "" ? null : e.target.value === "off" })}>
             <option value="">自动（${seg.auto_offscreen ? "画外音" : "画面内"}）</option>
             <option value="on">口型可见</option>
             <option value="off">画外音或背对镜头</option>
-          </select></label>
+          <//></label>
       </div>
     </div>`}
 
     <div class="row">
       <button class="btn sm ghost" onClick=${async () => { const r = await api.post(`${base}/segments/${seg.id}/merge-next`); setP(r.project); }}>与下一句合并</button>
       <button class="btn sm ghost" onClick=${async () => {
-        const at = prompt("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2));
+        const at = await askText("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2), { ok: "拆分", hint: `本句从 ${seg.start.toFixed(2)} 秒到 ${seg.end.toFixed(2)} 秒。` });
         if (at) { try { const r = await api.post(`${base}/segments/${seg.id}/split`, { at: Number(at) }); setP(r.project); } catch (e) { toast(e.message, true); } }
       }}>拆分</button>
       ${!seg.flags.includes("song") && html`<button class="btn sm ghost" onClick=${() => patchSeg(seg.id, { song: true })} title="歌词保留原唱，不翻译也不配音">标记为歌词</button>`}
-      <button class="btn sm ghost" onClick=${async () => { if (confirm("删除此句台词？原声将保留。")) { const r = await api.del(`${base}/segments/${seg.id}`); setP(r.project); } }}>删除</button>
+      <button class="btn sm ghost" onClick=${async () => { if (await ask("删除此句台词？原声将保留。", { ok: "删除", danger: true })) { const r = await api.del(`${base}/segments/${seg.id}`); setP(r.project); } }}>删除</button>
     </div>`;
 }
 
@@ -230,15 +230,15 @@ export function Direction({ p, seg, patchSeg, arousal }) {
       <div class="grow"></div>${loud && html`<span class="faint" title=${"根据音高、音高起伏和明亮度测量，与该角色其他台词比较。测量值：" + arousal}>${loud}</span>`}</h4>
     <div class="row" style="flex-wrap:wrap">
       <label class="field">情绪
-        <select value=${d.emotion || ""} onChange=${(e) => set({ emotion: e.target.value })}>
+        <${Select} value=${d.emotion || ""} onChange=${(e) => set({ emotion: e.target.value })}>
           ${!d.emotion && html`<option value="">—</option>`}
-          ${Object.entries(EMOTION).map(([k, [l]]) => html`<option value=${k}>${l}</option>`)}</select></label>
+          ${Object.entries(EMOTION).map(([k, [l]]) => html`<option value=${k}>${l}</option>`)}<//></label>
       <label class="field">强度
-        <select value=${d.intensity ?? 1} onChange=${(e) => set({ intensity: Number(e.target.value) })}>
-          ${["0 平淡", "1 轻微", "2 明显", "3 强烈"].map((l, i) => html`<option value=${i}>${l}</option>`)}</select></label>
+        <${Select} value=${d.intensity ?? 1} onChange=${(e) => set({ intensity: Number(e.target.value) })}>
+          ${["0 平淡", "1 轻微", "2 明显", "3 强烈"].map((l, i) => html`<option value=${i}>${l}</option>`)}<//></label>
       <label class="field">表达方式
-        <select value=${d.delivery || "normal"} onChange=${(e) => set({ delivery: e.target.value })}>
-          ${Object.entries(DELIVERY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
+        <${Select} value=${d.delivery || "normal"} onChange=${(e) => set({ delivery: e.target.value })}>
+          ${Object.entries(DELIVERY).map(([k, l]) => html`<option value=${k}>${l}</option>`)}<//></label>
     </div>
     <div class="row">
       <label class="field" style="flex:1 1 240px">对象<input type="text" value=${to} onInput=${(e) => setTo(e.target.value)} onBlur=${() => to !== (d.to || "") && set({ to })}/></label>

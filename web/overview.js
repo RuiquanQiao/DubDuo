@@ -1,7 +1,7 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, verName, hasIssue, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
-import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport } from "./ui.js";
+import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
@@ -64,7 +64,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
         })}</div></div>`}
       <div class="chars">
         ${p.characters.map((c) => html`<div class="char">
-          <input type="color" value=${c.color} style="width:14px;height:14px;padding:0;border:0;background:none" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
+          <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
           <div class="row">
             <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${p.characters.indexOf(c) + 1}</span>
             <button class="btn sm ghost" title="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}>▶</button>
@@ -81,10 +81,10 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
             <button class="btn sm" onClick=${() => patchChar(c.id, { accept_ai_name: true })}>采用</button></div>`}
           <div class="row">
             <label class="row" style="gap:4px;font-size:12px" title="取消勾选则该角色保留原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
-            <select class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
+            <${Select} class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
               <option value="">合并至…</option>
               ${p.characters.filter((x) => x.id !== c.id).map((x) => html`<option value=${x.id}>${x.name}</option>`)}
-            </select>
+            <//>
             ${c.name_source !== "song" && html`<button class="btn sm" disabled=${!!savingChar} title="存入项目声音库，项目中的其他集可按声音自动识别该角色" onClick=${async () => {
               setSavingChar(c.id);
               try { await api.post(`${base}/characters/${c.id}/save-to-library`); toast(`「${c.name}」已存入声音库`); load(); } catch (e) { toast(e.message, true); }
@@ -100,36 +100,36 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       <h4>批量操作</h4>
       <div class="row" style="flex-wrap:wrap">
         <label class="field" title="视频中所说的语言。更改后需重新识别台词。">原声语言
-          <select value=${p.src_lang} onChange=${async (e) => {
+          <${Select} value=${p.src_lang} onChange=${async (e) => {
             const v = e.target.value;
-            if (!confirm(`将原声语言改为「${langLabel(v)}」并重新识别台词？未锁定的台词、译文和配音将被替换，识别完成后自动继续处理。`)) { e.target.value = p.src_lang; return; }
+            if (!(await ask(`将原声语言改为「${langLabel(v)}」并重新识别台词？未锁定的台词、译文和配音将被替换，识别完成后自动继续处理。`, { ok: "重新识别" }))) return;
             await api.patch(base, { src_lang: v });
             await api.post(`${base}/run/transcribe`); await api.post(`${base}/run/all`); load();
-          }}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+          }}>${SRC_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
         <label class="field" title="配音所用的语言。更改后需重新翻译并重新配音。">配音语言
-          <select value=${p.tgt_lang} onChange=${async (e) => {
+          <${Select} value=${p.tgt_lang} onChange=${async (e) => {
             const v = e.target.value;
-            if (!confirm(`将配音语言改为「${langLabel(v)}」并重新翻译、重新配音？已锁定的台词不受影响。`)) { e.target.value = p.tgt_lang; return; }
+            if (!(await ask(`将配音语言改为「${langLabel(v)}」并重新翻译、重新配音？已锁定的台词不受影响。`, { ok: "重新配音" }))) return;
             await api.patch(base, { tgt_lang: v });
             await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) });
             await api.post(`${base}/run/voice`, { regenerate: true }); load();
-          }}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}</select></label>
+          }}>${DUB_LANGS.map((c) => html`<option value=${c}>${langLabel(c)}</option>`)}<//></label>
         <label class="field">默认配音方式
-          <select value=${p.default_mode} onChange=${async (e) => { await api.patch(base, { default_mode: e.target.value }); load(); }}>
+          <${Select} value=${p.default_mode} onChange=${async (e) => { await api.patch(base, { default_mode: e.target.value }); load(); }}>
             <option value="performance">音色与情绪</option><option value="timbre">仅音色</option>
-          </select></label>
+          <//></label>
         ${p.src_lang === "ja" && html`<label class="field" title="译为英文称呼：如 Kuroi-san 译为 Miss Kuroi，与正式英配一致。保留：译文中保留 -san、-kun 等后缀。">日语敬称
-          <select value=${p.honorifics} onChange=${async (e) => {
+          <${Select} value=${p.honorifics} onChange=${async (e) => {
             const r = await api.patch(base, { honorifics: e.target.value }); load();
-            if (r.affected.length && confirm(`有 ${r.affected.length} 句${langText(p.tgt_lang)}台词含日语敬称，与新设置不符。是否重新翻译这些台词？已锁定的台词不受影响。`)) {
+            if (r.affected.length && await ask(`有 ${r.affected.length} 句${langText(p.tgt_lang)}台词含日语敬称，与新设置不符。是否重新翻译这些台词？已锁定的台词不受影响。`, { ok: "重新翻译" })) {
               await api.post(`${base}/run/translate`, { only: r.affected, fix: true }); load();
             }
           }}>
             <option value="adapt">译为${langText(p.tgt_lang)}称呼</option><option value="keep">保留日语敬称</option><option value="drop">省略</option>
-          </select></label>`}
+          <//></label>`}
       </div>
       <div class="row" style="flex-wrap:wrap">
-        <button class="btn" disabled=${busy} onClick=${async () => { if (confirm("重新翻译所有未锁定的台词？")) { await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) }); load(); } }}>全部重新翻译</button>
+        <button class="btn" disabled=${busy} onClick=${async () => { if (await ask("重新翻译所有未锁定的台词？", { ok: "全部重新翻译" })) { await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) }); load(); } }}>全部重新翻译</button>
         <button class="btn" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { regenerate: true }); load(); }}>全部重新配音</button>
         <button class="btn" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, {}); load(); }}>补全未配音的台词</button>
       </div>
@@ -192,10 +192,10 @@ export function SeriesBox({ p, base, series, load, busy }) {
     let id = sid;
     if (sid === p.series_id) return;
     if (sid === "__new__") {
-      const name = prompt("新项目名称", p.name.replace(/[\[【].*?[\]】]/g, "").slice(0, 30));
+      const name = await askText("新项目名称", p.name.replace(/[\[【].*?[\]】]/g, "").slice(0, 30), { ok: "移至新项目" });
       if (!name) { setAll([...all]); return; }
       id = (await api.post("/api/series", { name })).id;
-    } else if (!confirm(`将本集移至项目「${all.find((s) => s.id === sid).name}」？本集将改用该项目的角色表、术语表和声音库。`)) { setAll([...all]); return; }
+    } else if (!(await ask(`将本集移至项目「${all.find((s) => s.id === sid).name}」？本集将改用该项目的角色表、术语表和声音库。`, { ok: "移至该项目" }))) { setAll([...all]); return; }
     await api.patch(base, { series_id: id }); load();
   };
   const sync = async () => {
@@ -206,10 +206,10 @@ export function SeriesBox({ p, base, series, load, busy }) {
   };
   return html`<div class="box"><h4>所属项目</h4>
     <div class="row">
-      <select value=${p.series_id || ""} onChange=${(e) => move(e.target.value)} title="移至其他项目">
+      <${Select} value=${p.series_id || ""} onChange=${(e) => move(e.target.value)} title="移至其他项目">
         ${(all || []).map((s) => html`<option value=${s.id}>${s.name}</option>`)}
         <option value="__new__">移至新项目…</option>
-      </select>
+      <//>
       <input type="text" style="width:90px" placeholder="集数" title="集数" value=${p.episode} onChange=${async (e) => { await api.patch(base, { episode: e.target.value }); load(); }}/>
       <div class="grow"></div>
       <button class="btn sm" disabled=${busy || saving || !named.length} onClick=${sync} title="将已命名角色（不含「角色 A」等占位名）的声纹和最清晰的原声片段存入声音库">
@@ -272,7 +272,7 @@ export function GlossaryButton({ p, base, setP, load, series }) {
       r.affected = sr.affected || [];
     } else r = await api.patch(base, { glossary: good, context: ctx });
     setP(r.project); setOpen(false); load();
-    if (r.affected.length && confirm(`有 ${r.affected.length} 句台词使用了修改后的术语。是否仅重新翻译这些台词？已锁定的台词不受影响。`)) {
+    if (r.affected.length && await ask(`有 ${r.affected.length} 句台词使用了修改后的术语。是否仅重新翻译这些台词？已锁定的台词不受影响。`, { ok: "重新翻译" })) {
       await api.post(`${base}/run/translate`, { only: r.affected });
       toast(`正在重新翻译 ${r.affected.length} 句`);
       load();

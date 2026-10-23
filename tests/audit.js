@@ -10,7 +10,8 @@
 (() => {
   const TOL = 2;
   const HSCROLL_OK = ".tl-scroll, .fs";              // meant to scroll sideways
-  const CLIP_OK = ".clip-strip, .player, .clip-frame, .tl-canvas, .progress, .thumbs, .wave, canvas, .tl-seg";
+  const FLOATS = ".layer, .menu-root";               // popups drawn over the page
+  const CLIP_OK =".clip-strip, .player, .clip-frame, .tl-canvas, .progress, .thumbs, .wave, canvas, .tl-seg";
   const issues = [];
   const seen = new Set();
   const add = (kind, el, detail = "") => {
@@ -100,6 +101,8 @@
     for (let j = i + 1; j < ctrls.length; j++) {
       const [a, ra] = ctrls[i], [b, rb] = ctrls[j];
       if (a.contains(b) || b.contains(a)) continue;
+      // a drop-down list, palette or menu is meant to float over the page
+      if (!!a.closest(FLOATS) !== !!b.closest(FLOATS)) continue;
       const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left), h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
       if (w > 3 && h > 3) {
         // only real overlaps on screen: something in a scroll container behind a sticky bar is fine if one is hidden by clipping

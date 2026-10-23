@@ -385,6 +385,48 @@ def check_ui(base, fx):
         b.js(click("查看更新内容"))
         b.wait(0.3)
 
+    # controls DubDuo draws itself instead of the system's (2026-10-23: the system drop-down list looked cheap)
+    inside = ("(sel) => [...document.querySelectorAll(sel)].every((m) => { const r = m.getBoundingClientRect(); "
+              "return r.width > 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0 && r.top >= 0; })")
+
+    def no_system_controls(b):
+        left = b.js("document.querySelectorAll('select, input[type=color]:not(.hidden-color)').length")
+        if left:
+            raise AssertionError(f"{left} drop-down list(s) or colour input(s) drawn by the system are still on the page")
+
+    def dropdown(b):  # the 角色 list of a line: opens under (or over) its field, inside the window, current choice ticked
+        editor_line(0)(b)
+        no_system_controls(b)
+        b.js("document.querySelector('.inspector .select').click()")
+        b.until("document.querySelector('.select-list')")
+        b.wait(0.3)
+        got = b.js(f"({{r: ({inside})('.select-list'), n: document.querySelectorAll('.select-item').length, "
+                   "cur: document.querySelectorAll('.select-item.cur').length})")
+        if not got["r"]:
+            raise AssertionError("the drop-down list reaches outside the window")
+        if got["n"] < 2 or got["cur"] != 1:
+            raise AssertionError(f"the drop-down list shows {got['n']} options with {got['cur']} ticked")
+
+    def ask_dialog(b):  # 删除 on a line asks in a DubDuo window whose button names the action
+        editor_line(0)(b)
+        b.js("[...document.querySelectorAll('.inspector .btn')].find(e => e.textContent.trim() === '删除').click()")
+        b.until("document.querySelector('.ask-scrim')")
+        b.wait(0.3)
+        btns = b.js("[...document.querySelectorAll('.ask footer .btn')].map((e) => e.innerText.trim())")
+        if btns != ["取消", "删除"]:
+            raise AssertionError(f"the delete question offers {btns}, expected ['取消', '删除']")
+
+    def color_pop(b):  # a character's colour: the palette opens beside the dot, inside the window
+        editor("long_names_s1")(b)
+        no_system_controls(b)
+        b.js("document.querySelector('.swatch-btn').scrollIntoView({block: 'center'})")
+        b.wait(0.3)
+        b.js("document.querySelector('.swatch-btn').click()")
+        b.until("document.querySelector('.color-pop')")
+        b.wait(0.3)
+        if not b.js(f"({inside})('.color-pop')"):
+            raise AssertionError("the colour palette reaches outside the window")
+
     def drag(handle, x, y):
         """Drag a splitter to (x, y) in window coordinates; fractions of the window size."""
         def f(b):
@@ -404,7 +446,8 @@ def check_ui(base, fx):
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
-             "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open}
+             "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open,
+             "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if only:
@@ -418,6 +461,8 @@ def check_ui(base, fx):
                 try:
                     fn(b)
                     issues = b.js(audit) or []
+                    if name in ("dropdown", "color_pop", "episode_menu"):  # popups close on the scrolling below: a shot while open
+                        b.shot(str(SHOTS / f"{w}x{h}_{name}_open.png"))
                     if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
                         try:
                             b.until(f"document.querySelector({json.dumps(pre_scroll)})", 8)
