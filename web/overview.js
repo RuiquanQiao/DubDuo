@@ -1,7 +1,7 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, verName, hasIssue, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
-import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select } from "./ui.js";
+import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
@@ -13,6 +13,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
   const patchChar = async (cid, data) => { try { await api.patch(`${base}/characters/${cid}`, data); load(); } catch (e) { toast(e.message, true); } };
   const issues = p.segments.filter(hasIssue);
   const stale = p.segments.filter((s) => takeStale(s));
+  const unspoken = p.segments.filter((s) => !takeStale(s) && takeUnspoken(s) && s.mode !== "original");
   const guesses = p.segments.filter((s) => s.flags.includes("speaker_guess"));
   const st = (k) => p.segments.filter((s) => s.fit && s.fit.status === k).length;
   const voiced = p.segments.filter((s) => s.take_id).length;
@@ -56,6 +57,8 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       ${guesses.length > 0 && html`<div class="hint">${guesses.length} 句说话人待确认。</div>`}
       ${stale.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${stale.length} 句的说话人或${langText(p.tgt_lang)}台词已更改，配音仍为修改前的版本。</span>
         <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: stale.map((s) => s.id) }); load(); }}>重新配音 ${stale.length} 句</button></div>`}
+      ${unspoken.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${unspoken.length} 句含数字或符号，配音时可能按原声的语言读出（如 2025 读成中文）。重新配音后按${langText(p.tgt_lang)}读法读出。</span>
+        <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: unspoken.map((s) => s.id) }); load(); }}>重新配音 ${unspoken.length} 句</button></div>`}
       ${merge.length > 0 && html`<div class="hint">以下角色声音相近，可能为同一人（如同一角色的平静与喊叫被分开）：
         <div class="chips" style="margin-top:4px">${merge.filter((m) => p.characters.find((c) => c.id === m.a) && p.characters.find((c) => c.id === m.b)).map((m) => {
           const a = p.characters.find((c) => c.id === m.a), b = p.characters.find((c) => c.id === m.b);

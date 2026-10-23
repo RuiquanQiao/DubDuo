@@ -1,7 +1,7 @@
 """Disk space. A whole episode needs gigabytes; nothing the user did not ask for may pile up.
 
 What an episode keeps (everything else is removed by tidy()):
-- project.json and the small analysis files (curves, embeddings, mouth, peaks): the work itself
+- project.json and the small analysis files (curves, embeddings, mouth, peaks, vocals.scale): the work itself
 - audio.flac   the original soundtrack (the dub track is built on it)          ~110 MB / 24 min
 - vocals.flac  the separated voices (removing the Japanese, voice references)  ~60 MB
 - video.mp4    the editor's preview video; audio.m4a / dub.m4a for playback
@@ -61,7 +61,25 @@ def tidy(project_dir, busy=False):
                 _to_flac(d, name)
             _songsep(d)
             _orphan_takes(d)
+            _rescaled(d)
     return max(before - _size(d), 0)
+
+
+def _rescaled(d):
+    """Episodes mixed before the dialogue stem was subtracted at its true level (separate.scale, 2026-10-23):
+    where the stem had been written quieter, part of the original voice is still in the dub track and in
+    the exported video. Measured once; such an episode counts as changed, so the editor offers to rebuild the
+    dub track and the home page shows the export as needing a new one."""
+    import json
+    import time
+
+    from . import separate
+    from .project import update
+    if (d / "vocals.scale.json").exists() or not media.stem(d, "vocals").exists():
+        return
+    mixed = json.loads((d / "project.json").read_text(encoding="utf-8")).get("mixed_at", 0)
+    if separate.scale(d) > 1.001 and mixed:
+        update(d.name, lambda p: setattr(p, "edited_at", time.time()))
 
 
 def tidy_all(active=lambda pid: False, log=print):

@@ -1015,6 +1015,8 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
     else:
         todo = [s for s in p.segments if s.tgt and not s.locked and (regenerate or not s.takes)
                 and s.mode != "original" and (p.char(s.speaker) is None or p.char(s.speaker).dub)]
+    from . import spoken
+    spoken.prepare(p, [(s, (text or s.tgt).strip()) for s in todo])  # numbers written out in a few calls, not one per line
     job.say("正在加载配音模型…", 0.02)
     tts.model(cfg["tts"]["model"])
     for i, s in enumerate(todo):

@@ -66,8 +66,9 @@ def _voice(path, lo, hi, sep, line=None):
     """The original voice to remove for samples lo..hi: the dialogue stem, except inside songs, where it is
     only the speech separated from the singing (dialogue.run) — if that separation holds enough of the
     line's voice (line: its samples); where the model took the speech for music, the whole stem is used."""
+    from . import separate
     from .dialogue import TRUST
-    stem = _stereo(path, lo, hi)
+    stem = _stereo(path, lo, hi) * separate.scale(path.parent)  # the stem as loud as the voice in the soundtrack
     for a, b, sp in sep:
         x0, x1 = max(lo, int(a * SR)), min(hi, int(a * SR) + len(sp))
         if x0 >= x1:

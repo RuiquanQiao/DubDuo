@@ -25,6 +25,7 @@ class Take:
     text: str            # the dub-language text it was generated from
     duration: float      # raw TTS duration (s)
     mode: str            # "timbre" | "performance"
+    said: str = ""       # what the voice model was given: numbers and symbols written out (spoken.py); "" = before 2026-10-23
     perf_ref: str = ""
     similarity: float = 0.0   # voiceprint similarity to the character (0–1)
     speaker: str = ""         # character the take was voiced as (to detect stale takes after re-assignment)

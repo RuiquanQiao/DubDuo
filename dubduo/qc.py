@@ -102,7 +102,8 @@ def listen(project, segs, progress=None, batch=8):
             ids = model.generate(feats, max_new_tokens=120, attention_mask=None, **gen)
         for s, text in zip(part, proc.batch_decode(ids, skip_special_tokens=True)):
             t = project.take(s)
-            out[s.id] = (t.id, text.strip(), round(wer(t.text, text, names, lang), 2) if checkable(t.text, lang) else 0.0)
+            # heard back as digits or as words: whichever the take is closer to
+            out[s.id] = (t.id, text.strip(), round(min(wer(x, text, names, lang) for x in {t.text, t.said or t.text}), 2) if checkable(t.text, lang) else 0.0)
         if progress:
             try:
                 progress(min(i + batch, len(segs)) / len(segs))

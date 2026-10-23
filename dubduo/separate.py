@@ -43,7 +43,51 @@ def run(audio_wav: Path, out_dir: Path, model_name: str, overlap: int = 2, log=p
     media.peaks(work / "bgm.flac", cache=out_dir / "bgm.peaks50.json")
     os.replace(work / "vocals.flac", out_dir / "vocals.flac")
     shutil.rmtree(work, ignore_errors=True)
+    scale(out_dir)
     return out_dir / "vocals.flac"
+
+
+def scale(d):
+    """How much louder the voice is in the original soundtrack than in the dialogue stem.
+
+    audio-separator lowers every stem whose peak passes 0.9 to that peak (normalization_threshold), one factor
+    for the whole file. Subtracting the stem as written then leaves part of the voice in the dub track:
+    中国就业博主 (a man talking close to the microphone) had its voice 1.128× louder than the stem, 11 % of the
+    Chinese was left under the English, and speech recognition still read it word for word. The factor is
+    the least-squares fit of the stem to the soundtrack over the whole file (the music is uncorrelated with the
+    voice; JJK S2E03, never lowered: 1.006). The library never raises a stem, so it is at least 1.
+    Measured once per stem and kept next to it."""
+    import json
+
+    import numpy as np
+    import soundfile as sf
+
+    from . import media
+    d = Path(d)
+    v, a = media.stem(d, "vocals"), media.stem(d, "audio")
+    if not (v.exists() and a.exists()):
+        return 1.0
+    cache = d / "vocals.scale.json"
+    try:
+        c = json.loads(cache.read_text())
+        if c.get("mtime") == v.stat().st_mtime:
+            return c["scale"]
+    except (OSError, ValueError, KeyError):
+        pass
+    num = den = 0.0
+    with sf.SoundFile(str(a)) as fa, sf.SoundFile(str(v)) as fv:
+        while True:
+            x, y = fa.read(media.SR * 60, dtype="float32", always_2d=True), fv.read(media.SR * 60, dtype="float32", always_2d=True)
+            n = min(len(x), len(y))
+            if not n:
+                break
+            if x.shape[1] != y.shape[1]:
+                x, y = x[:n].mean(axis=1, keepdims=True), y[:n].mean(axis=1, keepdims=True)
+            num += float(np.sum(x[:n] * y[:n]))
+            den += float(np.sum(y[:n] * y[:n]))
+    k = round(min(max(num / den, 1.0), 2.0), 4) if den > 0 else 1.0
+    media.write_atomic(cache, json.dumps({"scale": k, "mtime": v.stat().st_mtime}).encode())
+    return k
 
 
 @contextmanager

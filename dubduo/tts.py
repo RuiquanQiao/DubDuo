@@ -179,6 +179,8 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         mode = "performance"
     if seed is not None:
         torch.manual_seed(seed)
+    from . import spoken
+    said = spoken.say(project, seg, text)
 
     timbre = bank.timbre_prompt(tts, char)
     max_tokens = int(max(seg.dur * 2.2, 3.0) * TOKENS_PER_SEC)
@@ -197,13 +199,13 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
             prompt[0].ref_spk_embedding = timbre[0].ref_spk_embedding
         else:
             prompt = timbre
-        wavs, sr = tts.generate_voice_clone(text=text, language=langs.DUB.get(project.tgt_lang, "auto"), voice_clone_prompt=prompt,
+        wavs, sr = tts.generate_voice_clone(text=said, language=langs.DUB.get(project.tgt_lang, "auto"), voice_clone_prompt=prompt,
                                             max_new_tokens=max_tokens)
         return _resample(wavs[0], sr, SR)
 
     # Sampling is random and some draws drift away from the character's voice (seen as voiceprint
     # similarity collapsing to ~0.1). Generate, retry a couple of times; keep the one most like the character.
-    longest = max(seg.dur * 1.3, *_expected(text, project.tgt_lang))
+    longest = max(seg.dur * 1.3, *_expected(said, project.tgt_lang))
     best = None
 
     def score(wav, kind):
@@ -232,7 +234,7 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
         cur = score(_trim(run("timbre")), "timbre")
         if cur["sim"] > best["sim"]:
             best = cur
-    take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, duration=len(best["wav"]) / SR, mode=best["kind"],
+    take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, said=said, duration=len(best["wav"]) / SR, mode=best["kind"],
                 perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(), lang=project.tgt_lang,
                 arousal=best["aro"], prosody=best["feats"])
     (project.dir / "takes").mkdir(exist_ok=True)
