@@ -317,7 +317,7 @@ export function NumberField({ value, step = 1, min, max, onChange, style, title 
     if (max != null) v = Math.min(Number(max), v);
     onChange({ target: { value: v.toFixed(dp) } });
   };
-  return html`<span class="num" style=${style} title=${title}>
+  return html`<span class="numstep" style=${style} title=${title}>
     <input type="number" step=${step} min=${min} max=${max} value=${value} onChange=${onChange}/>
     <button type="button" tabindex="-1" title="减小" onClick=${() => nudge(-1)}>−</button>
     <button type="button" tabindex="-1" title="增大" onClick=${() => nudge(1)}>＋</button></span>`;

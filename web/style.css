@@ -351,12 +351,12 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .select-item.off { opacity: .4; cursor: not-allowed; }
 
 /* a number box: the field and its − ＋ steps in one frame (the system's spin arrows are hidden) */
-.num { display: inline-flex; align-items: stretch; background: #121212; border: 1px solid #343434; border-radius: var(--r-ctl); min-height: 30px; max-width: 100%; }
-.num:focus-within { border-color: var(--accent); }
-.num input[type=number] { flex: 1 1 auto; min-width: 0; width: 100%; border: 0; background: transparent; padding: 4px 4px 4px 9px; font-variant-numeric: tabular-nums; }
-.num button { flex: none; width: 22px; border: 0; border-left: 1px solid #2a2a2a; background: transparent; color: var(--faint); cursor: pointer; padding: 0; font-size: var(--fs-small); line-height: 1; }
-.num button:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; }
-.num button:hover { background: var(--raised); color: var(--text); }
+.numstep { display: inline-flex; align-items: stretch; background: #121212; border: 1px solid #343434; border-radius: var(--r-ctl); min-height: 30px; max-width: 100%; }
+.numstep:focus-within { border-color: var(--accent); }
+.numstep input[type=number] { flex: 1 1 auto; min-width: 0; width: 100%; border: 0; background: transparent; padding: 4px 4px 4px 9px; font-variant-numeric: tabular-nums; }
+.numstep button { flex: none; width: 22px; border: 0; border-left: 1px solid #2a2a2a; background: transparent; color: var(--faint); cursor: pointer; padding: 0; font-size: var(--fs-small); line-height: 1; }
+.numstep button:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; }
+.numstep button:hover { background: var(--raised); color: var(--text); }
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 

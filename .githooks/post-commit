@@ -4,3 +4,5 @@
 cd "$(git rev-parse --show-toplevel)" || exit 0
 [ -x .venv/Scripts/python.exe ] || { echo "[DubDuo] .venv missing, exe not rebuilt"; exit 0; }
 .venv/Scripts/python.exe scripts/sync_exe.py
+# The screenshots of the check run that let this commit through become "the last commit" that the next run compares with.
+.venv/Scripts/python.exe scripts/check.py --accept

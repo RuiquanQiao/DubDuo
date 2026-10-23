@@ -3,6 +3,7 @@
   python scripts/check.py            everything
   python scripts/check.py --fast     skip the UI audit (syntax + API only)
   python scripts/check.py --keep     keep the fixture and server logs for inspection
+  python scripts/check.py --accept   (post-commit hook) record the last full clean run's screenshots as the last commit's
 
 1. syntax     every Python module compiles; every web/*.js parses (node --check, if node is installed)
 2. fixture    a throw-away DubDuo home with worst-case data (tests/fixture.py) — never your real projects
@@ -11,6 +12,9 @@
               nothing spills out of its box, no text is cut off, no stray sideways scrollbars, controls
               don't cover each other, main panes stay usable; no JS errors, no failed requests.
               Screenshots of every view × size go to .cache/check/shots/ for a human look.
+              Every screen region that differs from the last commit's screenshots is listed, with a
+              before | after picture in .cache/check/changes/: unintended changes are found here.
+1c. css       one class name per component (a global .x rule and a .parent .x rule both shaping .x is a clash)
 Exit code 0 = clean.
 """
 import json
@@ -116,6 +120,45 @@ def check_copy():
                 if hit:
                     line = src.count("\n", 0, m.start()) + 1
                     fail(f"{rel}:{line}", f"{why}: …{s[max(0, hit.start() - 12):hit.end() + 12]}…")
+
+
+# ---------------------------------------------------------------- 1c. css
+
+def check_css():
+    """One class name, one component. `.num` was the stage bar's step circle (`.stage .num`: inline-grid, 16×16, round)
+    and later also the number box (`.num`: inline-flex, min-height 30px, dark frame): the second rule reached the circles
+    too and drew them as ovals (2026-10-23). Sizing one component differently in a context (`.card .progress` wider)
+    is fine; a context rule that makes it a different kind of box (another display, round vs. not) is two components."""
+    say("1c   css")
+    kind = lambda d: (d.get("display"), None if "border-radius" not in d else d["border-radius"].strip() == "50%")
+    for f in sorted((ROOT / "web").glob("*.css")):
+        src = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        bare, scoped = {}, {}
+        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", src):
+            decl = dict((k.strip(), v.strip()) for k, _, v in (p.partition(":") for p in m.group(2).split(";") if ":" in p))
+            if decl.get("display") == "none":
+                decl.pop("display")  # hiding in a state is not a different box
+            if not ({"display", "border-radius"} & decl.keys()):
+                continue
+            line = src.count("\n", 0, m.start() + len(m.group(1)) - len(m.group(1).lstrip())) + 1
+            for sel in m.group(1).split(","):
+                sel = sel.strip()
+                parts = re.split(r"\s*[>+~]\s*|\s+", sel)
+                subject = re.sub(r":not\([^)]*\)|::?[\w-]+(\([^)]*\))?", "", parts[-1])
+                for c in re.findall(r"\.([\w-]+)", subject):
+                    if len(parts) == 1 and subject == "." + c:
+                        bare.setdefault(c, []).append((line, sel, decl))
+                    elif len(parts) > 1:
+                        scoped.setdefault(c, []).append((line, sel, decl))
+        for c, roots in bare.items():
+            for line, sel, d in scoped.get(c, []):
+                for rline, _, rd in roots:
+                    (a1, r1), (a2, r2) = kind(rd), kind(d)
+                    if (a1 and a2 and a1 != a2) or (r1 is not None and r2 is not None and r1 != r2):
+                        what = lambda a, r: " ".join(x for x in (a, {True: "round", False: "not round"}.get(r)) if x)
+                        fail(f"web/{f.name}:{line}", f"「{sel}」 makes .{c} a different kind of box ({what(a2, r2)}) than 「.{c}」 "
+                                                     f"(line {rline}: {what(a1, r1)}): two components share one class name, give one a new name")
+                        break
 
 
 # ---------------------------------------------------------------- 2. fixture + server
@@ -500,13 +543,89 @@ def check_ui(base, fx):
         b.close()
     for (view, what), sizes in sorted(ui_problems.items()):
         say(f"  ✗ {view} @{'/'.join(sizes) if len(sizes) < len(SIZES) else 'all sizes'}: {what}")
+    if not only and not pre_scroll:
+        report_changes()
+
+
+# ---------------------------------------------------------------- 4b. what the screens look like now vs. the last commit
+
+BASE = OUT / "baseline"      # the screenshots of the last commit (written by the post-commit hook: check.py --accept)
+CHANGES = OUT / "changes"    # before | after of every region that changed, red frame around it
+
+
+def report_changes():
+    """Rules catch the kinds of defect someone thought of; this catches the rest. Every region of every screen that
+    looks different from the last commit is listed with a before | after picture, so a change nobody meant to make
+    (a restyled control that also restyles something elsewhere) is seen before the commit, not by the user."""
+    try:
+        from PIL import Image, ImageChops, ImageDraw
+    except ImportError:
+        say("  (Pillow not installed: no comparison with the last commit)")
+        return
+    if CHANGES.exists():
+        for f in CHANGES.glob("*.png"):
+            f.unlink()
+    if not BASE.exists():
+        say("  (no screenshots of the last commit yet: the next commit records them)")
+        return
+    CHANGES.mkdir(parents=True, exist_ok=True)
+    changed = {}
+    for shot in sorted(SHOTS.glob("*.png")):
+        old = BASE / shot.name
+        if not old.exists():
+            changed.setdefault(shot.stem.split("_", 1)[1], []).append("new screen")
+            continue
+        a, b = Image.open(old).convert("RGB"), Image.open(shot).convert("RGB")
+        if a.size != b.size:
+            changed.setdefault(shot.stem.split("_", 1)[1], []).append("size changed")
+            continue
+        diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 24 else 0)
+        box = diff.getbbox()
+        if not box:
+            continue
+        x0, y0, x1, y1 = box
+        pad = 24
+        crop = (max(0, x0 - pad), max(0, y0 - pad), min(a.width, x1 + pad), min(a.height, y1 + pad))
+        ca, cb = a.crop(crop), b.crop(crop)
+        for im in (ca, cb):
+            ImageDraw.Draw(im).rectangle((x0 - crop[0], y0 - crop[1], x1 - crop[0], y1 - crop[1]), outline=(255, 40, 40), width=2)
+        pair = Image.new("RGB", (ca.width * 2 + 12, ca.height), (255, 255, 255))
+        pair.paste(ca, (0, 0))
+        pair.paste(cb, (ca.width + 12, 0))
+        pair.save(CHANGES / shot.name)
+        changed.setdefault(shot.stem.split("_", 1)[1], []).append(f"{shot.stem.split('_')[0]} at ({x0},{y0})–({x1},{y1})")
+    if not changed:
+        say("  screens: identical to the last commit")
+        return
+    say(f"  screens that look different from the last commit (before | after in {CHANGES}) — look at every one; "
+        "each change must be one this commit means to make:")
+    for view, where in sorted(changed.items()):
+        say(f"    · {view}: {where[0]}" + (f" (+{len(where) - 1} more sizes)" if len(where) > 1 else ""))
+
+
+def accept_shots():
+    """post-commit: the screenshots of the run that let this commit through become the new 'last commit'."""
+    import shutil
+    run = json.loads((OUT / "last_run.json").read_text(encoding="utf-8")) if (OUT / "last_run.json").exists() else {}
+    head = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if not run.get("full") or not run.get("clean") or run.get("tree") != head:
+        say("[DubDuo] the last check run was partial, failed or of other files: screenshots of this commit not recorded")
+        return 0
+    if BASE.exists():
+        shutil.rmtree(BASE)
+    shutil.copytree(SHOTS, BASE)
+    say(f"[DubDuo] screenshots of this commit recorded ({len(list(BASE.glob('*.png')))})")
+    return 0
 
 
 def main():
     t0 = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
+    if "--accept" in sys.argv:
+        return accept_shots()
     check_syntax()
     check_copy()
+    check_css()
     say("2/4 fixture")
     sys.path.insert(0, str(ROOT / "tests"))
     fx = subprocess.run([PY, str(ROOT / "tests" / "fixture.py"), str(OUT / "home")], cwd=ROOT, capture_output=True, text=True,
@@ -526,6 +645,9 @@ def main():
 
 
 def finish(t0):
+    full = not any(a == "--fast" or a.startswith(("--only=", "--at=")) for a in sys.argv)
+    tree = subprocess.run(["git", "write-tree"], cwd=ROOT, capture_output=True, text=True).stdout.strip()  # the staged files
+    (OUT / "last_run.json").write_text(json.dumps({"full": full, "clean": not problems, "tree": tree}), encoding="utf-8")
     say("")
     if problems:
         say(f"✗ {len(problems)} problem(s) in {time.time() - t0:.0f}s. Screenshots: {SHOTS}")

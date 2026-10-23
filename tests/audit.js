@@ -7,6 +7,8 @@
 //   overlap    two controls (buttons, inputs, pills …) cover each other
 //   cramped    a main editor region got too small to use
 //   float-scrollbar  a page-wide scroll area's scrollbar is not at the edge of its region
+//   resized    a box with a fixed width / height in CSS is drawn at another size (a shared class name, a min-height …)
+//   oval       a border-radius: 50% circle drawn with unequal sides
 (() => {
   const TOL = 2;
   const HSCROLL_OK = ".tl-scroll, .fs";              // meant to scroll sideways
@@ -136,6 +138,47 @@
     const st = el.getAttribute("style") || "";
     if (/url\(/.test(st) && css(el).backgroundImage === "none") add("broken-image", el, "background url() was rejected");
     if (el.tagName === "IMG" && el.complete && !el.naturalWidth) add("broken-image", el, el.src.slice(0, 120));
+  }
+
+  // a box given a fixed size in CSS (a dot, an icon, a step circle, a swatch) must be drawn at that size; another size means
+  // some other rule reached it — a shared class name, a min-height, a flex squeeze (2026-10-23: the step circles of the
+  // stage bar became 16×30 ovals because the new number box was also called .num and brought min-height: 30px)
+  const declared = new Map();
+  const note = (el, dim, v) => {
+    if (!declared.has(el)) declared.set(el, { width: new Set(), height: new Set() });
+    declared.get(el)[dim].add(/^[\d.]+px$/.test(v) ? parseFloat(v) : NaN); // auto, %, calc …: the size is not fixed
+  };
+  const walk = (rules) => {
+    for (const rule of rules) {
+      if (rule.cssRules && rule.media) { if (matchMedia(rule.conditionText || rule.media.mediaText).matches) walk(rule.cssRules); continue; }
+      if (!rule.selectorText || rule.selectorText.includes("::")) continue;
+      const dims = ["width", "height"].filter((d) => rule.style.getPropertyValue(d));
+      if (!dims.length) continue;
+      let els;
+      try { els = document.querySelectorAll(rule.selectorText); } catch { continue; }
+      for (const el of els) for (const d of dims) note(el, d, rule.style.getPropertyValue(d));
+    }
+  };
+  for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* another origin */ } }
+  for (const el of all) for (const d of ["width", "height"]) if (el.style[d]) note(el, d, el.style[d]); // inline sizes win too
+  for (const [el, dims] of declared) {
+    if (!visible(el) || el.closest("svg") && el.tagName !== "svg") continue;
+    const s = css(el);
+    if (s.display === "inline" || s.display === "contents") continue; // width / height do not apply
+    for (const d of ["width", "height"]) {
+      if (!dims[d].size || [...dims[d]].some((v) => isNaN(v))) continue;
+      const got = parseFloat(s[d]);
+      if ([...dims[d]].some((v) => Math.abs(v - got) < 0.6)) continue;
+      const cap = d === "width" ? "Width" : "Height";
+      const why = [`min${cap}`, `max${cap}`].filter((p) => s[p] !== "0px" && s[p] !== "none" && s[p] !== "auto").map((p) => `${p.replace(cap, "-" + d)} ${s[p]}`);
+      add("resized", el, `${d} ${[...dims[d]].join("/")}px in CSS, drawn ${Math.round(got * 10) / 10}px${why.length ? " (" + why.join(", ") + ")" : ""}`);
+    }
+  }
+  // a box rounded with border-radius: 50% is meant to be a circle: drawn wider than tall (or the reverse) it reads as squashed
+  for (const el of all) {
+    if (css(el).borderTopLeftRadius !== "50%") continue;
+    const r = el.getBoundingClientRect();
+    if (Math.abs(r.width - r.height) > 1) add("oval", el, `${Math.round(r.width)}×${Math.round(r.height)}, a circle needs equal sides`);
   }
 
   // main regions must stay usable
