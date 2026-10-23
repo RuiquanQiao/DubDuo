@@ -6,7 +6,8 @@ What an episode keeps (everything else is removed by tidy()):
 - vocals.flac  the separated voices (removing the Japanese, voice references)  ~60 MB
 - video.mp4    the editor's preview video; audio.m4a / dub.m4a for playback
 - songsep.npz  speech separated from songs (float16, compressed)
-- takes/       the generated takes still listed in project.json (at most 8 per line)
+- takes/       the generated takes still listed in project.json (at most 8 per line) or in a saved undo step
+- history/     the last 80 undo / redo steps of the editor, gzip-compressed (history.py)   ~10 MB at most
 Exported videos are not here: they go to the project's 导出 folder (exports.py), and are never tidied.
 
 Removed or never written:
@@ -189,6 +190,8 @@ def _orphan_takes(d):
         return
     p = json.loads((d / "project.json").read_text(encoding="utf-8"))
     listed = {Path(k["file"]).name for s in p.get("segments", []) for k in s.get("takes", [])}
+    from . import history
+    listed |= history.take_files(d)  # undoing 删除台词 brings the line back with its voice
     now = time.time()
     for f in t.iterdir():
         if f.is_file() and f.name not in listed and now - f.stat().st_mtime > ORPHAN_AGE:

@@ -75,7 +75,8 @@ def check_syntax():
                        ("test_exports.py", "exported videos: folder, naming, up-to-date check or moving old exports is wrong"),
                        ("test_download.py", "videos from a link: kept, deleted after export or fetched again at the wrong time"),
                        ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong"),
-                       ("test_control.py", "pausing or stopping a job: it does not wait, does not stop, or loses the lines already done")):
+                       ("test_history.py", "undo / redo: lost when the program closes, unbounded, or the voice of a deleted line is gone"),
+                       ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done")):
         r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode:
             fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
@@ -416,6 +417,17 @@ def check_ui(base, fx):
         if btns != ["取消", "删除"]:
             raise AssertionError(f"the delete question offers {btns}, expected ['取消', '删除']")
 
+    def undo_hint(b):  # 撤销 greyed out still explains itself to a real pointer (2026-10-23: 「撤销重做点不了」)
+        editor("long_names_s1")(b)
+        r = b.js("(() => { const e = document.querySelector('.listbar .undo-btn[aria-disabled=true]') || document.querySelector('.listbar .undo-btn');e.scrollIntoView({block: 'nearest'}); const r = e.getBoundingClientRect(); "
+                 "return {x: r.left + r.width / 2, y: r.top + r.height / 2, off: e.getAttribute('aria-disabled')}; })()")
+        b.call("Input.dispatchMouseEvent", type="mouseMoved", x=r["x"], y=r["y"])
+        b.until("document.querySelector('.tip')", 3)
+        b.wait(0.2)
+        text = b.js("document.querySelector('.tip').innerText")
+        if r["off"] == "true" and "后台处理" not in text:
+            raise AssertionError(f"greyed-out 撤销 says 「{text[:40]}」 instead of what it covers")
+
     def color_pop(b):  # a character's colour: the palette opens beside the dot, inside the window
         editor("long_names_s1")(b)
         no_system_controls(b)
@@ -447,7 +459,7 @@ def check_ui(base, fx):
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
              "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open,
-             "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop}
+             "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if only:
@@ -461,7 +473,7 @@ def check_ui(base, fx):
                 try:
                     fn(b)
                     issues = b.js(audit) or []
-                    if name in ("dropdown", "color_pop", "episode_menu"):  # popups close on the scrolling below: a shot while open
+                    if name in ("dropdown", "color_pop", "episode_menu", "undo_hint"):  # popups close on the scrolling below: a shot while open
                         b.shot(str(SHOTS / f"{w}x{h}_{name}_open.png"))
                     if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
                         try:

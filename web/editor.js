@@ -6,6 +6,20 @@ import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_L
 import { Inspector } from "./inspector.js";
 import { Overview, GlossaryButton } from "./overview.js";
 
+// 撤销 / 重做 above the lines they act on. Greyed out they still say why when hovered (aria-disabled, not
+// disabled: a disabled button gets no pointer events in some windows, so its tooltip would never show).
+const UNDO_SCOPE = "撤销和重做针对你在编辑器里的修改：台词、译文、说话人、拆分与合并、角色、本集设置。后台处理（识别、翻译、配音）的结果不在其中，可用暂停或终止控制。修改记录保存在本集文件夹，关闭程序后仍可撤销。";
+const UndoArrow = ({ flip }) => html`<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" style=${flip ? "transform:scaleX(-1)" : ""}>
+  <path d="M6 3.5 2.5 7 6 10.5M3 7h6.5a4 4 0 0 1 0 8H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function UndoRedo({ hist, undoRedo }) {
+  const b = (which, label, key) => {
+    const what = hist[which];
+    return html`<button class="btn sm ghost undo-btn" aria-disabled=${!what} onClick=${() => what && undoRedo(which)}
+      title=${what ? `${label}「${what}」（${key}）` : `没有可${label}的修改。\n\n${UNDO_SCOPE}`}><${UndoArrow} flip=${which === "redo"}/>${label}</button>`;
+  };
+  return html`<span class="undo-group">${b("undo", "撤销", "Ctrl+Z")}${b("redo", "重做", "Ctrl+Y")}</span>`;
+}
+
 // ======================================================================= Editor
 
 export function useProject(pid) {
@@ -139,6 +153,7 @@ export function Editor({ pid }) {
     catch (e) { toast(e.message, true); }
   };
   const undoRedo = async (which) => {
+    if (!hist[which]) return toast(which === "undo" ? "没有可撤销的修改" : "没有可重做的修改");
     try {
       const r = await api.post(`${base}/${which}`);
       setP(r.project); setHist(r.history);
@@ -227,8 +242,6 @@ export function Editor({ pid }) {
           <span class="num">${done ? "✓" : i + 1}</span>${label}</button>`;
       })}
       <div class="grow"></div>
-      <button class="btn sm ghost" disabled=${!hist.undo} onClick=${() => undoRedo("undo")} title=${hist.undo ? `撤销：${hist.undo}（Ctrl+Z）` : "无可撤销的操作"}>撤销</button>
-      <button class="btn sm ghost" disabled=${!hist.redo} onClick=${() => undoRedo("redo")} title=${hist.redo ? `重做：${hist.redo}（Ctrl+Y）` : "无可重做的操作"}>重做</button>
       <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load} series=${series}/>
       ${(() => {
         // an export that still matches the episode is opened, not made again; 重新导出 stays available
@@ -308,6 +321,7 @@ export function Editor({ pid }) {
             <option value="">全部角色</option>
             ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
           <//></label>`}
+        <${UndoRedo} hist=${hist} undoRedo=${undoRedo}/>
       </div>
       <div class="list">
         ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理。台词识别完成后将显示在此处。" : "没有符合条件的台词。"}</div>`}

@@ -406,6 +406,12 @@ details > summary:hover { color: var(--text); }
 
 /* tooltips */
 .tip { position: fixed; z-index: 90; max-width: 360px; padding: 6px 10px; background: #2e2e2e; border: 1px solid #3e3e3e; border-radius: var(--r-ctl); color: var(--text);
-  font-size: var(--fs-meta); line-height: 1.55; white-space: pre-line; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+  font-size: var(--fs-meta); font-weight: 400; line-height: 1.55; white-space: pre-line; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
 /* the end-of-page host of popups (ui.js Layer): takes no room, its popups place themselves */
 .layer { position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 70; }
+
+/* 撤销 / 重做 at the end of the line list bar, set off by a thin rule; greyed out but still hoverable (its tooltip says why) */
+.undo-group { display: inline-flex; gap: 2px; padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--line); }
+.undo-btn { gap: 5px; }
+.btn[aria-disabled=true] { opacity: .4; cursor: default; }
+.btn.ghost[aria-disabled=true]:hover { background: transparent; color: var(--dim); }
