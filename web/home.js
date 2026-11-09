@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, GearIcon } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -119,7 +119,7 @@ function RenameEpisode({ p, onClose }) {
 // First-run checklist: everything a non-technical user needs before the first project.
 export function SetupCheck({ openSettings }) {
   const [s, set] = useState(null);
-  useEffect(() => { api.get("/api/system").then(set).catch(() => {}); }, []);
+  useEffect(() => { api.system().then(set).catch(() => {}); }, []);
   if (!s) return null;
   const items = [
     [s.ffmpeg, "FFmpeg", s.ffmpeg ? "已安装" : html`未找到。请安装 <a href="https://www.gyan.dev/ffmpeg/builds/" target="_blank">FFmpeg</a> 并加入 PATH（或在命令行运行 <span class="path">winget install Gyan.FFmpeg</span>），然后重启 DubDuo。`],
@@ -238,7 +238,7 @@ export function Home({ openSettings }) {
       <div class="series-head">
         <div class="grow"><h2>${s.name}</h2>
           <div class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</div></div>
-        <button class="btn" onClick=${() => setManaging(s.id)}>项目设置</button>
+        <button class="btn ghost series-settings" title="角色表、术语表、声音库、默认语言与各集管理" onClick=${() => setManaging(s.id)}><${GearIcon}/>项目设置</button>
       </div>
       <div class="cards">
         ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
@@ -312,8 +312,8 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">剧本分析识别角色名时从此表中选择；说话风格用于翻译。</div>
         <div class="table">
           ${s.cast.map((c, i) => html`<div class="row">
-            <input type="text" style="flex:1 1 200px;min-width:0" value=${c.name} placeholder="译名" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
-            <input type="text" style="flex:0 1 150px;min-width:0" value=${c.ja || ""} placeholder="原文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
+            <input type="text" style="flex:1 1 15em;min-width:min(19em, 100%)" value=${c.name} placeholder="译名" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
+            <input type="text" style="flex:0 1 10.5em;min-width:0" value=${c.ja || ""} placeholder="原文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
             <input type="text" style="flex:2 1 260px;min-width:0" value=${c.notes || ""} placeholder="说话风格，如自称、语气、口癖" onInput=${(e) => rowEdit("cast", i, "notes", e.target.value)}/>
             <button class="btn sm ghost" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}>✕</button></div>`)}
         </div>
@@ -338,9 +338,9 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">所有集共用。某一集的术语表中有同名条目时，该集以自己的为准。</div>
         <div class="table">
           ${s.glossary.map((g, i) => html`<div class="row">
-            <input type="text" style="width:130px;flex:none" value=${g.src} placeholder="原文" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
-            <input type="text" style="flex:1.2" value=${g.tgt} placeholder="译文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
-            <input type="text" style="flex:1.6;min-width:0" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}/>
+            <input type="text" style="width:9.5em;flex:none" value=${g.src} placeholder="原文" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
+            <input type="text" style="flex:1.6 1 17em;min-width:0" value=${g.tgt} placeholder="译文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
+            <textarea class="autogrow" rows="1" style="flex:1 1 9em;min-width:0;width:auto" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}></textarea>
             <button class="btn sm ghost" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}>✕</button></div>`)}
         </div>
         <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>

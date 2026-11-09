@@ -1,8 +1,8 @@
 // Settings window.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { fmtSize } from "./home.js";
-import { toast, html, Wait, native, ask, Select } from "./ui.js";
+import { toast, html, Wait, native, ask, Select, THEMES, SIZES, applyAppearance } from "./ui.js";
 
 // ======================================================================= Storage
 
@@ -39,13 +39,39 @@ function Storage() {
     </div>`)}</div>`;
 }
 
+// ======================================================================= Appearance
+
+// Each tile is drawn in its own theme (data-look on the tile: the tokens apply inside it), so it shows the real colours.
+function Mini({ look }) {
+  return html`<span class="theme-mini" data-look=${look}><i class="tm-bar"></i><i class="tm-card"><b></b><em></em></i><i class="tm-card"><b></b><em class="tm-ok"></em></i></span>`;
+}
+
+function Appearance({ theme, size, onTheme, onSize }) {
+  const cur = THEMES.find((t) => t.id === theme) || THEMES[0];
+  return html`
+    <div class="section-title">外观</div>
+    <div class="theme-pick" role="radiogroup" aria-label="主题">${THEMES.map((t) => html`
+      <button class=${"theme-tile" + (t.id === theme ? " on" : "")} role="radio" aria-checked=${t.id === theme} onClick=${() => onTheme(t.id)}>
+        ${t.id === "system" ? html`<span class="theme-split"><${Mini} look="graphite"/><${Mini} look="daylight"/></span>` : html`<${Mini} look=${t.id}/>`}
+        <span class="theme-name">${t.label}</span></button>`)}</div>
+    <div class="field-help">${cur.help}视频画面始终以深色背景显示。</div>
+    <div class="row"><span class="dim">字号</span>
+      <div class="seg-toggle">${SIZES.map((z) => html`<button class=${z.id === size ? "on" : ""} onClick=${() => onSize(z.id)}>${z.label}</button>`)}</div></div>
+    <div class="field-help">选择后立即预览，保存后生效；取消则恢复原来的外观。</div>`;
+}
+
 // ======================================================================= Settings
 
 export function Settings({ onClose }) {
   const [d, setD] = useState(null);
   const [test, setTest] = useState(null);
   const [rec, setRec] = useState(null);
-  useEffect(() => { api.get("/api/settings").then(setD); api.get("/api/system").then((s) => setRec(s.recommend)); }, []);
+  const orig = useRef(null); // the appearance when the window opened: put back on 取消
+  useEffect(() => {
+    api.get("/api/settings").then((r) => { orig.current = { theme: r.settings.theme, size: r.settings.ui_size }; setD(r); });
+    api.system().then((s) => setRec(s.recommend));
+  }, []);
+  const cancel = () => { if (orig.current) applyAppearance(orig.current.theme, orig.current.size); onClose(); };
   if (!d) return null;
   const s = d.settings;
   const upd = (path, v) => {
@@ -70,16 +96,19 @@ export function Settings({ onClose }) {
   };
   const runTest = async () => {
     setTest("…");
-    await api.put("/api/settings", s);
+    // the model settings are saved to be tested; a theme only being previewed is not (取消 still puts the old one back)
+    await api.put("/api/settings", { ...s, theme: orig.current.theme, ui_size: orig.current.size });
     const r = await api.post("/api/settings/test-llm");
     setTest(r.ok ? "连接正常：" + JSON.stringify(r.reply) : "连接失败：" + r.error);
   };
-  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && cancel()}>
     <div class="modal">
-      <header>设置<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <header>设置<div class="grow"></div><button class="btn ghost" onClick=${cancel}>✕</button></header>
       <div class="body">
-        <div class="hint">每个环节可分别选择本地模型（免费，使用本机显卡）、自有 API Key 或 DubDuo 托管服务，并可混合使用。</div>
+        <${Appearance} theme=${s.theme} size=${s.ui_size} onTheme=${(t) => { upd("theme", t); applyAppearance(t, null); }}
+          onSize=${(z) => { upd("ui_size", z); applyAppearance(null, z); }}/>
         <div class="section-title">翻译与剧本分析模型</div>
+        <div class="hint">每个环节可分别选择本地模型（免费，使用本机显卡）、自有 API Key 或 DubDuo 托管服务，并可混合使用。</div>
         <div class="chips">
           ${Object.entries(d.llm_presets).map(([k, p]) => html`<button class="btn sm ${s.llm.provider === k ? "on" : ""}" disabled=${k === "dubduo"} onClick=${() => preset(k)}>${p.label}</button>`)}
         </div>
@@ -124,6 +153,6 @@ export function Settings({ onClose }) {
           在配音中嵌入人耳不可闻的 AI 水印（Meta AudioSeal），用于识别 AI 生成的声音</label>
         <${Storage}/>
       </div>
-      <footer><button class="btn" onClick=${onClose}>取消</button><button class="btn primary" disabled=${saving} onClick=${save}>${saving ? "保存中…" : "保存"}</button></footer>
+      <footer><button class="btn" onClick=${cancel}>取消</button><button class="btn primary" disabled=${saving} onClick=${save}>${saving ? "保存中…" : "保存"}</button></footer>
     </div></div>`;
 }

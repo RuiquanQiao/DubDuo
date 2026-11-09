@@ -18,7 +18,13 @@ export const api = {
   put: (u, b) => req("PUT", u, b),
   patch: (u, b) => req("PATCH", u, b),
   del: (u) => req("DELETE", u),
+  // the top bar, the first-run check and the settings window all ask at start-up: one request serves them
+  system: () => {
+    if (!sysAsk || Date.now() - sysAsk.at > 3000) sysAsk = { at: Date.now(), p: req("GET", "/api/system") };
+    return sysAsk.p;
+  },
 };
+let sysAsk = null;
 
 export const fmt = (t) => {
   if (t == null || isNaN(t)) return "--:--";

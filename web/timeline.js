@@ -2,6 +2,7 @@ import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
 import { api, fmt } from "./api.js";
+import { useLook, token } from "./ui.js";
 
 const html = htm.bind(h);
 
@@ -19,6 +20,7 @@ function Wave({ base, name, pxPerSec, width, color, version }) {
 
 function WaveTile({ x0, w, peaks, pxPerSec, color }) {
   const ref = useRef();
+  const look = useLook(); // the colour is a theme token (--wave-vocals): drawn again when the theme changes
   useEffect(() => {
     const c = ref.current;
     if (!c || !peaks) return;
@@ -27,7 +29,7 @@ function WaveTile({ x0, w, peaks, pxPerSec, color }) {
     c.height = H;
     const g = c.getContext("2d");
     g.clearRect(0, 0, w, H);
-    g.fillStyle = color;
+    g.fillStyle = color.startsWith("--") ? token(color) : color;
     const per = peaks.per_sec;
     for (let px = 0; px < w; px++) {
       const x = x0 + px;
@@ -37,7 +39,7 @@ function WaveTile({ x0, w, peaks, pxPerSec, color }) {
       const hgt = (m / 255) * (H - 2);
       g.fillRect(px, (H - hgt) / 2, 1, Math.max(hgt, 0.5));
     }
-  }, [peaks, pxPerSec, w, x0]);
+  }, [peaks, pxPerSec, w, x0, look]);
   return html`<canvas ref=${ref} class="wave" style=${{ left: x0 + "px", width: w + "px", height: "28px" }}></canvas>`;
 }
 
@@ -93,7 +95,7 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
     </div>
     <div class="tl-scroll" ref=${scroller}>
       <div class="tl-canvas" style=${{ width: width + "px" }} onMouseDown=${click}>
-        ${ready && html`<div class="tl-row" style="top:0"><${Wave} base=${base} name="vocals" pxPerSec=${zoom} width=${width} color="#3a4252"/></div>`}
+        ${ready && html`<div class="tl-row" style="top:0"><${Wave} base=${base} name="vocals" pxPerSec=${zoom} width=${width} color="--wave-vocals"/></div>`}
         ${segs.map((s) => {
           const c = chars[s.speaker];
           const l = x(s.start + dd(s, "l")), r = x(s.end + dd(s, "r"));
@@ -116,7 +118,7 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
             style=${{ left: x(st) + "px", width: Math.max(x(len), 3) + "px", top: "64px" }}
             onMouseDown=${(e) => { e.stopPropagation(); onSelect(s.id); setDrag({ id: s.id, kind: "dub", x0: e.clientX }); }}></div>`;
         })}
-        ${ready && html`<div class="tl-row" style="top:90px"><${Wave} base=${base} name="bgm" pxPerSec=${zoom} width=${width} color="#2b3442"/></div>`}
+        ${ready && html`<div class="tl-row" style="top:90px"><${Wave} base=${base} name="bgm" pxPerSec=${zoom} width=${width} color="--wave-bgm"/></div>`}
         <div class="tl-row label" style="top:118px">${Array.from({ length: Math.ceil(p.duration / 5) + 1 }, (_, i) => html`<span style=${{ position: "absolute", left: x(i * 5) + 2 + "px" }}>${fmt(i * 5)}</span>`)}</div>
         <div class="tl-cursor" style=${{ left: x(now) + "px" }}></div>
       </div>

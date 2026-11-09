@@ -80,7 +80,8 @@ def check_syntax():
                        ("test_download.py", "videos from a link: kept, deleted after export or fetched again at the wrong time"),
                        ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong"),
                        ("test_history.py", "undo / redo: lost when the program closes, unbounded, or the voice of a deleted line is gone"),
-                       ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done")):
+                       ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done"),
+                       ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a theme / text size not applied")):
         r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode:
             fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
@@ -383,15 +384,15 @@ def check_ui(base, fx):
     def inspector_follows(b):  # a line open in the inspector while a job writes to it: no stale text saved back
         editor("whole_episode_s2")(b)
         b.js("document.querySelectorAll('.line')[2].click()")
-        b.until("document.querySelector('.inspector textarea')")
-        b.js("document.querySelector('.inspector textarea').focus()")
+        b.until("document.querySelector('.inspector textarea:not(.srctext)')")
+        b.js("document.querySelector('.inspector textarea:not(.srctext)').focus()")
         new = "Updated by a background job."
         seg = b.js("fetch('/api/projects/whole_episode_s2').then(r => r.json()).then(d => d.project.segments.sort((a, b) => a.start - b.start)[2].id)")
         b.js(f"fetch('/api/projects/whole_episode_s2/segments/{seg}', {{method: 'PATCH', headers: {{'Content-Type': 'application/json'}}, "
              f"body: JSON.stringify({{tgt: {json.dumps(new)}}})}})")
         b.wait(2.5)  # the editor polls every 1.5 s while a job runs
-        shown = b.js("document.querySelector('.inspector textarea').value")
-        b.js("document.querySelector('.inspector textarea').blur()")
+        shown = b.js("document.querySelector('.inspector textarea:not(.srctext)').value")
+        b.js("document.querySelector('.inspector textarea:not(.srctext)').blur()")
         b.wait(0.8)
         saved = b.js(f"fetch('/api/projects/whole_episode_s2').then(r => r.json()).then(d => d.project.segments.find(s => s.id === '{seg}').tgt)")
         if shown != new or saved != new:
@@ -408,7 +409,7 @@ def check_ui(base, fx):
         def f(b):
             editor("long_names_s1")(b)
             b.js(f"document.querySelectorAll('.line')[{n}].click()")
-            b.until("document.querySelector('.inspector textarea')")
+            b.until("document.querySelector('.inspector textarea:not(.srctext)')")
             b.wait(0.5)
         return f
 
@@ -510,7 +511,8 @@ def check_ui(base, fx):
     pre_scroll = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--at=")), None)
     b = Browser()
     try:
-        for w, h in (SIZES[2:3] if only else SIZES):
+        one = next(([tuple(map(int, a.split("=", 1)[1].split("x")))] for a in sys.argv if a.startswith("--size=")), SIZES[2:3])  # --size=1100x700 with --only
+        for w, h in ([] if "--looks" in sys.argv else one if only else SIZES):  # --looks: only the themes pass (4a)
             b.size(w, h)
             for name, fn in views.items():
                 try:
@@ -539,12 +541,69 @@ def check_ui(base, fx):
                     ui_fail(name, f"{w}×{h}", f"[{kind}] {detail}")
                 # leave modals / selections behind
                 b.js("localStorage.clear()")
+        if not only and not pre_scroll:
+            check_looks(b, views, base)
     finally:
         b.close()
     for (view, what), sizes in sorted(ui_problems.items()):
         say(f"  ✗ {view} @{'/'.join(sizes) if len(sizes) < len(SIZES) else 'all sizes'}: {what}")
     if not only and not pre_scroll:
         report_changes()
+
+
+# ---------------------------------------------------------------- 4a. themes and text sizes (设置 › 外观, 2026-11-10)
+
+LOOK_VIEWS = ["home", "settings", "series_panel", "editor_line_full", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop"]
+# (look, size): every theme at the standard size, the largest size in the default theme and in a light theme
+LOOK_RUNS = [("midnight", "standard"), ("daylight", "standard"), ("paper", "standard"), ("graphite", "large"), ("paper", "large"), ("graphite", "compact")]
+# text and its background, in every theme: normal text needs 4.5:1 (WCAG AA); text on the accent colour 3:1 (buttons, bold)
+CONTRAST = [(fg, bg, 4.5) for fg in ("--text", "--dim", "--faint") for bg in ("--bg", "--panel")] + \
+    [("--text", "--raised", 4.5), ("--dim", "--raised", 4.5), ("--text", "--field", 4.5), ("--tip-text", "--tip-bg", 4.5), ("--on-soft", "--accent-soft", 4.5),
+     ("--ok-text", "--ok-tint", 4.5), ("--warn-text", "--warn-tint", 4.5), ("--bad-text", "--bad-tint", 4.5), ("--blue-text", "--blue-tint", 4.5),
+     ("--accent", "--panel", 3), ("--on-accent", "--accent", 3), ("--on-accent", "--bad", 3)]
+
+
+def contrast_js(look, fg, bg):
+    """JS giving the contrast ratio of two colour tokens as the theme `look` defines them (resolved by the browser)."""
+    return ("(() => { const d = document.createElement('div'); d.dataset.look = %s; document.body.appendChild(d); "
+            "const rgb = (v) => { d.style.color = `var(${v})`; const m = getComputedStyle(d).color.match(/[\\d.]+/g).map(Number); return m.slice(0, 3); }; "
+            "const L = (c) => { const [r, g, b] = c.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; "
+            "const a = L(rgb(%s)), b = L(rgb(%s)); d.remove(); return Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100; })()"
+            % (json.dumps(look), json.dumps(fg), json.dumps(bg)))
+
+
+def check_looks(b, views, base):
+    """Each theme: its colours readable (contrast of every text token on its backgrounds), and the main views audited
+    and photographed in it. The large text size: nothing cut off or spilling out."""
+    b.goto(base + "/")  # the tokens exist only on a DubDuo page
+    b.until("document.querySelector('.home')")
+    for look in ("graphite", "midnight", "daylight", "paper"):  # dubduo/themes.py LOOKS (tests/test_appearance.py keeps them in step with the CSS)
+        for fg, bg, need in CONTRAST:
+            r = b.js(contrast_js(look, fg, bg))
+            if r is None or r < need:
+                ui_fail("theme_" + look, "colours", f"[contrast] {fg} on {bg} is {r}:1, needs {need}:1")
+    w, h = 1366, 768
+    b.size(w, h)
+    for look, size in LOOK_RUNS:
+        for name in LOOK_VIEWS:
+            tag = f"{name}@{look}-{size}"
+            try:
+                # the theme as the server would serve it: through the settings, so the page is drawn in it from the start
+                req(base, "PUT", "/api/settings", {"theme": look, "ui_size": size})
+                views[name](b)
+                got = b.js("[document.documentElement.dataset.look, document.documentElement.dataset.size]")
+                if got != [look, size]:
+                    raise AssertionError(f"page shows {got}, settings say {[look, size]}")
+                issues = b.js((ROOT / "tests" / "audit.js").read_text(encoding="utf-8")) or []
+                b.shot(str(SHOTS / f"{w}x{h}_{name}_{look}_{size}.png"))
+            except Exception as e:  # noqa: BLE001
+                issues = [["broken", str(e)[:300], ""]]
+            for kind, el, detail in issues:
+                ui_fail(tag, f"{w}×{h}", f"[{kind}] {el} {detail}".strip())
+            for kind, detail in b.take_errors():
+                ui_fail(tag, f"{w}×{h}", f"[{kind}] {detail}")
+            b.js("location.protocol.startsWith('http') && localStorage.clear()")
+    req(base, "PUT", "/api/settings", {"theme": "graphite", "ui_size": "standard"})
 
 
 # ---------------------------------------------------------------- 4b. what the screens look like now vs. the last commit

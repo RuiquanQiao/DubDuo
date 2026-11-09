@@ -226,17 +226,45 @@ def slug(name):
     return s[:40] or "project"
 
 
+# Summaries of project.json files, keyed by path and remembered with the file's (mtime, size): a whole
+# episode's project.json is 0.1-0.6 MB, and the home page used to parse every one several times per request
+# (2026-11-10: /api/series took 0.3 s for 5 episodes). A file that changed on disk is read again.
+_SUMMARY = {}
+_SUMMARY_LOCK = threading.Lock()
+
+
+def _summary(p, st):
+    key = (st.st_mtime_ns, st.st_size)
+    with _SUMMARY_LOCK:
+        hit = _SUMMARY.get(p)
+    if hit and hit[0] == key:
+        return hit[1]
+    d = json.loads(p.read_text(encoding="utf-8"))
+    vers = {t.get("ver", "") for s in d["segments"] for t in s.get("takes", []) if t.get("id") == s.get("take_id")}
+    x = {k: d[k] for k in ("id", "name", "stage", "duration", "created")} | {
+        "lines": len(d["segments"]), "series_id": d.get("series_id", ""), "episode": d.get("episode", ""), "source": d.get("source", ""),
+        "created_with": d.get("created_with", ""), "voice_versions": sorted(vers)}
+    with _SUMMARY_LOCK:
+        _SUMMARY[p] = (key, x)
+    return x
+
+
 def list_projects():
-    out = []
-    for p in sorted((d / "project.json" for d in layout.episode_dirs()), key=lambda p: p.stat().st_mtime, reverse=True):
+    """One summary per episode, newest change first. Each call returns fresh dicts (callers add keys to them)."""
+    found = []
+    for d in layout.episode_dirs():
+        p = d / "project.json"
         try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            vers = {t.get("ver", "") for s in d["segments"] for t in s.get("takes", []) if t.get("id") == s.get("take_id")}
-            out.append({k: d[k] for k in ("id", "name", "stage", "duration", "created")} | {
-                "lines": len(d["segments"]), "series_id": d.get("series_id", ""), "episode": d.get("episode", ""), "source": d.get("source", ""),
-                "created_with": d.get("created_with", ""), "voice_versions": sorted(vers)})
+            found.append((p, p.stat()))
+        except OSError:
+            continue
+    out = []
+    for p, st in sorted(found, key=lambda x: x[1].st_mtime, reverse=True):
+        try:
+            x = _summary(p, st)
         except Exception:
             continue
+        out.append({**x, "voice_versions": list(x["voice_versions"])})
     return out
 
 

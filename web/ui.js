@@ -6,6 +6,10 @@ import { api, fmtSpan, fmtClock } from "./api.js";
 
 export const html = htm.bind(h);
 
+// settings of something (a project): a gear, drawn in the text colour
+export const GearIcon = () => html`<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3">
+  <circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M3.5 12.5l1.3-1.3M11.2 4.8l1.3-1.3" stroke-linecap="round"/>
+  <circle cx="8" cy="8" r="4.6"/></svg>`;
 export const Logo = () => html`<svg viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/><circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg>`;
 
 export let toastSet = () => {};
@@ -43,6 +47,40 @@ export const ORDER = ["created", ...STAGES.map((s) => s[0])];
 export const crumbBus = { set: () => {} };
 
 export const native = () => window.pywebview && window.pywebview.api;
+
+// ======================================================================= Appearance (设置 › 外观; dubduo/themes.py)
+// <html data-theme> is the choice, data-look the colours shown (跟随系统 resolves to 石墨 or 日光), data-size the type scale.
+export const THEMES = [
+  { id: "graphite", label: "石墨", help: "深色中性灰，与剪辑软件相同，长时间看画面不刺眼。" },
+  { id: "midnight", label: "午夜", help: "深色偏蓝，比石墨更冷静。" },
+  { id: "daylight", label: "日光", help: "浅色中性，适合明亮的环境。" },
+  { id: "paper", label: "纸本", help: "浅色暖灰，像打印的配音台本，直角。" },
+  { id: "system", label: "跟随系统", help: "Windows 使用深色模式时为石墨，使用浅色模式时为日光。" },
+];
+export const SIZES = [{ id: "compact", label: "紧凑" }, { id: "standard", label: "标准" }, { id: "large", label: "大" }];
+const lightOS = () => matchMedia("(prefers-color-scheme: light)").matches;
+export const lookOf = (theme) => (theme === "system" ? (lightOS() ? "daylight" : "graphite") : THEMES.some((t) => t.id === theme) ? theme : "graphite");
+
+export function applyAppearance(theme, size) {
+  const el = document.documentElement;
+  if (theme) el.dataset.theme = theme;
+  if (size) el.dataset.size = size;
+  const look = lookOf(el.dataset.theme);
+  if (el.dataset.look !== look) { el.dataset.look = look; dispatchEvent(new Event("dubduo-look")); }
+  native()?.set_look?.(look);
+}
+// the title bar follows once the native bridge is there; 跟随系统 follows Windows while the program runs
+addEventListener("pywebviewready", () => applyAppearance());
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => document.documentElement.dataset.theme === "system" && applyAppearance());
+applyAppearance();
+
+// the current look, for what CSS can't colour by itself (canvas drawings read the tokens)
+export function useLook() {
+  const [look, set] = useState(document.documentElement.dataset.look);
+  useEffect(() => { const on = () => set(document.documentElement.dataset.look); addEventListener("dubduo-look", on); return () => removeEventListener("dubduo-look", on); }, []);
+  return look;
+}
+export const token = (name, el = document.documentElement) => getComputedStyle(el).getPropertyValue(name).trim();
 
 export function useNow(on) {
   const [, setT] = useState(0);

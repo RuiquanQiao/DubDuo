@@ -71,7 +71,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
           <div class="row">
             <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${p.characters.indexOf(c) + 1}</span>
             <button class="btn sm ghost" title="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}>▶</button>
-            <input type="text" value=${c.name} style="flex:1 1 250px;min-width:250px;max-width:340px" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
+            <input type="text" value=${c.name} style="flex:1 1 18.5em;min-width:18.5em;max-width:24em" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
             <span class="faint">${segsOf(c.id).length} 句</span>
             ${c.library_id && html`<span class="pill ok" title="已存入声音库">声音库</span>`}
             ${c.name_source === "library" && html`<span class="pill ok" title="声音与声音库中的角色一致，已自动命名">声音识别</span>`}
@@ -83,7 +83,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
             <span title=${c.name_evidence}>建议名称：${c.ai_name}${c.name_evidence ? "。依据：" + c.name_evidence : ""}</span>
             <button class="btn sm" onClick=${() => patchChar(c.id, { accept_ai_name: true })}>采用</button></div>`}
           <div class="row">
-            <label class="row" style="gap:4px;font-size:12px" title="取消勾选则该角色保留原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
+            <label class="row" style="gap:4px;font-size:var(--fs-meta)" title="取消勾选则该角色保留原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
             <${Select} class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
               <option value="">合并至…</option>
               ${p.characters.filter((x) => x.id !== c.id).map((x) => html`<option value=${x.id}>${x.name}</option>`)}
@@ -293,10 +293,10 @@ export function GlossaryButton({ p, base, setP, load, series }) {
           <button class=${!shared ? "on" : ""} onClick=${() => setShared(false)}>本集术语（${p.glossary.length}）</button></div>`}
         <div class="section-title">人名、招式与专有名词</div>
         ${rows.map((g, i) => html`<div class="row">
-          <input type="text" style="width:130px;flex:none" value=${g.src} placeholder=${langText(p.src_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, src: e.target.value }; setRows(r); }}/>
+          <input type="text" style="width:9.5em;flex:none" value=${g.src} placeholder=${langText(p.src_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, src: e.target.value }; setRows(r); }}/>
           <span>→</span>
-          <input type="text" style="flex:1.2;min-width:0" value=${g.tgt} placeholder=${langText(p.tgt_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, tgt: e.target.value }; setRows(r); }}/>
-          <input type="text" style="flex:1.6;min-width:0" value=${g.note || ""} placeholder="备注" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, note: e.target.value }; setRows(r); }}/>
+          <input type="text" style="flex:1.6 1 17em;min-width:0" value=${g.tgt} placeholder=${langText(p.tgt_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, tgt: e.target.value }; setRows(r); }}/>
+          <textarea class="autogrow" rows="1" style="flex:1 1 9em;min-width:0;width:auto" value=${g.note || ""} placeholder="备注" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, note: e.target.value }; setRows(r); }}></textarea>
           <button class="btn sm ghost" onClick=${() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
         </div>`)}
         <div class="row">

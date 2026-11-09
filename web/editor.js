@@ -338,7 +338,7 @@ export function Editor({ pid }) {
             setSel(s.id === sel ? null : s.id); seek(s.start - 0.3);
           }}/>`)}
       </div>
-      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:#172033">
+      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:var(--multi-bar);max-height:30vh;overflow-y:auto;flex:0 1 auto;min-height:2.6em">
         <span>已选择 ${multi.length} 句，设为：</span>
         ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
         <div class="grow"></div><button class="btn sm ghost" onClick=${() => setMulti([])} title="Esc">取消选择</button>

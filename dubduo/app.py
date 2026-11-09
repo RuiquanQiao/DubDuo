@@ -39,31 +39,62 @@ def main():
         from .winproc import install
         install()  # no flashing black windows when ffmpeg & co. run
 
-    import uvicorn
     import webview
 
-    from .server import app
+    from . import settings, themes
 
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(200):
-        if server.started:
-            break
-        time.sleep(0.05)
+    cfg = settings.load()
+    global _look
+    _look = themes.resolve(themes.clean(cfg.get("theme"), cfg.get("ui_size"))[0])
+    look = themes.LOOKS[_look]
+    servers = []
+
+    def boot():
+        """The window is already on screen (start-up page in the theme's colours) while the server loads: importing
+        it takes 3-6 s (torch, the models' libraries), which used to pass with no window at all (2026-11-10)."""
+        import uvicorn
+
+        from .server import app
+        port = _free_port()
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        servers.append(server)
+        threading.Thread(target=server.run, daemon=True).start()
+        for _ in range(400):
+            if server.started:
+                break
+            time.sleep(0.025)
+        _window.load_url(f"http://127.0.0.1:{port}/")
 
     global _window
-    _window = webview.create_window("DubDuo", f"http://127.0.0.1:{port}/", width=1500, height=940, min_size=(1100, 700),
-                                    background_color="#0f1115", js_api=Bridge())
-    _window.events.shown += _dark_titlebar
-    webview.start(private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
-    server.should_exit = True
+    _window = webview.create_window("DubDuo", html=_splash(look), width=1500, height=940, min_size=(1100, 700),
+                                    background_color=look["bg"], js_api=Bridge())
+    _window.events.shown += lambda: _titlebar(_look)
+    webview.start(boot, private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
+    for s in servers:
+        s.should_exit = True
 
 
-def _dark_titlebar():
-    """Windows draws the title bar white by default, above a dark app. Ask for the dark one, coloured like
-    the app's top bar (Windows 11; Windows 10 takes the dark mode only). Found by title and process, not
-    through the Window object (see below)."""
+def _splash(look):
+    """What the window shows for the few seconds before the server answers: the logo and one line, in the theme."""
+    fg = look["caption_text"]
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+html, body {{ height: 100%; margin: 0; background: {look["bg"]}; color: {fg}; font: 15px "Inter", "Microsoft YaHei UI", sans-serif; }}
+body {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }}
+span {{ opacity: .6; }}
+</style></head><body><svg width="56" height="56" viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/>
+<circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg><span>正在启动 DubDuo…</span></body></html>"""
+
+
+_look = "graphite"
+
+
+def _titlebar(look):
+    """Windows draws the title bar white by default. Colour it like the theme's top bar (Windows 11; Windows 10
+    takes the dark/light mode only). Found by title and process, not through the Window object (see below).
+    Called again when the theme changes (Bridge.set_look)."""
+    from .themes import LOOKS
+    t = LOOKS.get(look, LOOKS["graphite"])
+    rgb = lambda h: int(h[5:7] + h[3:5] + h[1:3], 16)  # #rrggbb -> COLORREF (0x00bbggrr)
     try:
         import ctypes
         from ctypes import wintypes
@@ -81,15 +112,17 @@ def _dark_titlebar():
             return True
         user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
         for hwnd in found:
-            on = ctypes.c_int(1)
+            on = ctypes.c_int(1 if t["dark"] else 0)
             for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 20H1)
                 if dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), 4) == 0:
                     break
-            for attr, rgb in ((35, 0x232323), (36, 0xE6E6E6), (34, 0x383838)):  # caption, caption text, border (COLORREF)
-                c = ctypes.c_int(rgb)
+            for attr, col in ((35, t["caption"]), (36, t["caption_text"]), (34, t["border"])):  # caption, caption text, border
+                c = ctypes.c_int(rgb(col))
                 dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(c), 4)
+        return bool(found)
     except Exception as e:  # cosmetic: never stop the app
-        print("dark title bar:", e)
+        print("title bar:", e)
+        return False
 
 
 # Kept at module level on purpose: pywebview walks every attribute of the js_api object to expose
@@ -125,6 +158,12 @@ class Bridge:
         """Open a file with its default program (an exported video: the user's player)."""
         os.startfile(path)
         return True
+
+    def set_look(self, look):
+        """The page changed (or previews) its theme: the title bar follows."""
+        global _look
+        _look = look
+        return _titlebar(look)
 
 
 if __name__ == "__main__":

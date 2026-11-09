@@ -22,6 +22,8 @@ TTS_MODELS = {
 
 DEFAULTS = {
     "ui_lang": "zh",
+    "theme": "graphite",   # themes.THEMES: system / graphite / midnight / daylight / paper
+    "ui_size": "standard",  # themes.SIZES: compact / standard / large (the type scale, web/style.css)
     "llm": {"provider": "ollama", "base_url": LLM_PRESETS["ollama"]["base_url"], "model": LLM_PRESETS["ollama"]["model"], "api_key": ""},
     "asr": {"backend": "local", "model": "litagin/anime-whisper"},
     "tts": {"backend": "local", "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},

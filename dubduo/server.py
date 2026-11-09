@@ -61,6 +61,21 @@ def _tidy_storage():
     threading.Thread(target=run, daemon=True, name="dubduo-tidy").start()
 
 
+@app.on_event("startup")
+def _warm():
+    """What the home page asks for first, prepared while the window is still opening: every episode's summary
+    (project.list_projects reads each project.json once) and the graphics card (CUDA starts in ~1.5 s). Without
+    this the project cards appeared about a second after the page (2026-11-10)."""
+    def run():
+        try:
+            list_series()
+            projects()
+            models.gpu_info()
+        except Exception:  # noqa: BLE001  (only a head start: the requests themselves still work)
+            traceback.print_exc()
+    threading.Thread(target=run, daemon=True, name="dubduo-warm").start()
+
+
 @app.middleware("http")
 async def _settle_history(request, call_next):
     """After an edit request on an episode, drop its undo step if nothing actually changed (see history.settle)."""
@@ -160,6 +175,9 @@ def put_settings(data: dict = Body(...)):
         except OSError as e:
             layout.forget()
             raise HTTPException(400, f"无法移动到该文件夹：{e.strerror or e}。已移动的部分在新位置，其余仍在原处，可再次保存以继续移动。")
+    if "theme" in data or "ui_size" in data:
+        from .themes import clean
+        data["theme"], data["ui_size"] = clean(data.get("theme", settings.load().get("theme")), data.get("ui_size", settings.load().get("ui_size")))
     return {"settings": settings.public(settings.save(data)), "data_dir": str(paths.data())}
 
 
@@ -1109,6 +1127,19 @@ class _UI(StaticFiles):
         fonts = str(full_path).endswith(".woff2")
         r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if fonts else "no-cache"
         return r
+
+
+@app.get("/")
+@app.get("/index.html")
+def index():
+    """The page with the theme and text size already on <html>: the first frame is drawn in the chosen colours
+    (no dark flash before a light theme). 'system' is re-resolved by the page itself (web/index.html)."""
+    from .themes import clean, resolve
+    cfg = settings.load()
+    theme, size = clean(cfg.get("theme"), cfg.get("ui_size"))
+    page = (WEB / "index.html").read_text(encoding="utf-8").replace(
+        '<html lang="zh-CN">', f'<html lang="zh-CN" data-theme="{theme}" data-look="{resolve(theme)}" data-size="{size}">', 1)
+    return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/", _UI(directory=str(WEB), html=True), name="web")
