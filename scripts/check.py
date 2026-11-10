@@ -363,6 +363,8 @@ def check_ui(base, fx):
         home(b)
         b.js("document.querySelector('.top .btn.ghost').click()")
         b.until("document.querySelector('.modal')")
+        # the storage section arrives with its own request: without waiting, the picture depended on which came first
+        b.until("document.querySelector('.modal').innerText.includes('各集工作文件共占用')")
         entry(b, "设置")
 
     def editor(p):

@@ -25,4 +25,4 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 ".venv\Scripts\python.exe" -m pip install -q pywebview
-start "" ".venv\Scripts\pythonw.exe" -c "import sys; sys.path.insert(0, r'%~dp0.'); import torch; from dubduo.app import main; main()"
+start "" ".venv\Scripts\pythonw.exe" -c "import sys; sys.path.insert(0, r'%~dp0.'); from dubduo.app import main; main()"

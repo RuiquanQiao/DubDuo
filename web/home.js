@@ -1,6 +1,6 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { api, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
+import { api, boot, sysNow, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
 import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, GearIcon } from "./ui.js";
 
@@ -118,7 +118,7 @@ function RenameEpisode({ p, onClose }) {
 
 // First-run checklist: everything a non-technical user needs before the first project.
 export function SetupCheck({ openSettings }) {
-  const [s, set] = useState(null);
+  const [s, set] = useState(sysNow);
   useEffect(() => { api.system().then(set).catch(() => {}); }, []);
   if (!s) return null;
   const items = [
@@ -133,18 +133,25 @@ export function SetupCheck({ openSettings }) {
   </div>`;
 }
 
+const stampJobs = (l) => l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p));
+
 export function Home({ openSettings }) {
-  const [list, setList] = useState(null);
-  const [series, setSeries] = useState([]);
-  const [ver, setVer] = useState(null);
+  const [first] = useState(() => ({ projects: boot("projects"), series: boot("series"), version: boot("version"), disk: boot("disk") }));
+  const [list, setList] = useState(() => (first.projects ? stampJobs(first.projects) : null));
+  const [series, setSeries] = useState(() => first.series || []);
+  const [ver, setVer] = useState(() => first.version || null);
   const [creating, setCreating] = useState(false); // 新建项目: only its name
   const [adding, setAdding] = useState(null); // series id an episode is being added to
   const [managing, setManaging] = useState(null); // series id
   const [menu, setMenu] = useState(null); // {x, y, p}: an episode card's right-click menu
   const [renaming, setRenaming] = useState(null); // the episode being renamed
-  const loadList = () => api.get("/api/projects").then((l) => setList(l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p))));
+  const loadList = () => api.get("/api/projects").then((l) => setList(stampJobs(l)));
   const load = () => { loadList(); api.get("/api/series").then(setSeries); };
-  useEffect(() => { load(); api.get("/api/version").then(setVer); }, []);
+  useEffect(() => {
+    if (!first.projects) loadList();
+    if (!first.series) api.get("/api/series").then(setSeries);
+    if (!first.version) api.get("/api/version").then(setVer);
+  }, []);
   const busy = (list || []).some((p) => p.job);
   useEffect(() => { // episodes being processed: keep their progress current
     if (!busy) return;
@@ -152,8 +159,13 @@ export function Home({ openSettings }) {
     return () => clearInterval(id);
   }, [busy]);
   const now = useNow(busy);
-  const [disk, setDisk] = useState(null);
-  useEffect(() => { api.get("/api/storage").then(setDisk).catch(() => {}); }, [list && list.length]);
+  const [disk, setDisk] = useState(() => first.disk || null);
+  const count = list && list.length, seen = useRef(first.disk ? count : undefined);
+  useEffect(() => { // space left: again when episodes were added or removed
+    if (seen.current === count) return;
+    seen.current = count;
+    api.get("/api/disk").then(setDisk).catch(() => {});
+  }, [count]);
   const resume = async (e, p) => {
     e.stopPropagation();
     try { await api.post(`/api/projects/${encodeURIComponent(p.id)}/run/all`); toast("已加入处理队列"); loadList(); }

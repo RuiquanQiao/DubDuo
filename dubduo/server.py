@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import string
 import threading
 import time
@@ -63,17 +64,10 @@ def _tidy_storage():
 
 @app.on_event("startup")
 def _warm():
-    """What the home page asks for first, prepared while the window is still opening: every episode's summary
-    (project.list_projects reads each project.json once) and the graphics card (CUDA starts in ~1.5 s). Without
-    this the project cards appeared about a second after the page (2026-11-10)."""
-    def run():
-        try:
-            list_series()
-            projects()
-            models.gpu_info()
-        except Exception:  # noqa: BLE001  (only a head start: the requests themselves still work)
-            traceback.print_exc()
-    threading.Thread(target=run, daemon=True, name="dubduo-warm").start()
+    """Wake the graphics card's driver in the background (models.wake_gpu): ~2 s on a laptop whose card sleeps.
+    The home page's own data is not prepared here any more: the page carries it (index), and a second thread doing
+    the same work at the same moment only made both slower (2026-11-10)."""
+    models.wake_gpu()
 
 
 @app.middleware("http")
@@ -135,9 +129,9 @@ def timing():
 
 @app.get("/api/system")
 def system():
-    gpu = models.gpu_info()
+    gpu = models.gpu_info_now()
     cfg = settings.load()
-    return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.NVENC,
+    return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media._nvenc,
             "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"]}
 
 
@@ -341,6 +335,14 @@ def projects():
 
 
 JOB_LABELS = {**eta.LABELS, "auto": "整集处理", "all": "整集处理", "voice-line": "单句配音"}
+
+
+@app.get("/api/disk")
+def disk():
+    """Space left on the data folder's drive: what the home page shows (/api/storage also adds up every file)."""
+    root = paths.data()
+    du = shutil.disk_usage(root if root.exists() else paths.ROOT)
+    return {"free": du.free, "total": du.total}
 
 
 @app.get("/api/storage")
@@ -1129,6 +1131,20 @@ class _UI(StaticFiles):
         return r
 
 
+def _boot_json():
+    """What the home page shows at once, sent inside the page: the cards were drawn a moment after the heading,
+    after four more requests (2026-11-10). Each part is what its own request returns; a part that fails is
+    left out and the page asks for it as before."""
+    out = {}
+    for key, fn in (("projects", projects), ("series", list_series), ("version", version), ("disk", disk), ("system", system)):
+        try:
+            out[key] = fn()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+    # inside <script>: no "</" may end it early
+    return json.dumps(out, ensure_ascii=False, default=str).replace("</", "<\\/")
+
+
 @app.get("/")
 @app.get("/index.html")
 def index():
@@ -1139,6 +1155,9 @@ def index():
     theme, size = clean(cfg.get("theme"), cfg.get("ui_size"))
     page = (WEB / "index.html").read_text(encoding="utf-8").replace(
         '<html lang="zh-CN">', f'<html lang="zh-CN" data-theme="{theme}" data-look="{resolve(theme)}" data-size="{size}">', 1)
+    page = page.replace("<!--boot-->", f"<script>window.__boot = {_boot_json()};</script>", 1)
+    from .timeline import mark
+    mark("home page sent")
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 

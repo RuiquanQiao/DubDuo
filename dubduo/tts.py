@@ -17,7 +17,7 @@ accidents: a voice that is not the character's, a take that runs away.
 Every generation becomes a new Take; old takes are kept so the user can compare and pick.
 """
 import numpy as np
-import torch
+from .lazy import torch
 
 from . import langs, models, prosody, versions, voiceprint
 from .media import SR, write

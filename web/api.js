@@ -20,11 +20,29 @@ export const api = {
   del: (u) => req("DELETE", u),
   // the top bar, the first-run check and the settings window all ask at start-up: one request serves them
   system: () => {
-    if (!sysAsk || Date.now() - sysAsk.at > 3000) sysAsk = { at: Date.now(), p: req("GET", "/api/system") };
+    if (!sysAsk || Date.now() - sysAsk.at > 3000) {
+      const first = sysBoot;
+      sysBoot = null;
+      sysAsk = { at: Date.now(), p: first ? Promise.resolve(first) : req("GET", "/api/system") };
+    }
     return sysAsk.p;
   },
 };
 let sysAsk = null;
+// the page arrived with /api/system's answer (the top bar's badge and the first-run check): drawn in the first
+// frame instead of appearing a moment later and pushing the cards down (2026-11-10)
+let sysBoot = (window.__boot || {}).system || null;
+export const sysNow = () => sysBoot;
+
+// What the page arrived with (dubduo/server.py _boot_json): the home page's first frame is drawn from it, without
+// waiting for requests. Each part is handed out once; a later visit to the home page asks the server as before.
+export const boot = (key) => {
+  const b = window.__boot;
+  if (!b || !(key in b)) return undefined;
+  const v = b[key];
+  delete b[key];
+  return v;
+};
 
 export const fmt = (t) => {
   if (t == null || isNaN(t)) return "--:--";

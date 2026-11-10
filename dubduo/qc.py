@@ -9,7 +9,7 @@
 import re
 
 import numpy as np
-import torch
+from .lazy import torch
 
 from . import control, langs, models
 from .media import SR, read_mono

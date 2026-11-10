@@ -10,7 +10,7 @@ if __name__ == "__main__":
         sys.path.insert(0, sys._MEIPASS)
     else:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-    # torch's DLLs must initialise before pythonnet/WebView2 loads, otherwise c10.dll fails (WinError 1114)
-    import torch  # noqa: F401
+    # torch is not imported here any more: it took 2-5 s before the window could appear (2026-11-10).
+    # app.main pins torch's DLLs before the window loads pythonnet (the WinError 1114 this import used to prevent).
     from dubduo.app import main
     main()

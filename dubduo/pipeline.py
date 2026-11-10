@@ -4,6 +4,7 @@ Each stage only fills in what is missing or not locked, so re-running is cheap a
 clobbers the user's manual edits.
 """
 import functools
+import json
 import queue
 import shutil
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from . import asr, checks, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import paths
 from . import series as series_mod
 from . import layout
 from .project import PALETTE, Character, Project, Segment, is_placeholder, new_id, slug, update
@@ -209,9 +211,11 @@ def _record_run(pid, kind):
 def demo_jobs(spec):
     """For scripts/check.py only: jobs frozen in each state (no thread runs them), so the progress UI
     is laid out and audited like everything else. spec: 'pid:running,pid:paused,pid:queued'."""
-    for item in filter(None, spec.split(",")):
+    base = time.time()
+    for i, item in enumerate(filter(None, spec.split(","))):
         pid, state = item.split(":")
         job = Job(pid, "auto", None)
+        job.created = base + i  # in the order given: created in the same instant, the queue order was left to chance
         job.plan([(n, eta.expect(n, 24)) for n, _ in AUTO_STEPS])
         if state in ("running", "paused"):
             job.status, job.started, job.step, job.progress = state, time.time() - 3725, 5, 0.47
@@ -1271,17 +1275,57 @@ def missing(p: Project):
 
 # flags that describe a line rather than a problem with it (the same list as INFO_FLAGS in web/api.js)
 INFO_FLAGS = {"short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen"}
-_cards = {}
+_cards = {}  # pid -> (key, card); kept on disk too (CARDS), so the first home page after a start needs no episode re-read
+_cards_disk = None
+_cards_lock = threading.Lock()
+
+
+def _cards_file():
+    return paths.CACHE / "cards.json"
+
+
+def _card_key(f):
+    """A card is valid for one state of project.json, and for the code that made it (this file)."""
+    st = f.stat()
+    return f"{f}|{st.st_mtime_ns}|{st.st_size}|{Path(__file__).stat().st_mtime_ns}"
+
+
+def _remembered(pid, key):
+    global _cards_disk
+    with _cards_lock:
+        if _cards_disk is None:
+            try:
+                _cards_disk = json.loads(_cards_file().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _cards_disk = {}
+        hit = _cards_disk.get(pid)
+    return hit["card"] if hit and hit.get("key") == key else None
+
+
+def _remember(pid, key, card):
+    global _cards_disk
+    with _cards_lock:
+        if _cards_disk is None:
+            _cards_disk = {}
+        _cards_disk[pid] = {"key": key, "card": card}
+        try:
+            media.write_atomic(_cards_file(), json.dumps(_cards_disk, ensure_ascii=False).encode("utf-8"))
+        except OSError:
+            pass
 
 
 def card(pid):
     """What the home page shows about an episode: when it was added and last changed, which steps are
     done, what stopped it, what needs a look, whether the export is current, the space it takes."""
     f = (layout.find(pid) or Path(pid)) / "project.json"
-    key = f.stat().st_mtime_ns
+    key = _card_key(f)
     # an exported video the user deleted or moved changes the card without touching project.json
     if pid in _cards and _cards[pid][0] == key and all(Path(e["path"]).is_file() for e in _cards[pid][1]["exports"]):
         return _cards[pid][1]
+    old = _remembered(pid, key)
+    if old is not None and all(Path(e["path"]).is_file() for e in old["exports"]):
+        _cards[pid] = (key, old)
+        return old
     p = Project.load(pid)
     gaps = missing(p)
     i = stage_index(p.stage)
@@ -1314,6 +1358,7 @@ def card(pid):
         "running": p.running, "failed": p.failed, "size": size, "dir": str(p.dir),
     }
     _cards[pid] = (key, out)
+    _remember(pid, key, out)
     return out
 
 

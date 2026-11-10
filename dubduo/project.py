@@ -243,7 +243,7 @@ def _summary(p, st):
     vers = {t.get("ver", "") for s in d["segments"] for t in s.get("takes", []) if t.get("id") == s.get("take_id")}
     x = {k: d[k] for k in ("id", "name", "stage", "duration", "created")} | {
         "lines": len(d["segments"]), "series_id": d.get("series_id", ""), "episode": d.get("episode", ""), "source": d.get("source", ""),
-        "created_with": d.get("created_with", ""), "voice_versions": sorted(vers)}
+        "created_with": d.get("created_with", ""), "voice_versions": sorted(vers), "export_paths": [e.get("path", "") for e in d.get("exports", [])]}
     with _SUMMARY_LOCK:
         _SUMMARY[p] = (key, x)
     return x
@@ -264,7 +264,7 @@ def list_projects():
             x = _summary(p, st)
         except Exception:
             continue
-        out.append({**x, "voice_versions": list(x["voice_versions"])})
+        out.append({**x, "voice_versions": list(x["voice_versions"]), "export_paths": list(x["export_paths"])})
     return out
 
 

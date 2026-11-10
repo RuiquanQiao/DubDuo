@@ -1,7 +1,7 @@
 // Entry: top bar and routing between the home page and the editor.
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { api } from "./api.js";
+import { api, sysNow } from "./api.js";
 import { Logo, Toast, Dialogs, Tooltips, crumbBus, html } from "./ui.js";
 import { Home } from "./home.js";
 import { Settings } from "./settings.js";
@@ -40,7 +40,7 @@ function App() {
 }
 
 function SystemBadge() {
-  const [s, set] = useState(null);
+  const [s, set] = useState(sysNow);
   useEffect(() => { api.system().then(set).catch(() => {}); }, []);
   if (!s) return null;
   const g = s.gpu;

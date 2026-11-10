@@ -327,8 +327,25 @@ def _merge(src, dst):
 def _adopt_exports(old_folder, log=print):
     """Exported videos into the 导出 folder of their project. A video no longer at its recorded path (the
     user moved the export folder's files by hand) is looked for by name in the last export folder."""
-    from .project import update
+    from .project import _summary, update
     for d in episode_dirs():
+        # runs on every start: look first, and load and save an episode only when one of its videos must move.
+        # Saving every episode each time made every card say "updated just now", re-sorted the home page and
+        # threw away every cache keyed by the file's time (2026-11-10).
+        try:
+            f = d / "project.json"
+            x = _summary(f, f.stat())
+        except (OSError, ValueError, KeyError):
+            continue
+        target = series_dir(x["series_id"]) / EXPORTS_NAME
+        def moves(e):
+            f = Path(e)
+            if not f.is_file() and (old_folder / f.name).is_file():
+                f = old_folder / f.name
+            return f.is_file() and not _under(f, target)
+        if not any(moves(e) for e in x["export_paths"] if e):
+            continue
+
         def fix(p):
             folder = series_dir(p.series_id) / EXPORTS_NAME
             for e in p.exports:

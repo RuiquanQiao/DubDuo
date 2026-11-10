@@ -10,7 +10,7 @@ import math
 import re
 
 import numpy as np
-import torch
+from .lazy import torch
 
 from . import models
 from .media import SR

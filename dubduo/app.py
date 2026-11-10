@@ -36,10 +36,14 @@ def main():
         rotate_log(Path(os.environ["DUBDUO_HOME"]) / "dubduo.log")
         log = open(Path(os.environ["DUBDUO_HOME"]) / "dubduo.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
-        from .winproc import install
-        install()  # no flashing black windows when ffmpeg & co. run
+    from .winproc import install
+    from .timeline import mark
+    mark("python and the log ready")
+    install()  # no flashing black windows when ffmpeg & co. run (also when started with pythonw, start.bat)
+    _pin_torch_dlls()
 
     import webview
+    mark("webview imported")
 
     from . import settings, themes
 
@@ -52,9 +56,11 @@ def main():
     def boot():
         """The window is already on screen (start-up page in the theme's colours) while the server loads: importing
         it takes 3-6 s (torch, the models' libraries), which used to pass with no window at all (2026-11-10)."""
+        mark("window open, loading the server")
         import uvicorn
 
         from .server import app
+        mark("server imported")
         port = _free_port()
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         servers.append(server)
@@ -63,6 +69,7 @@ def main():
             if server.started:
                 break
             time.sleep(0.025)
+        mark("server answering")
         _window.load_url(f"http://127.0.0.1:{port}/")
 
     global _window
@@ -72,6 +79,28 @@ def main():
     webview.start(boot, private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     for s in servers:
         s.should_exit = True
+
+
+def _pin_torch_dlls():
+    """Load torch's c10.dll (and with it the C++ runtime it was built with) before the window loads pythonnet. If
+    pythonnet comes first, an older runtime is already in the process and torch fails later with WinError 1114.
+    This used to be done by importing all of torch before the window (2-5 s of no window); loading the one DLL
+    takes a few milliseconds. torch itself is imported when first used (lazy.py)."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import importlib.util
+    try:
+        if getattr(sys, "frozen", False):
+            lib = Path(sys._MEIPASS) / "torch" / "lib"
+        else:
+            spec = importlib.util.find_spec("torch")  # finds the package without running it
+            lib = Path(spec.origin).parent / "lib" if spec and spec.origin else None
+        if lib and (lib / "c10.dll").is_file():
+            os.add_dll_directory(str(lib))
+            ctypes.WinDLL(str(lib / "c10.dll"))
+    except OSError as e:  # torch then loads it itself, as before
+        print("torch dlls:", e)
 
 
 def _splash(look):

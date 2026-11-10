@@ -135,26 +135,50 @@ def envelope(src, stream=0, per_sec=2):
     return json.loads(f.read_text())
 
 
-def _has_nvenc():
+_nvenc = None
+
+
+def nvenc():
+    """Whether this ffmpeg has the NVIDIA encoder. Asked the first time a video is encoded, not at start-up (it ran
+    ffmpeg on every start, 2026-11-10), and remembered on disk for the same ffmpeg file."""
+    global _nvenc
+    if _nvenc is not None:
+        return _nvenc
+    from .paths import CACHE
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return False
+    st = Path(exe).stat()
+    key, memo = f"{exe}|{st.st_size}|{st.st_mtime_ns}", CACHE / "nvenc.json"
     try:
-        return "h264_nvenc" in _run(["ffmpeg", "-hide_banner", "-encoders"])
+        d = json.loads(memo.read_text(encoding="utf-8"))
+        if d.get("ffmpeg") == key:
+            _nvenc = bool(d["nvenc"])
+            return _nvenc
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        _nvenc = "h264_nvenc" in _run(["ffmpeg", "-hide_banner", "-encoders"])
     except Exception:
         return False
-
-
-NVENC = _has_nvenc()
+    try:
+        write_atomic(memo, json.dumps({"ffmpeg": key, "nvenc": _nvenc}).encode())
+    except OSError:
+        pass
+    return _nvenc
 
 
 def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
     """Browser-playable H.264 copy of the video (no audio; audio is played from separate stems)."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
-    enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"] if NVENC else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
+    hw = nvenc()
+    enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"] if hw else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
     head = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn", "-vf", f"scale=-2:{height},format=yuv420p"]
     tail = ["-g", "48", "-movflags", "+faststart"]
     try:
         _run_to(head + enc + tail, dst)
     except RuntimeError:
-        if not NVENC:
+        if not hw:
             raise
         _run_to(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + tail, dst)
 
@@ -226,7 +250,7 @@ def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs
     subs: list of (path, lang, title). Set burn to a subtitle path to produce an MP4 with burned subs instead."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
     if burn:
-        enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if NVENC else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
+        enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if nvenc() else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
         sub_path = str(burn).replace("\\", "/").replace(":", "\\:")
         _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
                  "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *_ai_tags(langs[0])], dst)
