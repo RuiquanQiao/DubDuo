@@ -18,7 +18,7 @@ from cdp import Browser, _free_port, _WS  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-user32.CreateDesktopW.restype = ctypes.c_void_p
+user32.CreateDesktopW.restype = user32.GetThreadDesktop.restype = ctypes.c_void_p
 user32.CreateDesktopW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
 user32.SetThreadDesktop.argtypes = [ctypes.c_void_p]
 user32.CloseDesktop.argtypes = [ctypes.c_void_p]
@@ -79,7 +79,12 @@ class Window:
         """`cmd`: what to start (default: this source tree); `home`: a throw-away DUBDUO_HOME."""
         user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         name = f"DubDuoTest{os.getpid()}"
-        self.desk = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)
+        if os.environ.get("GITHUB_ACTIONS"):
+            # nobody sits at that machine, so the ordinary desktop will do. On one of its own WebView2 found no window there
+            # ("Invalid window handle", 2026-12-30); probably because everything runs as administrator there
+            name, self.desk = None, user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+        else:
+            self.desk = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)
         if not self.desk or not user32.SetThreadDesktop(self.desk):  # this thread now sees that desktop's windows only
             raise ctypes.WinError(ctypes.get_last_error())
         self.port = _free_port()

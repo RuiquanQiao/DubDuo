@@ -1,0 +1,8 @@
+#!/bin/sh
+# Only main and tags leave this computer, and only commits made with a GitHub noreply address.
+while read -r ref sha remote_ref remote_sha; do
+  case "$remote_ref" in refs/heads/main|refs/tags/*|refs/heads/pr/*) ;; *) echo "[DubDuo] $remote_ref is not pushed: only main, tags and pr/* branches are"; exit 1;; esac
+  case "$sha" in *[!0]*) ;; *) continue;; esac
+  if git log --format='%ae%n%ce' "$sha" | grep -v 'noreply' | grep -q .; then echo "[DubDuo] refused: a commit carries a personal e-mail address"; exit 1; fi
+  if git log --name-only --format= "$sha" | grep -qE '^(private|poc|workspace|\.claude)/|\.env$'; then echo "[DubDuo] refused: private files in the history"; exit 1; fi
+done
