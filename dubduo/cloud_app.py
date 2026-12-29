@@ -11,8 +11,13 @@ images do not have DubDuo's other libraries. A container goes away after two idl
 Voice of a character: its reference audio is stored once under a hash (modal.Dict, forgotten by Modal after a week
 without use) and every line names the hash, so a whole episode does not send the same clips 300 times.
 """
+import os
+import time
+import uuid
+
 import modal
 
+BORN, MACHINE = time.time(), os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex   # of this container
 NAME = "dubduo"
 IDLE = 120          # seconds a container waits for more work before it stops
 GPU = {"separate": "L4", "whisper": "L4", "qwen": "L4", "index": "L4", "drama": "H100"}
@@ -56,6 +61,18 @@ fetch_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggin
 
 class VoiceGone(Exception):
     """The reference audio under this hash has expired: send it again."""
+
+
+def _metered(work):
+    """The result and (machine, when it started, when this call ended), from which usage.py works out the cost: the caller
+    cannot tell the minutes it waited for a free machine, which cost nothing, from the ones that are paid."""
+    import functools
+
+    @functools.wraps(work)
+    def run(*args, **kwargs):
+        out = work(*args, **kwargs)
+        return out, (MACHINE, BORN, time.time())
+    return run
 
 
 def _once(load):
@@ -109,6 +126,7 @@ def _flac(x, sr):
 # ---------------------------------------------------------------- voices out of the soundtrack
 
 @app.function(image=base_image, gpu=GPU["separate"], volumes={"/cache": models_volume}, timeout=3600, scaledown_window=IDLE)
+@_metered
 def separate(audio: bytes, model: str, overlap: int) -> dict:
     """The original soundtrack (FLAC) → {"vocals.flac": bytes, "bgm.peaks50.json": bytes}."""
     import tempfile
@@ -127,6 +145,7 @@ def separate(audio: bytes, model: str, overlap: int) -> dict:
 # ---------------------------------------------------------------- speech recognition
 
 @app.function(image=base_image, gpu=GPU["whisper"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=IDLE)
+@_metered
 def whisper(what: str, model: str, clips: list, lang: str) -> list:
     """what: "transcribe" → [(text, confidence)], "listen" → [text], "detect" → [language code] for 16 kHz FLAC clips."""
     from dubduo import asr
@@ -154,6 +173,7 @@ class Qwen:
         models_volume.commit()
 
     @modal.method()
+    @_metered
     def speak(self, line: dict) -> bytes:
         _ready(self)
         import torch
@@ -212,6 +232,7 @@ class Index:
             raise RuntimeError("IndexTTS: " + (got or "the model process ended, see the log on modal.com"))
 
     @modal.method()
+    @_metered
     def speak(self, line: dict) -> bytes:
         _ready(self)
         import json
@@ -266,6 +287,7 @@ class Drama:
         self.seen = {}
 
     @modal.method()
+    @_metered
     def speak(self, line: dict) -> bytes:
         _ready(self)
         import base64

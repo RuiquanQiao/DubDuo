@@ -13,7 +13,8 @@ class LLMError(RuntimeError):
 
 
 RETRIES = 3          # attempts after the first, for errors that are usually gone a moment later
-_PERMANENT = (400, 401, 403, 404)  # wrong key / model name / request: retrying won't help
+_PERMANENT = (400, 401, 402, 403, 404)  # wrong key / no credit / model name / request: retrying won't help
+_MEANING = {401: "API Key 无效或已过期", 402: "该模型的可用额度不足，请在模型服务的网站充值，或在「设置 › 翻译模型」中更换模型"}
 
 
 def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage=None, retries=RETRIES):
@@ -37,7 +38,7 @@ def chat(messages, temperature=0.3, json_mode=True, cfg=None, timeout=180, usage
 def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
     cfg = cfg or settings.load()["llm"]
     if not cfg.get("base_url") or not cfg.get("model"):
-        e = LLMError("尚未配置语言模型。请在「设置 → 翻译与剧本分析模型」中配置")
+        e = LLMError("尚未配置语言模型。请在「设置 › 翻译模型」中配置")
         e.config = True
         raise e
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
@@ -46,7 +47,8 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
         body["response_format"] = {"type": "json_object"}
     r = _post(cfg["base_url"].rstrip("/") + "/chat/completions", body, headers, timeout)
     if r.status_code >= 400:
-        e = LLMError(f"语言模型返回错误 {r.status_code}：{r.text[:300]}")
+        why = _MEANING.get(r.status_code)
+        e = LLMError(f"语言模型返回错误 {r.status_code}：{why + '。' if why else ''}{r.text[:300]}")
         e.status = r.status_code
         raise e
     try:

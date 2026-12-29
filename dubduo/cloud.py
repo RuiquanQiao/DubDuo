@@ -274,13 +274,14 @@ def _call(fn, *args, gpu=""):
     meter = usage.current() if gpu else None
     for attempt in range(3):
         try:
-            if meter:
-                meter.begin(gpu, GPU[gpu], WORKERS if gpu in ("qwen", "index") else 1, IDLE)
-            try:
-                return _wait(fn.spawn(*args))
-            finally:
-                if meter:
-                    meter.end(gpu, GPU[gpu], IDLE)
+            out = _wait(fn.spawn(*args))
+            if not gpu:
+                return out
+            # right after an update a machine with the previous version may still answer: it does not report its times
+            out, machine = out if isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], tuple) else (out, None)
+            if meter and machine:
+                meter.ran(gpu, GPU[gpu], IDLE, *machine)
+            return out
         except VoiceGone:
             raise
         except Exception as e:  # noqa: BLE001

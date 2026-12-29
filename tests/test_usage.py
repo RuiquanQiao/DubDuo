@@ -80,23 +80,20 @@ if not bad:
     ok(auto["name"] == "第 1 集" and auto["minutes"] == 10, "name and length")
 ok("第 1 集" in usage.csv() and usage.csv().count("\n") == 6, f"csv: {usage.csv()}")
 
-# rented cards: six calls at once on at most four cards for 100 s, then 60 s pause (they stay up), then one call for 10 s,
-# then 500 s nothing (they went after 120), then one call for 10 s and the 120 s it stays ready
+# rented machines report when they started and when each call ended; they stay up, and paid, for 120 s after the last one
 m = usage.Meter("voice")
-for _ in range(6):
-    m.begin("qwen", "L4", 4, 120, now=0)
-for _ in range(6):
-    m.end("qwen", "L4", 120, now=100)
-m.begin("qwen", "L4", 4, 120, now=160)
-m.end("qwen", "L4", 120, now=170)
-m.begin("qwen", "L4", 4, 120, now=670)
-m.end("qwen", "L4", 120, now=680)
-m.begin("separate", "L4", 1, 120, now=0)
-m.end("separate", "L4", 120, now=30)
+m.ran("qwen", "L4", 120, "a", 1000, 1060)
+m.ran("qwen", "L4", 120, "b", 1010, 1100)
+m.ran("qwen", "L4", 120, "a", 1000, 1090)   # the same machine, a later line
+m.ran("qwen", "L4", 120, "a", 1000, 1080)   # answers may arrive out of order
+m.ran("separate", "L4", 120, "c", 1000, 1030)
 got, other = m.record("done")["cloud"]
+want = (1090 + 120 - 1000) + (1100 + 120 - 1010)
+ok(got["seconds"] == want and got["usd"] == round(want / 3600 * 0.80, 4), f"machine seconds {got}, expected {want}")
 ok(other["step"] == "prepare" and other["seconds"] == 150, f"separation runs on a machine of its own: {other}")
-want = 4 * (100 + 60 + 10 + 120) + 10 + 120
-ok(got["seconds"] == want and got["usd"] == round(want / 3600 * 0.80, 4), f"card seconds {got}, expected {want}")
+n = usage.Meter("voice")
+n.ran("qwen", "L4", 120, "a", 1000, 1200)   # the next task on a machine that is still up: only what is new
+ok(n.record("done")["cloud"][0]["seconds"] == 110, f"charged twice: {n.record('done')['cloud']}")
 
 print("; ".join(bad) if bad else "ok")
 sys.exit(1 if bad else 0)

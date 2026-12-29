@@ -2,8 +2,8 @@
 
 One line of JSON per finished task in workspace/usage.jsonl, also for a task that failed or was stopped: it was paid for
 all the same. A task is a job (pipeline.Job) or a single request (retranslate a line, suggest a glossary). Tokens are the
-numbers the service reports. The cloud part is an estimate: the time the cards worked for this task and the two minutes
-they stay ready afterwards, at the list price of the card. The exact bill is the one of the Modal account.
+numbers the service reports. The cloud part is an estimate: the time the machines were up for this task, as they report it,
+and the two minutes they stay ready afterwards, at the list price of the card. A machine that failed reports nothing. The exact bill is the one of the Modal account.
 """
 import json
 import threading
@@ -15,6 +15,7 @@ FILE = paths.WORKSPACE / "usage.jsonl"
 PRICE = {"L4": 0.80, "H100": 3.95}   # US dollars per hour, modal.com/pricing 2026-12
 STEP = {"separate": "prepare", "whisper": "transcribe"}   # the work a card does (cloud_app.GPU) → its step; the rest is voice
 _lock = threading.Lock()
+_paid = {}   # machine → until when it has been charged to a task
 _local = threading.local()
 _job = None   # the meter of the job at work: its helper threads have none of their own
 
@@ -30,29 +31,20 @@ class Meter:
             for i, n in enumerate((prompt, completion, 1)):
                 r[i] += n
 
-    def _card(self, work, gpu, idle, now):
-        """Each kind of work has machines of its own. Books the time since the last change: the cards at work, or the ones still waiting for more."""
-        c = self.cards.setdefault((work, gpu), {"busy": 0, "up": 0, "last": now, "seconds": 0.0})
-        gone = now - c["last"]
-        c["seconds"] += c["up"] * (gone if c["busy"] else min(gone, idle))
-        if not c["busy"] and gone >= idle:
-            c["up"] = 0
-        c["last"] = now
-        return c
-
-    def begin(self, work, gpu, limit, idle, now=None):
+    def ran(self, work, gpu, idle, machine, born, end):
+        """A call ended on this machine. It is paid from its start until `idle` seconds after its last call; what an
+        earlier task has already been charged for is not charged again."""
+        with _lock:
+            until = _paid.get(machine, born)
+            if end + idle <= until:
+                return
+            _paid[machine] = end + idle
         with self.lock:
-            c = self._card(work, gpu, idle, time.time() if now is None else now)
-            c["busy"] += 1
-            c["up"] = max(c["up"], min(c["busy"], limit))
+            k = (work, gpu)
+            self.cards[k] = self.cards.get(k, 0.0) + end + idle - until
 
-    def end(self, work, gpu, idle, now=None):
-        with self.lock:
-            self._card(work, gpu, idle, time.time() if now is None else now)["busy"] -= 1
-
-    def record(self, status, idle=120):
-        cloud = [{"step": STEP.get(w, "voice"), "gpu": g, "seconds": round(c["seconds"] + c["up"] * idle), "usd": round((c["seconds"] + c["up"] * idle) / 3600 * PRICE[g], 4)}
-                 for (w, g), c in self.cards.items()]
+    def record(self, status):
+        cloud = [{"step": STEP.get(w, "voice"), "gpu": g, "seconds": round(sec), "usd": round(sec / 3600 * PRICE[g], 4)} for (w, g), sec in self.cards.items()]
         llm = [{"step": s, "model": m, "prompt": r[0], "completion": r[1], "calls": r[2]} for (s, m), r in self.llm.items()]
         return {"at": round(self.at), "seconds": round(time.time() - self.at), "kind": self.kind, "pid": self.pid, "status": status, "llm": llm, "cloud": cloud}
 

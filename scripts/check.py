@@ -102,7 +102,7 @@ def check_units():
         results = list(pool.map(run, tests))
     for (test, what), r in zip(tests, results):
         if r.returncode:
-            fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
+            fail(f"tests/{test}", f"{what}: " + (next((x for x in r.stdout.splitlines()[::-1] if "FAIL" in x), "") or (r.stderr.strip().splitlines() or r.stdout.strip().splitlines() or [""])[-1])[:300])
     if "winproc import install" not in (ROOT / "dubduo" / "app.py").read_text(encoding="utf-8"):
         fail("dubduo/app.py", "the exe must call winproc.install() so ffmpeg runs without a console window")
 

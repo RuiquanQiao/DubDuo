@@ -44,6 +44,9 @@ def main():
     r, n = run([(200, {"choices": [{"message": {"content": "sorry, no json"}}]}), (200, OK)])
     if r != {"en": "Hurry!"} or n != 2:
         bad.append(f"malformed reply: expected a retry, got {r!r} after {n}")
+    r, n = run([(402, "Add usage credits"), (200, OK)])
+    if n != 1 or "额度" not in str(r):
+        bad.append(f"402 (no credit left) must say so at once, got {r!r} after {n} calls")
     r, n = run([(401, "invalid key"), (200, OK)])
     if not isinstance(r, llm.LLMError) or n != 1:
         bad.append(f"401 must fail at once, got {r!r} after {n} calls")

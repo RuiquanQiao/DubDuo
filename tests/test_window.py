@@ -47,7 +47,11 @@ NCHITTEST, KEYDOWN, SYSCOMMAND = 0x84, 0x100, 0x112
 exe = [str(ROOT / "dist" / "DubDuo" / "DubDuo.exe")] if "--exe" in sys.argv else None
 w = Window(home, exe)
 try:
-    p = Page(w.port)
+    try:
+        p = Page(w.port)
+    except OSError:  # what the program itself says about it
+        print("FAIL no page in the window; dubduo.log:\n" + (w.log.read_text(encoding="utf-8", errors="replace")[-3000:] if w.log.exists() else "(none)"))
+        raise
     p.until("document.querySelector('.home') && document.querySelector('.win-btn.max')", 30)
     frame = lambda: p.js("document.documentElement.dataset.frame")
     btn = lambda name: f"document.querySelector('.win-btn.{name}')"

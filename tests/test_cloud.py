@@ -135,5 +135,26 @@ asr.on_model = lambda what, model, clips, lang, **k: [("here", 0.5)] * len(clips
 check(asr.transcribe(x, [(0, 1)], lang="ja") == [("here", 0.5)], "and stays here when that step is switched off")
 check(asr.transcribe(x, [], lang="ja") == [], "no lines: nothing is started")
 
+# a finished call brings the machine's times along; one of the previous version, still up after an update, does not
+from dubduo import usage  # noqa: E402
+
+
+class Remote:
+    def __init__(self, answer):
+        self.answer = answer
+
+    def spawn(self, *args):
+        return self
+
+    def get(self, timeout):
+        return self.answer
+
+
+m = usage.begin("qc")
+check(cloud._call(Remote((["you"], ("m1", 100.0, 160.0))), gpu="whisper") == ["you"], "the answer without the machine's times")
+check(cloud._call(Remote(["you"]), gpu="whisper") == ["you"], "an answer of the version before the update is accepted")
+check(m.record("done")["cloud"] == [{"step": "transcribe", "gpu": "L4", "seconds": 180, "usd": 0.04}], f"60 s at work and 120 s ready are booked: {m.record('done')['cloud']}")
+usage.finish(m, "done")
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
