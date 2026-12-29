@@ -38,12 +38,32 @@ def full_build():
     print(f"[DubDuo] full exe build done in {time.time() - t:.0f}s")
 
 
+def mirror(src, dst):
+    """Make dst the same as src, also while DubDuo is running: its DLL is then locked, and deleting the folder first
+    would stop halfway and leave a broken program. A file in use can still be renamed; it goes at the next update."""
+    skip = ("__pycache__",)
+    want = {f.relative_to(src) for f in src.rglob("*") if f.is_file() and not set(f.parts) & set(skip)}
+    for f in [f for f in dst.rglob("*") if f.is_file()] if dst.exists() else []:
+        if f.relative_to(dst) not in want:
+            try:
+                f.unlink()
+            except PermissionError:  # still in use
+                pass
+    for rel in want:
+        a, b = src / rel, dst / rel
+        if b.exists() and a.read_bytes() == b.read_bytes():
+            continue
+        b.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(a, b)
+        except PermissionError:
+            b.rename(b.with_name(f"{b.name}.{time.time_ns()}.old"))
+            shutil.copy2(a, b)
+
+
 def fast_sync():
     for sub in ("web", "dubduo"):
-        dst = INTERNAL / sub
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(ROOT / sub, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        mirror(ROOT / sub, INTERNAL / sub)
     print("[DubDuo] exe updated (fast sync of dubduo/ and web/)")
 
 

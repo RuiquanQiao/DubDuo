@@ -144,6 +144,16 @@ class Window:
     def post(self, msg, w=0, l=0, h=None):
         return user32.PostMessageW(h or self.hwnd, msg, w, l)
 
+    def told_buttons(self):
+        """Where the window says its minimise, maximise and close buttons are (WM_GETTITLEBARINFOEX): Windows asks this
+        to place the snap layouts."""
+        class Info(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("bar", wintypes.RECT), ("state", wintypes.DWORD * 6), ("rect", wintypes.RECT * 6)]
+        t = Info()
+        t.cb = ctypes.sizeof(t)
+        self.send(0x33F, 0, ctypes.addressof(t))
+        return [(t.rect[i].left, t.rect[i].top, t.rect[i].right, t.rect[i].bottom) for i in (2, 3, 5)]
+
     @property
     def zoomed(self):
         return bool(user32.IsZoomed(self.hwnd))

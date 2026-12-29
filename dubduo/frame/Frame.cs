@@ -21,7 +21,7 @@ namespace DubDuo
     {
         public const int WM_SIZE = 0x5, WM_ACTIVATE = 0x6, WM_SETFOCUS = 0x7, WM_WINDOWPOSCHANGING = 0x46, WM_WINDOWPOSCHANGED = 0x47, WM_SETCURSOR = 0x20, WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84,
             WM_NCMOUSEMOVE = 0xA0, WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONUP = 0xA2, WM_NCLBUTTONDBLCLK = 0xA3, WM_NCRBUTTONUP = 0xA5,
-            WM_NCMOUSELEAVE = 0x2A2, WM_SYSCOMMAND = 0x112, WM_CONTEXTMENU = 0x7B, WM_SYSMENU = 0x313, WM_DPICHANGED = 0x2E0, WM_EXITSIZEMOVE = 0x232;
+            WM_NCMOUSELEAVE = 0x2A2, WM_SYSCOMMAND = 0x112, WM_CONTEXTMENU = 0x7B, WM_SYSMENU = 0x313, WM_DPICHANGED = 0x2E0, WM_EXITSIZEMOVE = 0x232, WM_GETTITLEBARINFOEX = 0x33F;
         public const int HTCAPTION = 2, HTMAXBUTTON = 9, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
         public const int SC_SIZE = 0xF000, SC_MOVE = 0xF010, SC_MINIMIZE = 0xF020, SC_MAXIMIZE = 0xF030, SC_CLOSE = 0xF060, SC_RESTORE = 0xF120, SC_KEYMENU = 0xF100;
         public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
@@ -38,6 +38,7 @@ namespace DubDuo
         [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT p);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr h);
@@ -326,6 +327,10 @@ namespace DubDuo
                 case Win.WM_NCRBUTTONUP:
                     if ((int)m.WParam == Win.HTCAPTION) { Menu(m.LParam); m.Result = IntPtr.Zero; return; }
                     break;
+                case Win.WM_GETTITLEBARINFOEX:
+                    base.WndProc(ref m);
+                    if (btnW > 0) TellButtons(m.LParam);
+                    return;
                 case Win.WM_SYSMENU:  // right click on the taskbar button (Shift) and others: a menu at that point
                     if (core != null) { Menu(m.LParam); m.Result = IntPtr.Zero; return; }
                     break;
@@ -342,6 +347,30 @@ namespace DubDuo
                     break;
             }
             base.WndProc(ref m);
+        }
+
+        /// <summary>Windows asks where the title bar and its buttons are, and hangs the snap layouts on the answer. Its own
+        /// answer comes from the caption that is no longer there: a maximise button one pixel high (no layouts, 2026-12-29).</summary>
+        void TellButtons(IntPtr info)
+        {
+            Win.RECT c;
+            Win.GetClientRect(Handle, out c);
+            Win.POINT o = new Win.POINT();
+            Win.ClientToScreen(Handle, ref o);
+            int left = o.X + c.Right - btnRight - btnW, top = o.Y + btnTop, bottom = top + btnH;
+            // TITLEBARINFOEX: size, bar, 6 states, 6 rectangles (0 bar, 2 minimise, 3 maximise, 5 close)
+            Rect(info, 4, o.X, o.Y, o.X + c.Right, bottom);
+            Rect(info, 44 + 2 * 16, left - btnW, top, left, bottom);
+            Rect(info, 44 + 3 * 16, left, top, left + btnW, bottom);
+            Rect(info, 44 + 5 * 16, left + btnW, top, left + 2 * btnW, bottom);
+        }
+
+        static void Rect(IntPtr p, int at, int l, int t, int r, int b)
+        {
+            Marshal.WriteInt32(p, at, l);
+            Marshal.WriteInt32(p, at + 4, t);
+            Marshal.WriteInt32(p, at + 8, r);
+            Marshal.WriteInt32(p, at + 12, b);
         }
 
         /// <summary>An automatically hidden taskbar appears when the mouse touches its screen edge: a maximised window

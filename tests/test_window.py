@@ -75,6 +75,15 @@ try:
     for sel in (".top .logo", ".top .btn", ".win-btn.min", ".win-btn.close"):
         check(page_hit(*centre(sel)) == 1, f"{sel} takes clicks")
     check(page_hit(*centre(".win-btn.max")) == 9, "the maximise button is one to Windows (snap layouts)")
+    def told_right():
+        """The answer to Windows' question matches the buttons the page draws (within a pixel)."""
+        x, y = w.client()[:2]
+        for name, told in zip(("min", "max", "close"), w.told_buttons()):
+            r = p.js(f"(() => {{ const r = {btn(name)}.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }})()")
+            if any(abs(a - b) > 1 for a, b in zip(told, (x + r[0] * k, y + r[1] * k, x + r[2] * k, y + r[3] * k))):
+                return False
+        return True
+    check(soon(told_right), f"Windows is told where the buttons are (it said a maximise button 1 px high: no snap layouts; now {w.told_buttons()[1]})")
     mid = (cl[0] + cl[2]) // 2
     check([hit(x, cl[1] + 2) for x in (cl[0] + 2, mid, cl[2] - 3)] == [13, 12, 14], "the top edge and its corners resize the window")
 
@@ -88,6 +97,7 @@ try:
         press_max()
         ok = soon(lambda: w.zoomed and frame() == "maximized")
         top = w.client()[1]
+        told = soon(told_right, 2)
         press_max()
         ok = ok and soon(lambda: not w.zoomed and frame() == "normal")
         p.js(btn("min") + ".click()")
@@ -98,6 +108,7 @@ try:
         if not ok:
             break
     check(ok, "the buttons maximise, restore and minimise the window, and the page knows")
+    check(told, "the buttons are told correctly for a maximised window too")
     check(top == 0, f"a maximised window's bar starts at the screen's edge (at {top})")
     check(w.rect() == win, f"after three rounds the window is where and as large as it was ({win} -> {w.rect()})")
 
