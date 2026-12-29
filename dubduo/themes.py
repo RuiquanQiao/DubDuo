@@ -1,13 +1,14 @@
 """Interface themes and text sizes (settings 'theme', 'ui_size'). The colours themselves live in web/style.css
 ([data-look=…]); here only what the native window needs before the page has drawn: whether the look is dark,
-the colour behind the page while it loads, and the title bar's colours (Windows draws the title bar)."""
+the colour behind the page while it loads, and the colour of the thin line around the window (Windows draws it; the
+title bar itself is part of the page: web/window.js)."""
 
-# look id -> window background, title bar (caption, caption text, border) as #rrggbb, dark
+# look id -> window background, window border as #rrggbb, dark
 LOOKS = {
-    "graphite": {"label": "石墨", "dark": True, "bg": "#151515", "caption": "#232323", "caption_text": "#e6e6e6", "border": "#383838"},
-    "midnight": {"label": "午夜", "dark": True, "bg": "#0f1420", "caption": "#151b29", "caption_text": "#dfe5f0", "border": "#2a3347"},
-    "daylight": {"label": "日光", "dark": False, "bg": "#f3f4f6", "caption": "#ffffff", "caption_text": "#1f2329", "border": "#d5d8de"},
-    "paper": {"label": "纸本", "dark": False, "bg": "#ebe7e2", "caption": "#e3ded8", "caption_text": "#252f3d", "border": "#cfc8bf"},
+    "graphite": {"label": "石墨", "dark": True, "bg": "#151515", "border": "#383838"},
+    "midnight": {"label": "午夜", "dark": True, "bg": "#0f1420", "border": "#2a3347"},
+    "daylight": {"label": "日光", "dark": False, "bg": "#f3f4f6", "border": "#d5d8de"},
+    "paper": {"label": "纸本", "dark": False, "bg": "#ebe7e2", "border": "#cfc8bf"},
 }
 THEMES = ["system", *LOOKS]  # "system": 石墨 or 日光, as Windows is set (dark or light apps)
 SIZES = ["compact", "standard", "large"]

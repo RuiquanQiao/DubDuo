@@ -6,6 +6,7 @@ uncaught exceptions, console errors, and HTTP responses with status >= 400.
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -21,6 +23,11 @@ BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
 
 
 def find_browser():
+    """chrome-headless-shell first: headless Chrome and Edge still create a real, hidden window that shows up in Alt+Tab."""
+    shells = sorted((Path.home() / ".cache" / "puppeteer" / "chrome-headless-shell").glob("*/*/chrome-headless-shell.exe"),
+                    key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.parent.name)])
+    if shells:
+        return str(shells[-1])
     for b in BROWSERS:
         if os.path.isfile(b) or shutil.which(b):
             return b

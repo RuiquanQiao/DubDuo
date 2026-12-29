@@ -185,7 +185,7 @@ label.field > * { color: var(--text); font-size: var(--fs-body); white-space: no
 details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small); }
 
 /* ---------- top bar ---------- */
-.top { height: 46px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
+.top { height: var(--bar-h); flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
 .logo { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: calc(var(--fs-body) + 1px); letter-spacing: -0.01em; cursor: pointer; }
 .logo svg { width: 20px; height: 20px; }
 .crumb { color: var(--dim); font-size: var(--fs-small); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

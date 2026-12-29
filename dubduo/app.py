@@ -73,9 +73,13 @@ def main():
         _window.load_url(f"http://127.0.0.1:{port}/")
 
     global _window
-    _window = webview.create_window("DubDuo", html=_splash(look), width=1500, height=940, min_size=(1100, 700),
+    try:
+        _own_title_bar()
+    except Exception as e:  # noqa: BLE001  (the window then has Windows' title bar)
+        print("title bar:", e)
+    _window = webview.create_window("DubDuo", html=_splash(_look), width=1500, height=940, min_size=(1100, 700),
                                     background_color=look["bg"], js_api=Bridge())
-    _window.events.shown += lambda: _titlebar(_look)
+    _window.events.shown += lambda: _frame_look(_look)
     webview.start(boot, private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     for s in servers:
         s.should_exit = True
@@ -104,23 +108,67 @@ def _pin_torch_dlls():
 
 
 def _splash(look):
-    """What the window shows for the few seconds before the server answers: the logo and one line, in the theme."""
-    fg = look["caption_text"]
-    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-html, body {{ height: 100%; margin: 0; background: {look["bg"]}; color: {fg}; font: 15px "Inter", "Microsoft YaHei UI", sans-serif; }}
-body {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }}
-span {{ opacity: .6; }}
-</style></head><body><svg width="56" height="56" viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/>
-<circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg><span>正在启动 DubDuo…</span></body></html>"""
+    """What the window shows for the few seconds before the server answers: the logo and one line, in the theme, under
+    the same title bar as the page (web/window.js, inlined), so the window can already be moved or closed."""
+    web = Path(__file__).resolve().parent.parent / "web"
+    read = lambda name: (web / name).read_text(encoding="utf-8")
+    css = read("style.css")
+    tokens = css[css.index(":root, [data-look="):css.index("/* Text size")]  # the themes' colours only
+    return f"""<!doctype html><html lang="zh-CN" data-look="{look}"><head><meta charset="utf-8"><title>DubDuo</title><style>
+{tokens}
+{read("window.css")}
+html, body {{ height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 15px "Inter", "Noto Sans SC", "Microsoft YaHei UI", sans-serif; }}
+body {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; user-select: none; cursor: default; }}
+body > span {{ opacity: .6; }}
+</style></head><body><div class="win-drag"></div><svg width="56" height="56" viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/>
+<circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg><span>正在启动 DubDuo…</span><script>{read("window.js")}</script></body></html>"""
 
 
 _look = "graphite"
+_frame = None  # DubDuo.Frame (frame/Frame.cs): the window without Windows' title bar
 
 
-def _titlebar(look):
-    """Windows draws the title bar white by default. Colour it like the theme's top bar (Windows 11; Windows 10
-    takes the dark/light mode only). Found by title and process, not through the Window object (see below).
-    Called again when the theme changes (Bridge.set_look)."""
+def _own_title_bar():
+    """Take Windows' title bar off the window before it is first shown, and let the page act as one (web/window.js).
+    pywebview's own `frameless` is not used: it removes the whole frame, and with it snapping, the shadow, round
+    corners, resizing and the minimise animation. If anything here fails the window keeps Windows' title bar."""
+    if sys.platform != "win32":
+        return
+    import clr
+    from webview.platforms import edgechromium
+    clr.AddReference(str(Path(__file__).resolve().parent / "frame" / "DubDuoFrame.dll"))
+    from DubDuo import Frame
+    cls = edgechromium.EdgeChrome
+    create, ready, message = cls.__init__, cls.on_webview_ready, cls.on_script_notify
+
+    def init(self, form, window, cache_dir):
+        global _frame
+        create(self, form, window, cache_dir)
+        try:
+            _frame = Frame(form, self.webview)
+        except Exception as e:  # noqa: BLE001
+            print("title bar:", e)
+
+    def on_ready(self, sender, args):
+        try:
+            if _frame and args.IsSuccess:
+                sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True  # CSS app-region: drag; before the first page
+                _frame.Connect(sender.CoreWebView2)
+        except Exception as e:  # noqa: BLE001
+            print("title bar:", e)
+        ready(self, sender, args)
+
+    def on_message(self, sender, args):
+        if not args.get_WebMessageAsJson().startswith('"frame:'):  # those go to Frame.cs directly
+            message(self, sender, args)
+
+    cls.__init__, cls.on_webview_ready, cls.on_script_notify = init, on_ready, on_message
+
+
+def _frame_look(look):
+    """The parts of the window Windows still draws, in the theme: the thin line around it, dark or light mode, and the
+    colour that shows for a moment while the window grows. Found by title and process, not through the Window object
+    (see below). Called again when the theme changes (Bridge.set_look)."""
     from .themes import LOOKS
     t = LOOKS.get(look, LOOKS["graphite"])
     rgb = lambda h: int(h[5:7] + h[3:5] + h[1:3], 16)  # #rrggbb -> COLORREF (0x00bbggrr)
@@ -145,12 +193,13 @@ def _titlebar(look):
             for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 20H1)
                 if dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), 4) == 0:
                     break
-            for attr, col in ((35, t["caption"]), (36, t["caption_text"]), (34, t["border"])):  # caption, caption text, border
-                c = ctypes.c_int(rgb(col))
-                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(c), 4)
+            c = ctypes.c_int(rgb(t["border"]))
+            dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(c), 4)  # DWMWA_BORDER_COLOR
+        if _frame:
+            _frame.SetBack(t["bg"])
         return bool(found)
     except Exception as e:  # cosmetic: never stop the app
-        print("title bar:", e)
+        print("window colours:", e)
         return False
 
 
@@ -189,10 +238,10 @@ class Bridge:
         return True
 
     def set_look(self, look):
-        """The page changed (or previews) its theme: the title bar follows."""
+        """The page changed (or previews) its theme: the frame around the window follows."""
         global _look
         _look = look
-        return _titlebar(look)
+        return _frame_look(look)
 
 
 if __name__ == "__main__":

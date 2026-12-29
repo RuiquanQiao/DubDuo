@@ -69,7 +69,7 @@ export function applyAppearance(theme, size) {
   if (el.dataset.look !== look) { el.dataset.look = look; dispatchEvent(new Event("dubduo-look")); }
   native()?.set_look?.(look);
 }
-// the title bar follows once the native bridge is there; 跟随系统 follows Windows while the program runs
+// the frame around the window follows once the native bridge is there; 跟随系统 follows Windows while the program runs
 addEventListener("pywebviewready", () => applyAppearance());
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => document.documentElement.dataset.theme === "system" && applyAppearance());
 applyAppearance();

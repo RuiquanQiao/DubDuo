@@ -1,9 +1,9 @@
 """Screenshot of the real app window, title bar included (check.py only sees the page inside a browser).
-Starts dist/DubDuo/DubDuo.exe, waits for its window, captures it, closes it.
+Starts dist/DubDuo/DubDuo.exe on a desktop of its own (tests/window_host.py: nothing appears on the screen), captures its
+window, closes it. The grey strips left, right and below are the invisible resize borders; on the screen they are transparent.
 Run after changes to the window or the page frame: python scripts/shot_exe.py → .cache/check/shots/exe_window.png
 """
 import ctypes
-import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -12,22 +12,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "dist" / "DubDuo" / "DubDuo.exe"
 OUT = ROOT / ".cache" / "check" / "shots" / "exe_window.png"
-
-
-def window_of(pid):
-    user32 = ctypes.windll.user32
-    found = []
-
-    def each(hwnd, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        buf = ctypes.create_unicode_buffer(64)
-        user32.GetWindowTextW(hwnd, buf, 64)
-        if owner.value == pid and buf.value == "DubDuo" and user32.IsWindowVisible(hwnd):
-            found.append(hwnd)
-        return True
-    user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
-    return found[0] if found else None
 
 
 def capture(hwnd):
@@ -57,23 +41,19 @@ def capture(hwnd):
 
 
 def main():
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, not scaled
-    proc = subprocess.Popen([str(EXE)])
+    sys.path.insert(0, str(ROOT / "tests"))
+    from window_host import Page, Window
+    home = ROOT / ".cache" / "check" / "home"  # check.py's made-up projects, never the real ones
+    w = Window(home, [str(EXE)])
     try:
-        hwnd = None
-        for _ in range(240):
-            hwnd = window_of(proc.pid)
-            if hwnd:
-                break
-            time.sleep(0.5)
-        if not hwnd:
-            sys.exit("the window did not appear")
-        time.sleep(6)  # page load
+        p = Page(w.port)
+        p.until("document.querySelector('.home')", 30)
+        time.sleep(1.5)  # fonts
         OUT.parent.mkdir(parents=True, exist_ok=True)
-        capture(hwnd).save(OUT)
+        w.shot(OUT)
         print(OUT)
     finally:
-        proc.terminate()
+        w.close()
 
 
 if __name__ == "__main__":

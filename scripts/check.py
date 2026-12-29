@@ -25,6 +25,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,15 +75,19 @@ def check_syntax():
     if r.returncode:
         fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
     # unit tests on simulated inputs: remaining-time estimate, language-model retries
-    for test, what in (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures"),
+    tests = (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures"),
                        ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong"),
                        ("test_exports.py", "exported videos: folder, naming, up-to-date check or moving old exports is wrong"),
                        ("test_download.py", "videos from a link: kept, deleted after export or fetched again at the wrong time"),
                        ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong"),
                        ("test_history.py", "undo / redo: lost when the program closes, unbounded, or the voice of a deleted line is gone"),
+                       ("test_window.py", "the window: title bar, moving, resizing, snapping, its size after maximising, or its menu is wrong"),
                        ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done"),
-                       ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a theme / text size not applied")):
-        r = subprocess.run([PY, str(ROOT / "tests" / test)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a theme / text size not applied"))
+    run = lambda t: subprocess.run([PY, str(ROOT / "tests" / t[0])], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    with ThreadPoolExecutor(4) as pool:  # each has a throw-away home of its own
+        results = list(pool.map(run, tests))
+    for (test, what), r in zip(tests, results):
         if r.returncode:
             fail(f"tests/{test}", f"{what}: " + (r.stdout.strip().splitlines() or [r.stderr[-200:]])[-1][:200])
     if "winproc import install" not in (ROOT / "dubduo" / "app.py").read_text(encoding="utf-8"):
@@ -271,6 +276,10 @@ def check_api(base, fx):
 
 
 # ---------------------------------------------------------------- 4. ui
+
+# the page as the program shows it: with its own title bar (web/window.js draws it only where WebView2 is)
+FRAME_STUB = "window.chrome = Object.assign(window.chrome || {}, {webview: {postMessage() {}, addEventListener() {}}})"
+
 
 def check_ui(base, fx):
     say("4/4 ui")
@@ -497,6 +506,10 @@ def check_ui(base, fx):
             b.wait(0.4)
         return f
 
+    def window_menu(b):
+        home(b)
+        b.js("dispatchEvent(new KeyboardEvent('keydown', {code: 'Space', key: ' ', altKey: true}))")
+        b.until("document.querySelector('.win-menu')")
     views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
@@ -505,13 +518,14 @@ def check_ui(base, fx):
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
              "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open,
-             "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
+             "window_menu": window_menu, "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if only:
         views = {k: v for k, v in views.items() if k in only}
     pre_scroll = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--at=")), None)
     b = Browser()
+    b.call("Page.addScriptToEvaluateOnNewDocument", source=FRAME_STUB)
     try:
         one = next(([tuple(map(int, a.split("=", 1)[1].split("x")))] for a in sys.argv if a.startswith("--size=")), SIZES[2:3])  # --size=1100x700 with --only
         for w, h in ([] if "--looks" in sys.argv else one if only else SIZES):  # --looks: only the themes pass (4a)
@@ -555,7 +569,7 @@ def check_ui(base, fx):
 
 # ---------------------------------------------------------------- 4a. themes and text sizes (设置 › 外观, 2026-11-10)
 
-LOOK_VIEWS = ["home", "settings", "series_panel", "editor_line_full", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop"]
+LOOK_VIEWS = ["home", "window_menu", "settings", "series_panel", "editor_line_full", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop"]
 # (look, size): every theme at the standard size, the largest size in the default theme and in a light theme
 LOOK_RUNS = [("midnight", "standard"), ("daylight", "standard"), ("paper", "standard"), ("graphite", "large"), ("paper", "large"), ("graphite", "compact")]
 # text and its background, in every theme: normal text needs 4.5:1 (WCAG AA); text on the accent colour 3:1 (buttons, bold)

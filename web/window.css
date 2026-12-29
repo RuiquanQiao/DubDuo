@@ -1,0 +1,35 @@
+/* DubDuo's own title bar (web/window.js, dubduo/frame/Frame.cs): the window controls and the window menu.
+   Also inlined into the start-up page (dubduo/app.py), which has the colour tokens but none of style.css.
+   Colours are the theme's tokens; only the close button has its own red, the one Windows uses. */
+:root { --bar-h: 46px; --win-btn: 46px; --win-close: #c42b1c; --win-close-press: #a92519; --win-on-close: #fff; }
+/* empty parts of the bar move the window (double click: maximise, right click: window menu); everything to click does not */
+[data-frame] .top, [data-frame] .win-drag { -webkit-app-region: drag; app-region: drag; user-select: none; }
+[data-frame] .top :is(a, button, .logo, .pill, [title]),
+[data-frame] :is(.win-controls, .win-menu, .modal, .menu, .select-list, .color-pop, .toast) { -webkit-app-region: no-drag; app-region: no-drag; }
+[data-frame] .top { padding-right: calc(3 * var(--win-btn) + 12px); }
+[data-frame] .top > .grow { min-width: 96px; } /* always something left to hold the window by */
+[data-frame] .top > * { transition: opacity .12s; }
+[data-frame][data-window-idle] .top > *, [data-window-idle] .win-btn:not(:hover) svg { opacity: .55; } /* another window is in front */
+/* dialogs keep clear of the window controls, which stay usable while one is open */
+[data-frame] .scrim { padding-top: var(--bar-h); }
+[data-frame] .scrim .modal { max-height: min(90vh, calc(100vh - var(--bar-h) - 16px)); }
+
+.win-drag { position: fixed; inset: 0 0 auto 0; height: var(--bar-h); }
+.win-controls { position: fixed; top: 0; right: 0; z-index: 95; display: flex; height: calc(var(--bar-h) - 1px); }
+.win-btn { width: var(--win-btn); height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); display: grid; place-items: center; cursor: default; }
+.win-btn:hover, .win-btn.hover { background: var(--hover); }
+.win-btn:active, .win-btn.press { background: var(--line); }
+.win-btn.close:hover { background: var(--win-close); color: var(--win-on-close); }
+.win-btn.close:active { background: var(--win-close-press); color: var(--win-on-close); }
+.win-btn svg, .win-menu svg { width: 10px; height: 10px; display: block; overflow: visible; fill: none; stroke: currentColor; stroke-width: var(--win-line, 1px); }
+.win-btn svg [data-crisp], .win-menu svg [data-crisp] { shape-rendering: crispEdges; }
+@media (forced-colors: active) { .win-btn:hover { background: Highlight; color: HighlightText; } }
+
+.win-menu { position: fixed; z-index: 96; min-width: 208px; padding: 4px; background: var(--raised); color: var(--text); border: 1px solid var(--pop-line);
+  border-radius: var(--r-panel, 8px); box-shadow: 0 8px 30px var(--shadow); font-size: var(--fs-small, 14px); }
+.win-menu button { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 12px; width: 100%; min-height: 30px; padding: 4px 10px; font: inherit; color: inherit;
+  text-align: left; white-space: nowrap; background: transparent; border: 0; border-radius: var(--r-ctl, 5px); cursor: default; }
+.win-menu button:focus { background: var(--accent-soft); color: var(--on-soft); outline: none; }
+.win-menu button:disabled { opacity: .4; }
+.win-menu kbd { font: inherit; color: var(--dim); }
+.win-menu hr { height: 1px; border: 0; margin: 4px 0; background: var(--line); }
