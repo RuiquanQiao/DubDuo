@@ -19,7 +19,9 @@ Exit code 0 = clean.
 """
 import json
 import os
+import queue
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -74,6 +76,9 @@ def check_syntax():
                         "sys.exit(0 if sys.platform != 'win32' or seen[-1] & 0x08000000 else 1)"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         fail("dubduo/winproc.py", "child processes would open a console window " + r.stderr[-300:])
+
+
+def check_units():
     # unit tests on simulated inputs: remaining-time estimate, language-model retries
     tests = (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures"),
                        ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong"),
@@ -83,7 +88,9 @@ def check_syntax():
                        ("test_history.py", "undo / redo: lost when the program closes, unbounded, or the voice of a deleted line is gone"),
                        ("test_window.py", "the window: title bar, moving, resizing, snapping, its size after maximising, or its menu is wrong"),
                        ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done"),
-                       ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a theme / text size not applied"))
+                       ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a style / text size not applied"),
+                       ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
+                       ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
     run = lambda t: subprocess.run([PY, str(ROOT / "tests" / t[0])], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     with ThreadPoolExecutor(4) as pool:  # each has a throw-away home of its own
         results = list(pool.map(run, tests))
@@ -108,7 +115,7 @@ BANNED = [
 ]
 UI_STRING_SOURCES = [*(f"web/{f.name}" for f in sorted((ROOT / "web").glob("*.js"))),  # every UI module, including new ones
                      "dubduo/pipeline.py", "dubduo/server.py", "dubduo/settings.py", "dubduo/versions.py", "dubduo/llm.py",
-                     "dubduo/tts.py", "dubduo/voicelib.py"]
+                     "dubduo/tts.py", "dubduo/voicelib.py", "dubduo/cloud.py"]
 
 
 def check_copy():
@@ -169,14 +176,15 @@ def check_css():
 
 # ---------------------------------------------------------------- 2. fixture + server
 
-def start_server(home):
+def start_server(home, log="server.log"):
     import socket
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    env = dict(os.environ, DUBDUO_HOME=str(home), DUBDUO_CACHE=str(Path(home) / ".cache"), PYTHONIOENCODING="utf-8",
+    env = dict(os.environ, DUBDUO_HOME=str(home), MODAL_CONFIG_PATH=str(Path(home) / "no_account.toml"),  # never the real cloud account
+               DUBDUO_CACHE=str(Path(home) / ".cache"), PYTHONIOENCODING="utf-8",
                DUBDUO_CHECK_JOBS="whole_episode_s2:running,long_names_s1:paused,standalone_s3:queued")
-    log = open(OUT / "server.log", "w", encoding="utf-8")
+    log = open(OUT / log, "w", encoding="utf-8")
     proc = subprocess.Popen([PY, "-m", "dubduo", "serve", "--port", str(port)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     for _ in range(300):
@@ -281,17 +289,53 @@ def check_api(base, fx):
 FRAME_STUB = "window.chrome = Object.assign(window.chrome || {}, {webview: {postMessage() {}, addEventListener() {}}})"
 
 
-def check_ui(base, fx):
+LANES = 3   # window sizes and looks are checked side by side, each lane with a copy of the fixture, a server and a browser
+
+
+def check_ui(fx):
     say("4/4 ui")
     sys.path.insert(0, str(ROOT / "tests"))
-    from cdp import Browser, find_browser
+    from cdp import find_browser
     if not find_browser():
         say("  (no Chrome / Edge found: UI audit skipped)")
         return
-    audit = (ROOT / "tests" / "audit.js").read_text(encoding="utf-8")
     SHOTS.mkdir(parents=True, exist_ok=True)
     for f in SHOTS.glob("*.png"):
         f.unlink()
+    only = any(a.startswith(("--only=", "--at=")) for a in sys.argv)
+    sizes = next(([tuple(map(int, a.split("=", 1)[1].split("x")))] for a in sys.argv if a.startswith("--size=")), SIZES[2:3] if only else SIZES)
+    jobs = queue.Queue()
+    for wh in [] if "--looks" in sys.argv else sizes[::-1]:  # --looks: only the looks pass (4a)
+        jobs.put(("size", wh))
+    if not only:
+        for i in range(0, len(LOOK_RUNS), 4):
+            jobs.put(("looks", LOOK_RUNS[i:i + 4]))
+
+    def lane(n):
+        home = OUT / f"lane{n}"
+        shutil.rmtree(home, ignore_errors=True)
+        shutil.copytree(OUT / "home", home)
+        f = home / "workspace" / "settings.json"  # it names the data folder: each lane its own, or they get in each other's way
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "data_dir": str(home / "data")}), encoding="utf-8")
+        proc, base = start_server(home, f"server{n}.log")
+        try:
+            ui_lane(base, fx, jobs)
+        finally:
+            proc.terminate()
+            proc.wait()
+            shutil.rmtree(home, ignore_errors=True)
+    with ThreadPoolExecutor(LANES) as pool:
+        for r in [pool.submit(lane, n) for n in range(min(LANES, jobs.qsize()))]:
+            r.result()
+    for (view, what), at in sorted(ui_problems.items()):
+        say(f"  ✗ {view} @{'/'.join(at) if len(at) < len(SIZES) else 'all sizes'}: {what}")
+    if not only and "--looks" not in sys.argv:
+        report_changes()
+
+
+def ui_lane(base, fx, jobs):
+    from cdp import Browser
+    audit = (ROOT / "tests" / "audit.js").read_text(encoding="utf-8")
     click = lambda text, sel="button": f"[...document.querySelectorAll('{sel}')].find(e => e.textContent.includes({json.dumps(text)})).click()"
     pid = lambda p: f"{base}/#p/{p}"
 
@@ -302,7 +346,7 @@ def check_ui(base, fx):
     def entry(b, title, ok=None, forbid=()):
         """A button and the window it opens must speak of the same thing (docs/ui-guidelines.md §2.9):
         「添加一集」 opens 「添加一集」 confirmed by 「添加」, never a 「新建项目」 window."""
-        got = b.js("(() => { const m = document.querySelector('.modal'); return m && {title: m.querySelector('header').innerText, "
+        got = b.js("(() => { const m = document.querySelector('.modal'); return m && {title: (m.querySelector('.paged-title') || m.querySelector('header')).innerText, "
                    "ok: (m.querySelector('footer .btn.primary') || {}).innerText || '', text: m.innerText}; })()")
         if not got:
             raise AssertionError(f"「{title}」 did not open a window")
@@ -339,7 +383,7 @@ def check_ui(base, fx):
         b.js(click("项目设置"))
         b.until("document.querySelector('.modal')")
         b.wait(0.5)
-        entry(b, "项目设置", "保存")
+        entry(b, "项目设置")
 
     def episode_menu(b):  # right-click on the last card, near the window's edge: the menu stays inside the window
         home(b)
@@ -368,13 +412,76 @@ def check_ui(base, fx):
         b.until("document.querySelector('.modal')")
         entry(b, "重命名", "重命名")
 
-    def settings(b):
-        home(b)
-        b.js("document.querySelector('.top .btn.ghost').click()")
-        b.until("document.querySelector('.modal')")
-        # the storage section arrives with its own request: without waiting, the picture depended on which came first
-        b.until("document.querySelector('.modal').innerText.includes('各集工作文件共占用')")
-        entry(b, "设置")
+    def settings(page, ready="true"):
+        """设置 opened at a section; ready: what arrives with a request of its own (else the picture depends on which came first)."""
+        def f(b):
+            home(b)
+            b.js("document.querySelector('.settings-btn').click()")
+            b.until("document.querySelector('.modal')")
+            b.js(f"document.querySelector('[data-settings-page={page}]').click()")
+            b.until(ready, 15)
+            b.wait(0.4)
+            entry(b, "设置")
+            no_system_controls(b)
+            n = b.js("[...document.querySelectorAll('.modal, .modal *, .page *')].filter((e) => !['none', undefined].includes(getComputedStyle(e).appRegion)).length")
+            if n:
+                raise AssertionError(f"{n} elements inside scrolling areas carry app-region: each is reported to the window at every scroll step (web/window.css)")
+            if b.js("[...document.querySelectorAll('.modal .btn')].some((e) => ['取消', '保存'].includes(e.innerText.trim()))"):
+                raise AssertionError("the settings still ask to be saved: every change applies at once")
+        return f
+
+    def settings_apply(b):  # a switch is stored by itself, a style shows at once, and Esc closes
+        settings("look")(b)
+        before = b.js("document.documentElement.dataset.style")
+        b.js("[...document.querySelectorAll('.looks [role=radio]')].find((e) => e.getAttribute('aria-checked') !== 'true').click()")
+        b.wait(0.6)
+        now, stored = b.js("fetch('/api/settings').then((r) => r.json()).then((r) => [document.documentElement.dataset.style, r.settings.style])")
+        req(base, "PUT", "/api/settings", {"style": before})
+        if now == before or now != stored:
+            raise AssertionError(f"a style chosen in the settings: the page shows {now}, stored {stored}, it was {before}")
+        b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape")
+        b.wait(0.4)
+        if b.js("!!document.querySelector('.modal')"):
+            raise AssertionError("Esc does not close the settings")
+
+    def settings_cloud(b):  # 云端 chosen without an account: what to do next is on the page
+        req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}})
+        try:
+            settings("compute", "document.querySelector('.modal').innerText.includes('Modal 账户')")(b)
+            if "连接" not in b.js("document.querySelector('.modal').innerText"):
+                raise AssertionError("no way to connect an account")
+        finally:
+            req(base, "PUT", "/api/settings", {"compute": {"where": "local"}})
+
+    def fullscreen(b):
+        """The player fills the screen, the controls leave while it plays, and leaving gives the page back (2026-12-30)."""
+        editor("long_names_s1")(b)
+        tops = b.js("['.vol .icon-btn', '.seg-toggle', '.loop-btn', '.full-btn'].map((s) => { const r = document.querySelector('.transport ' + s).getBoundingClientRect(); return r.top + r.height / 2; })")
+        if max(tops) - min(tops) > 3:  # 2026-12-30: 全屏 was pushed to a second line of its own at 1366 px
+            raise AssertionError(f"the player's controls do not fit on one line: {tops}")
+        tap = lambda js: b.call("Runtime.evaluate", expression=js, userGesture=True)
+        tap("document.querySelector('.full-btn').click()")
+        b.until("document.fullscreenElement && document.documentElement.hasAttribute('data-stage')", 4)
+        b.wait(0.4)
+        r = b.js("(() => { const r = document.querySelector('.player').getBoundingClientRect(); return [r.x, r.y, r.width - innerWidth, r.height - innerHeight]; })()")
+        if any(abs(v) > 1 for v in r):
+            raise AssertionError(f"full screen, but the player does not fill it: {r}")
+        b.shot(str(SHOTS / f"{b.js('innerWidth')}x{b.js('innerHeight')}_fullscreen_open.png"))
+        tap("document.querySelector('.screen .icon-btn').click()")
+        b.until("document.querySelector('.screen').classList.contains('quiet')", 8)
+        tap("document.querySelector('.full-btn').click()")
+        b.until("!document.fullscreenElement && !document.documentElement.hasAttribute('data-stage')", 4)
+        b.js("document.querySelector('video').pause(); document.querySelector('video').currentTime = 0")
+        b.wait(0.4)
+
+    def editor_picture(b):  # 编辑页布局：画面优先
+        req(base, "PUT", "/api/settings", {"editor_layout": "picture"})
+        try:
+            editor_line(0)(b)
+            if b.js("document.querySelector('.player').getBoundingClientRect().width / innerWidth") < 0.5:
+                raise AssertionError("画面优先, but the picture has less than half of the window")
+        finally:
+            req(base, "PUT", "/api/settings", {"editor_layout": "split"})
 
     def editor(p):
         def f(b):
@@ -438,7 +545,7 @@ def check_ui(base, fx):
 
     def banner_open(b):
         editor("long_names_s1")(b)
-        b.js(click("查看更新内容"))
+        b.js(click("更新内容"))
         b.wait(0.3)
 
     # controls DubDuo draws itself instead of the system's (2026-10-23: the system drop-down list looked cheap)
@@ -513,7 +620,10 @@ def check_ui(base, fx):
     views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
-             "episode_menu": episode_menu, "rename_episode": rename_episode, "settings": settings, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
+             "episode_menu": episode_menu, "rename_episode": rename_episode,
+             "settings_look": settings("look"), "settings_compute": settings("compute"), "settings_cloud": settings_cloud, "settings_voice": settings("voice"), "settings_llm": settings("llm"),
+             "settings_asr": settings("asr"), "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
+             "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
@@ -526,52 +636,56 @@ def check_ui(base, fx):
     pre_scroll = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--at=")), None)
     b = Browser()
     b.call("Page.addScriptToEvaluateOnNewDocument", source=FRAME_STUB)
+
+    def one_size(w, h):
+        b.size(w, h)
+        for name, fn in views.items():
+            try:
+                fn(b)
+                issues = b.js(audit) or []
+                if name in ("dropdown", "color_pop", "episode_menu", "undo_hint"):  # popups close on the scrolling below: a shot while open
+                    b.shot(str(SHOTS / f"{w}x{h}_{name}_open.png"))
+                if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
+                    try:
+                        b.until(f"document.querySelector({json.dumps(pre_scroll)})", 8)
+                    except Exception:  # noqa: BLE001  (not on this view: the shot shows where it should be)
+                        pass
+                    b.js(f"(document.querySelector({json.dumps(pre_scroll)}) || document.body).scrollIntoView({{block: 'center'}})")
+                    b.wait(0.3)
+                    b.shot(str(SHOTS / f"{w}x{h}_{name}_at.png"))
+                # scroll every scroll container to the end and audit again: content below the fold counts too
+                b.js("document.querySelectorAll('.inspector, .list, .modal .body').forEach(e => e.scrollTop = e.scrollHeight)")
+                b.wait(0.2)
+                issues += [i for i in (b.js(audit) or []) if i not in issues]
+            except Exception as e:  # a view that can't even be opened is a failure too
+                issues = [["broken", str(e)[:300], ""]]
+            b.shot(str(SHOTS / f"{w}x{h}_{name}.png"))
+            for kind, el, detail in issues:
+                ui_fail(name, f"{w}×{h}", f"[{kind}] {el} {detail}".strip())
+            for kind, detail in b.take_errors():
+                ui_fail(name, f"{w}×{h}", f"[{kind}] {detail}")
+            # leave modals / selections behind
+            b.js("localStorage.clear()")
+
     try:
-        one = next(([tuple(map(int, a.split("=", 1)[1].split("x")))] for a in sys.argv if a.startswith("--size=")), SIZES[2:3])  # --size=1100x700 with --only
-        for w, h in ([] if "--looks" in sys.argv else one if only else SIZES):  # --looks: only the themes pass (4a)
-            b.size(w, h)
-            for name, fn in views.items():
-                try:
-                    fn(b)
-                    issues = b.js(audit) or []
-                    if name in ("dropdown", "color_pop", "episode_menu", "undo_hint"):  # popups close on the scrolling below: a shot while open
-                        b.shot(str(SHOTS / f"{w}x{h}_{name}_open.png"))
-                    if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
-                        try:
-                            b.until(f"document.querySelector({json.dumps(pre_scroll)})", 8)
-                        except Exception:  # noqa: BLE001  (not on this view: the shot shows where it should be)
-                            pass
-                        b.js(f"(document.querySelector({json.dumps(pre_scroll)}) || document.body).scrollIntoView({{block: 'center'}})")
-                        b.wait(0.3)
-                        b.shot(str(SHOTS / f"{w}x{h}_{name}_at.png"))
-                    # scroll every scroll container to the end and audit again: content below the fold counts too
-                    b.js("document.querySelectorAll('.inspector, .list, .modal .body').forEach(e => e.scrollTop = e.scrollHeight)")
-                    b.wait(0.2)
-                    issues += [i for i in (b.js(audit) or []) if i not in issues]
-                except Exception as e:  # a view that can't even be opened is a failure too
-                    issues = [["broken", str(e)[:300], ""]]
-                b.shot(str(SHOTS / f"{w}x{h}_{name}.png"))
-                for kind, el, detail in issues:
-                    ui_fail(name, f"{w}×{h}", f"[{kind}] {el} {detail}".strip())
-                for kind, detail in b.take_errors():
-                    ui_fail(name, f"{w}×{h}", f"[{kind}] {detail}")
-                # leave modals / selections behind
-                b.js("localStorage.clear()")
-        if not only and not pre_scroll:
-            check_looks(b, views, base)
+        while True:
+            try:
+                kind, what = jobs.get_nowait()
+            except queue.Empty:
+                break
+            one_size(*what) if kind == "size" else check_looks(b, views, base, what)
     finally:
         b.close()
-    for (view, what), sizes in sorted(ui_problems.items()):
-        say(f"  ✗ {view} @{'/'.join(sizes) if len(sizes) < len(SIZES) else 'all sizes'}: {what}")
-    if not only and not pre_scroll:
-        report_changes()
 
 
 # ---------------------------------------------------------------- 4a. themes and text sizes (设置 › 外观, 2026-11-10)
 
-LOOK_VIEWS = ["home", "window_menu", "settings", "series_panel", "editor_line_full", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop"]
-# (look, size): every theme at the standard size, the largest size in the default theme and in a light theme
-LOOK_RUNS = [("midnight", "standard"), ("daylight", "standard"), ("paper", "standard"), ("graphite", "large"), ("paper", "large"), ("graphite", "compact")]
+LOOK_VIEWS = ["home", "settings_look", "editor_line_full"]   # in every look
+MORE_VIEWS = LOOK_VIEWS + ["window_menu", "settings_voice", "series_panel", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop", "editor_picture"]
+STYLES = ["linear", "notion", "github", "things", "pi", "classic", "midnight", "paper"]  # dubduo/themes.py (tests/test_appearance.py keeps them in step with the CSS)
+# (style, mode, size, views): every look at the standard size; the other sizes in two unlike looks
+LOOK_RUNS = [(st, m, "standard", LOOK_VIEWS) for m in ("dark", "light") for st in STYLES] + \
+    [("linear", "light", "large", MORE_VIEWS), ("paper", "dark", "large", MORE_VIEWS), ("linear", "dark", "compact", MORE_VIEWS), ("things", "light", "compact", LOOK_VIEWS)]
 # text and its background, in every theme: normal text needs 4.5:1 (WCAG AA); text on the accent colour 3:1 (buttons, bold)
 CONTRAST = [(fg, bg, 4.5) for fg in ("--text", "--dim", "--faint") for bg in ("--bg", "--panel")] + \
     [("--text", "--raised", 4.5), ("--dim", "--raised", 4.5), ("--text", "--field", 4.5), ("--tip-text", "--tip-bg", 4.5), ("--on-soft", "--accent-soft", 4.5),
@@ -580,37 +694,40 @@ CONTRAST = [(fg, bg, 4.5) for fg in ("--text", "--dim", "--faint") for bg in ("-
 
 
 def contrast_js(look, fg, bg):
-    """JS giving the contrast ratio of two colour tokens as the theme `look` defines them (resolved by the browser)."""
+    """JS giving the contrast ratio of two colour tokens as the look `look` defines them (resolved by the browser)."""
     return ("(() => { const d = document.createElement('div'); d.dataset.look = %s; document.body.appendChild(d); "
-            "const rgb = (v) => { d.style.color = `var(${v})`; const m = getComputedStyle(d).color.match(/[\\d.]+/g).map(Number); return m.slice(0, 3); }; "
+            "const rgb = (v) => { d.style.color = `var(${v})`; const c = document.createElement('canvas').getContext('2d'); "
+            "for (const x of v === '--panel' ? ['--panel'] : ['--panel', v]) { d.style.color = `var(${x})`; c.fillStyle = getComputedStyle(d).color; c.fillRect(0, 0, 1, 1); } "  # a tint is see-through: as it looks on a panel
+            "return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); }; "
             "const L = (c) => { const [r, g, b] = c.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; "
             "const a = L(rgb(%s)), b = L(rgb(%s)); d.remove(); return Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100; })()"
             % (json.dumps(look), json.dumps(fg), json.dumps(bg)))
 
 
-def check_looks(b, views, base):
-    """Each theme: its colours readable (contrast of every text token on its backgrounds), and the main views audited
+def check_looks(b, views, base, runs):
+    """Each look: its colours readable (contrast of every text token on its backgrounds), and the main views audited
     and photographed in it. The large text size: nothing cut off or spilling out."""
-    b.goto(base + "/")  # the tokens exist only on a DubDuo page
-    b.until("document.querySelector('.home')")
-    for look in ("graphite", "midnight", "daylight", "paper"):  # dubduo/themes.py LOOKS (tests/test_appearance.py keeps them in step with the CSS)
-        for fg, bg, need in CONTRAST:
-            r = b.js(contrast_js(look, fg, bg))
-            if r is None or r < need:
-                ui_fail("theme_" + look, "colours", f"[contrast] {fg} on {bg} is {r}:1, needs {need}:1")
+    audit = (ROOT / "tests" / "audit.js").read_text(encoding="utf-8")
     w, h = 1366, 768
     b.size(w, h)
-    for look, size in LOOK_RUNS:
-        for name in LOOK_VIEWS:
+    b.goto(base + "/")  # the tokens exist only on a DubDuo page
+    b.until("document.querySelector('.home')")
+    for style, mode, size, names in runs:
+        look = f"{style}-{mode}"
+        for fg, bg, need in CONTRAST if size == "standard" else []:
+            r = b.js(contrast_js(look, fg, bg))
+            if r is None or r < need:
+                ui_fail("look_" + look, "colours", f"[contrast] {fg} on {bg} is {r}:1, needs {need}:1")
+        # as the server would serve it: through the settings, so the page is drawn in it from the start
+        req(base, "PUT", "/api/settings", {"style": style, "mode": mode, "ui_size": size})
+        for name in names:
             tag = f"{name}@{look}-{size}"
             try:
-                # the theme as the server would serve it: through the settings, so the page is drawn in it from the start
-                req(base, "PUT", "/api/settings", {"theme": look, "ui_size": size})
                 views[name](b)
                 got = b.js("[document.documentElement.dataset.look, document.documentElement.dataset.size]")
                 if got != [look, size]:
                     raise AssertionError(f"page shows {got}, settings say {[look, size]}")
-                issues = b.js((ROOT / "tests" / "audit.js").read_text(encoding="utf-8")) or []
+                issues = b.js(audit) or []
                 b.shot(str(SHOTS / f"{w}x{h}_{name}_{look}_{size}.png"))
             except Exception as e:  # noqa: BLE001
                 issues = [["broken", str(e)[:300], ""]]
@@ -619,7 +736,7 @@ def check_looks(b, views, base):
             for kind, detail in b.take_errors():
                 ui_fail(tag, f"{w}×{h}", f"[{kind}] {detail}")
             b.js("location.protocol.startsWith('http') && localStorage.clear()")
-    req(base, "PUT", "/api/settings", {"theme": "graphite", "ui_size": "standard"})
+    req(base, "PUT", "/api/settings", {"style": "linear", "mode": "light", "ui_size": "standard"})
 
 
 # ---------------------------------------------------------------- 4b. what the screens look like now vs. the last commit
@@ -698,7 +815,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     if "--accept" in sys.argv:
         return accept_shots()
+    quick = any(a.startswith(("--only=", "--at=")) for a in sys.argv)  # a look at some views while fixing: no unit tests
     check_syntax()
+    if not quick:
+        check_units()
     check_copy()
     check_css()
     say("2/4 fixture")
@@ -713,7 +833,9 @@ def main():
     try:
         check_api(base, fx)
         if "--fast" not in sys.argv:
-            check_ui(base, fx)
+            proc.terminate()
+            proc.wait()
+            check_ui(fx)
     finally:
         proc.terminate()
     return finish(t0)

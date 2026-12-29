@@ -1,0 +1,64 @@
+"""Updating the program after a commit (scripts/sync_exe.py): a full build never touches a program that is open, and takes
+its place once it is closed (2026-12-30: PyInstaller emptied the folder of the running program first). Run: python tests/test_sync.py"""
+import atexit
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if sys.platform != "win32":
+    print("skipped: Windows only")
+    sys.exit(0)
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import sync_exe as s  # noqa: E402
+
+(ROOT / ".cache").mkdir(exist_ok=True)
+home = Path(tempfile.mkdtemp(prefix="test-sync-", dir=ROOT / ".cache"))
+atexit.register(shutil.rmtree, home, ignore_errors=True)
+s.DIST, s.NEW = home / "DubDuo", home / "new" / "DubDuo"
+s.READY, s.STAMP = s.NEW / ".built_from", s.DIST / ".built_from"
+fails = []
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+def make(folder, text, done=True):
+    (folder / "_internal").mkdir(parents=True)
+    shutil.copy(Path(sys.base_prefix) / "python.exe", folder / "DubDuo.exe")  # any program that can be started
+    for f in Path(sys.base_prefix).glob("python3*.dll"):
+        shutil.copy(f, folder)
+    (folder / "_internal" / "x.txt").write_text(text)
+    if done:
+        (folder / ".built_from").write_text(text)
+
+
+now = lambda: (s.DIST / "_internal" / "x.txt").read_text()
+make(s.DIST, "old")
+check(s.install() and now() == "old", "nothing waiting: nothing happens")
+make(s.NEW, "half", done=False)
+check(s.install() and now() == "old", "an unfinished build is not used")
+(s.NEW / ".built_from").write_text("new")
+
+p = subprocess.Popen([str(s.DIST / "DubDuo.exe"), "-S", "-c", "import time; time.sleep(60)"], creationflags=0x08000000,
+                     env={"PYTHONHOME": sys.base_prefix, "SYSTEMROOT": r"C:\Windows"})
+try:
+    time.sleep(0.5)
+    check(p.poll() is None and s.running(), "an open program is noticed")
+    check(not s.install() and now() == "old" and s.READY.exists(), "while it is open its files stay as they are and the build waits")
+finally:
+    p.kill()
+    p.wait()
+end = time.time() + 15
+while not s.install() and time.time() < end:  # as wait_and_install does: Windows holds the files of a closed program a moment longer
+    time.sleep(0.2)
+check( now() == "half" and not s.NEW.parent.exists() and not (home / "old").exists(), f"closed: the new build is in its place, nothing is left over ({now()}, {[str(f.relative_to(home)) for f in home.rglob("*")][:9]})")
+print(f"\n{len(fails)} failed" if fails else "\nall passed")
+sys.exit(1 if fails else 0)

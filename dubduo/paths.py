@@ -97,3 +97,17 @@ os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
 CACHE.mkdir(parents=True, exist_ok=True)
 WORKSPACE.mkdir(parents=True, exist_ok=True)
+
+
+def replace(tmp, dst, wait=3.0):
+    """os.replace that waits for a reader. Windows refuses to replace a file while anything has it open (another request
+    reading it, a virus scanner): an edit made at that moment was answered with an error and lost (2026-12-30)."""
+    import time
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return os.replace(tmp, dst)
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.02)

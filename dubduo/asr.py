@@ -148,54 +148,67 @@ def model_for(lang, ja_model=JA_MODEL):
     return (ja_model or JA_MODEL) if lang == "ja" else MULTI
 
 
+def on_model(what, model_id, clips, lang, batch=8, progress=None):
+    """Run Whisper over 16 kHz clips on this machine's card: on the user's computer, or in the cloud (cloud_app.whisper).
+    "transcribe" → [(text, confidence)], confidence = exp(mean token logprob); "listen" → [text] (qc.py); "detect" → [code]."""
+    proc, model = models.get(f"asr:{model_id}", lambda: _load_whisper(model_id))
+    out = []
+    for i in range(0, len(clips), batch):
+        feats = proc(clips[i:i + batch], sampling_rate=ASR_SR, return_tensors="pt").input_features.to(model.device, model.dtype)
+        with torch.no_grad():
+            if what == "detect":
+                out += [proc.tokenizer.decode([int(x)]).strip("<|>") for x in model.detect_language(feats)]
+            elif what == "listen":
+                gen = {} if model_id.endswith(".en") else {"language": lang, "task": "transcribe"}
+                out += [t.strip() for t in proc.batch_decode(model.generate(feats, max_new_tokens=120, attention_mask=None, **gen), skip_special_tokens=True)]
+            else:
+                gen = model.generate(feats, language=lang, task="transcribe", no_repeat_ngram_size=5, max_new_tokens=160,
+                                     return_dict_in_generate=True, output_scores=True)
+                scores = model.compute_transition_scores(gen.sequences, gen.scores, normalize_logits=True).float().cpu().numpy()
+                for j, t in enumerate(proc.batch_decode(gen.sequences, skip_special_tokens=True)):
+                    valid = scores[j][np.isfinite(scores[j]) & (scores[j] != 0)]
+                    conf = float(math.exp(valid.mean())) if len(valid) else 0.0
+                    t = t.strip()
+                    if _REPEAT.search(t):
+                        t, conf = _REPEAT.sub(r"\1\1", t), min(conf, 0.3)
+                    out.append((t, conf))
+        if progress:
+            progress(min(i + batch, len(clips)) / len(clips))
+    return out
+
+
+def run(what, model_id, clips, lang, progress=None):
+    """on_model where the user wants recognition to run (设置 › 处理位置)."""
+    if not clips:
+        return []
+    from . import cloud
+    if cloud.uses("asr"):
+        return cloud.whisper(what, model_id, clips, lang, progress=progress)
+    return on_model(what, model_id, clips, lang, progress=progress)
+
+
+def _clips(vocals, spans):
+    import librosa
+    v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
+    return [v16[int(a * ASR_SR):int(b * ASR_SR)] for a, b in spans]
+
+
 def detect(vocals, spans, n=24):
     """The language spoken in these lines: Whisper's language guess on up to n of the longest, majority vote.
     Returns (code, share of the lines that voted for it)."""
-    import librosa
     from collections import Counter
-    proc, model = models.get(f"asr:{MULTI}", lambda: _load_whisper(MULTI))
-    v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
     pick = sorted(spans, key=lambda x: x[0] - x[1])[:n]
     if not pick:
         return "ja", 0.0
-    votes = Counter()
-    for i in range(0, len(pick), 8):
-        audios = [v16[int(a * ASR_SR):int(b * ASR_SR)] for a, b in pick[i:i + 8]]
-        feats = proc(audios, sampling_rate=ASR_SR, return_tensors="pt").input_features.to(model.device, model.dtype)
-        with torch.no_grad():
-            ids = model.detect_language(feats)
-        votes.update(proc.tokenizer.decode([int(x)]).strip("<|>") for x in ids)
+    votes = Counter(run("detect", MULTI, _clips(vocals, pick), ""))
     lang, k = votes.most_common(1)[0]
     return lang, k / sum(votes.values())
 
 
-def transcribe(vocals, spans, model_id=JA_MODEL, batch=8, progress=None, lang="ja"):
-    """Returns [(text, confidence)] for each (start, end) span. Confidence = exp(mean token logprob).
+def transcribe(vocals, spans, model_id=JA_MODEL, progress=None, lang="ja"):
+    """Returns [(text, confidence)] for each (start, end) span.
     model_id is the Japanese model; other languages use the multilingual one."""
-    import librosa
-    model_id = model_for(lang, model_id)
-    proc, model = models.get(f"asr:{model_id}", lambda: _load_whisper(model_id))
-    v16 = librosa.resample(vocals, orig_sr=SR, target_sr=ASR_SR)
-    out = []
-    for i in range(0, len(spans), batch):
-        chunk = spans[i:i + batch]
-        audios = [v16[int(a * ASR_SR):int(b * ASR_SR)] for a, b in chunk]
-        feats = proc(audios, sampling_rate=ASR_SR, return_tensors="pt").input_features.to(model.device, model.dtype)
-        with torch.no_grad():
-            gen = model.generate(feats, language=lang, task="transcribe", no_repeat_ngram_size=5, max_new_tokens=160,
-                                 return_dict_in_generate=True, output_scores=True)
-        scores = model.compute_transition_scores(gen.sequences, gen.scores, normalize_logits=True).float().cpu().numpy()
-        texts = proc.batch_decode(gen.sequences, skip_special_tokens=True)
-        for j, t in enumerate(texts):
-            valid = scores[j][np.isfinite(scores[j]) & (scores[j] != 0)]
-            conf = float(math.exp(valid.mean())) if len(valid) else 0.0
-            t = t.strip()
-            if _REPEAT.search(t):
-                t, conf = _REPEAT.sub(r"\1\1", t), min(conf, 0.3)
-            out.append((t, conf))
-        if progress:
-            progress(min(i + batch, len(spans)) / len(spans))
-    return out
+    return run("transcribe", model_for(lang, model_id), _clips(vocals, spans), lang, progress=progress)
 
 
 def uncovered(vocals, segments, min_len=0.5):

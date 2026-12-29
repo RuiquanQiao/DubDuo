@@ -62,27 +62,61 @@ a["voice_versions"].append("v9")
 b = list_projects()[0]
 check("job" not in b and "v9" not in b["voice_versions"], "what a caller adds to a summary does not leak into the next listing")
 
+# an edit made while something reads the file is kept (Windows refuses to replace an open file)
+import threading  # noqa: E402
+held = open(f, encoding="utf-8")
+threading.Timer(0.4, held.close).start()
+try:
+    update("ep1", lambda q: setattr(q, "name", "edited while read"))
+except OSError as e:
+    print(e)
+held.close()
+check(list_projects()[0]["name"] == "edited while read", "an edit is saved although project.json was open for reading")
+
 shutil.rmtree(p.dir)
 check(list_projects() == [], "a deleted episode disappears from the list")
 
-# ---- themes
-check(themes.clean("nonsense", "huge") == ("graphite", "standard"), "unknown theme and size fall back to 石墨 and 标准")
-check(themes.resolve("system") in ("graphite", "daylight"), "跟随系统 resolves to 石墨 or 日光")
-check(all(themes.resolve(t) == t for t in themes.LOOKS), "each named theme shows itself")
-css = (Path(__file__).resolve().parent.parent / "web" / "style.css").read_text(encoding="utf-8")
-check(all(f'[data-look="{t}"]' in css for t in themes.LOOKS), "every theme in themes.py has its colours in style.css")
+# ---- styles, light and dark
+check(themes.clean({"style": "nonsense", "mode": "x", "ui_size": "huge", "other": 1}) == {"style": "linear", "mode": "system", "ui_size": "standard"}, "unknown style, mode and size fall back to the defaults")
+check(themes.resolve("notion", "system") in ("notion-light", "notion-dark"), "跟随系统 resolves to the style's light or dark look")
+check(themes.resolve("paper", "dark") == "paper-dark" and themes.resolve("bogus", "light") == "linear-light", "a style and a mode give a look")
+WEB = Path(__file__).resolve().parent.parent / "web"
+css = (WEB / "style.css").read_text(encoding="utf-8")
+check(all(css.count(f'[data-look="{t}"] {{') == 1 for t in themes.LOOKS), "every look in themes.py has its colours in style.css, once")
+import re  # noqa: E402
+for t, v in themes.LOOKS.items():
+    block = css[css.index(f'[data-look="{t}"] {{'):]
+    bg = re.search(r"--bg: (#\w+)", block)[1]
+    if bg != v["bg"]:
+        check(False, f"{t}: the window behind the page is {v['bg']}, the page {bg}")
 check(all(f'[data-size="{z}"]' in css for z in themes.SIZES), "every text size in themes.py has its scale in style.css")
-js = (Path(__file__).resolve().parent.parent / "web" / "ui.js").read_text(encoding="utf-8")
-check(all(f'id: "{t}"' in js for t in themes.THEMES), "every theme can be chosen in the settings window (web/ui.js THEMES)")
+js = (WEB / "ui.js").read_text(encoding="utf-8")
+check(all(f'id: "{t}"' in js for t in [*themes.STYLES, *themes.MODES, *themes.SIZES, *themes.LAYOUTS]), "every style, mode, size and layout can be chosen in the settings (web/ui.js)")
+
+# a box that scrolls without an opaque ground is drawn again for every step instead of moved (2026-12-30: 592 redraws in one
+# scroll of the settings against 13): the settings felt slow to refresh
+for box in (r"\.page", r"\.modal \.body", r"\.inspector", r"\.list"):
+    rule = re.search(r"^" + box + r" \{([^}]*)\}", css, re.M)[1]
+    check(re.search(r"background: var\(--(bg|panel)\)", rule), f"{box}: scrolls on an opaque ground")
+check("*:hover" not in css, "no rule changes every element under the pointer (it repainted all of them while scrolling)")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from dubduo.server import app  # noqa: E402
 c = TestClient(app)
-settings.save({"theme": "paper", "ui_size": "large"})
+# settings of a version before 2026-12-30: light or dark is kept, the design is the new default
+settings.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+settings.SETTINGS_FILE.write_text(json.dumps({"theme": "paper", "ui_size": "large"}), encoding="utf-8")
+s = settings.load()
+check((s["style"], s["mode"], s["ui_size"], "theme" in s) == ("linear", "light", "large", False), "an old theme 纸本 becomes the new style in its light mode")
+settings.save({"style": "paper", "mode": "dark"})
+check((settings.load()["style"], settings.load()["mode"]) == ("paper", "dark"), "a style chosen afterwards stays")
 page = c.get("/").text
-check('data-theme="paper" data-look="paper" data-size="large"' in page, "the page arrives with the chosen theme and size on <html>")
-r = c.put("/api/settings", json={"theme": "bogus", "ui_size": "compact"}).json()["settings"]
-check((r["theme"], r["ui_size"]) == ("graphite", "compact"), f"a bad theme sent to the server is stored as 石墨 (got {r['theme']}, {r['ui_size']})")
+check('data-style="paper" data-mode="dark" data-look="paper-dark" data-size="large" data-layout="split"' in page, "the page arrives with the chosen look, size and layout on <html>")
+r = c.put("/api/settings", json={"style": "bogus", "ui_size": "compact"}).json()["settings"]
+check((r["style"], r["mode"], r["ui_size"]) == ("linear", "dark", "compact"), "a bad style is stored as the default, what was not sent stays")
+r = c.put("/api/settings", json={"watermark": False}).json()["settings"]
+check((r["watermark"], r["style"], r["llm"]["model"]) == (False, "linear", settings.DEFAULTS["llm"]["model"]), "one switch saved by itself changes nothing else")
+check(c.put("/api/settings", json={"tts": {"model": "no/such"}}).status_code == 400, "an unknown voice model is refused")
 
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

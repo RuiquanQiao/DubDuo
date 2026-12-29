@@ -3,13 +3,14 @@ import { h, render, toChildArray } from "preact";
 import htm from "htm";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, fmtSpan, fmtClock } from "./api.js";
+import { Icon } from "./icons.js";
 
+// Popups start below the window's own title bar (window.css says why); in a browser there is none.
+const topEdge = () => 4 + (document.documentElement.hasAttribute("data-frame") ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar-h")) : 0);
+
+export { Icon };
 export const html = htm.bind(h);
 
-// settings of something (a project): a gear, drawn in the text colour
-export const GearIcon = () => html`<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3">
-  <circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M3.5 12.5l1.3-1.3M11.2 4.8l1.3-1.3" stroke-linecap="round"/>
-  <circle cx="8" cy="8" r="4.6"/></svg>`;
 export const Logo = () => html`<svg viewBox="0 0 32 32"><circle cx="11" cy="16" r="9" fill="#ff6b4a"/><circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg>`;
 
 export let toastSet = () => {};
@@ -49,29 +50,40 @@ export const crumbBus = { set: () => {} };
 export const native = () => window.pywebview && window.pywebview.api;
 
 // ======================================================================= Appearance (设置 › 外观; dubduo/themes.py)
-// <html data-theme> is the choice, data-look the colours shown (跟随系统 resolves to 石墨 or 日光), data-size the type scale.
-export const THEMES = [
-  { id: "graphite", label: "石墨", help: "深色中性灰，与剪辑软件相同，长时间看画面不刺眼。" },
-  { id: "midnight", label: "午夜", help: "深色偏蓝，比石墨更冷静。" },
-  { id: "daylight", label: "日光", help: "浅色中性，适合明亮的环境。" },
-  { id: "paper", label: "纸本", help: "浅色暖灰，像打印的配音台本，直角。" },
-  { id: "system", label: "跟随系统", help: "Windows 使用深色模式时为石墨，使用浅色模式时为日光。" },
+// <html data-style data-mode> is the choice, data-look the colours shown ("linear-dark"), data-size the type scale,
+// data-layout the editor's arrangement.
+export const STYLES = [
+  { id: "linear", label: "Linear", help: "中性灰，细线分隔，紫色强调" },
+  { id: "notion", label: "Notion", help: "白纸暖灰，粗体标题" },
+  { id: "github", label: "GitHub", help: "边框分区，绿色主按钮" },
+  { id: "things", label: "Things", help: "大圆角卡片，柔和阴影" },
+  { id: "pi", label: "Pi", help: "黑白单色，直角，细体标题" },
+  { id: "classic", label: "石墨", help: "中性灰，与剪辑软件相近" },
+  { id: "midnight", label: "午夜", help: "蓝调背景，更为冷静" },
+  { id: "paper", label: "纸本", help: "暖灰纸色，直角" },
 ];
+export const MODES = [{ id: "system", label: "跟随系统" }, { id: "light", label: "浅色" }, { id: "dark", label: "深色" }];
 export const SIZES = [{ id: "compact", label: "紧凑" }, { id: "standard", label: "标准" }, { id: "large", label: "大" }];
+export const LAYOUTS = [
+  { id: "split", label: "并排", help: "画面与台词详情在左，台词列表在右。" },
+  { id: "picture", label: "画面优先", help: "画面占据左侧，台词列表与详情在右。" },
+];
 const lightOS = () => matchMedia("(prefers-color-scheme: light)").matches;
-export const lookOf = (theme) => (theme === "system" ? (lightOS() ? "daylight" : "graphite") : THEMES.some((t) => t.id === theme) ? theme : "graphite");
+export const modeNow = (mode) => (mode === "light" || mode === "dark" ? mode : lightOS() ? "light" : "dark");
 
-export function applyAppearance(theme, size) {
+// a: any of { style, mode, size, layout }
+export function applyAppearance(a = {}) {
   const el = document.documentElement;
-  if (theme) el.dataset.theme = theme;
-  if (size) el.dataset.size = size;
-  const look = lookOf(el.dataset.theme);
-  if (el.dataset.look !== look) { el.dataset.look = look; dispatchEvent(new Event("dubduo-look")); }
+  for (const k of ["style", "mode", "size", "layout"]) if (a[k]) el.dataset[k] = a[k];
+  const look = `${el.dataset.style}-${modeNow(el.dataset.mode)}`;
+  const changed = el.dataset.look !== look || a.layout;
+  el.dataset.look = look;
+  if (changed) dispatchEvent(new Event("dubduo-look"));
   native()?.set_look?.(look);
 }
 // the frame around the window follows once the native bridge is there; 跟随系统 follows Windows while the program runs
 addEventListener("pywebviewready", () => applyAppearance());
-matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => document.documentElement.dataset.theme === "system" && applyAppearance());
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => document.documentElement.dataset.mode === "system" && applyAppearance());
 applyAppearance();
 
 // the current look, for what CSS can't colour by itself (canvas drawings read the tokens)
@@ -79,6 +91,11 @@ export function useLook() {
   const [look, set] = useState(document.documentElement.dataset.look);
   useEffect(() => { const on = () => set(document.documentElement.dataset.look); addEventListener("dubduo-look", on); return () => removeEventListener("dubduo-look", on); }, []);
   return look;
+}
+export function useLayout() {
+  const [v, set] = useState(document.documentElement.dataset.layout || "split");
+  useEffect(() => { const on = () => set(document.documentElement.dataset.layout || "split"); addEventListener("dubduo-look", on); return () => removeEventListener("dubduo-look", on); }, []);
+  return v;
 }
 export const token = (name, el = document.documentElement) => getComputedStyle(el).getPropertyValue(name).trim();
 
@@ -190,7 +207,7 @@ function useInside(ref, x, y, alt) {
   useLayoutEffect(() => {
     const r = ref.current.getBoundingClientRect();
     const left = x + r.width > innerWidth - 4 && alt != null ? alt - r.width : x;
-    setPos({ left: Math.max(4, Math.min(left, innerWidth - r.width - 4)), top: Math.max(4, Math.min(y, innerHeight - r.height - 4)) });
+    setPos({ left: Math.max(4, Math.min(left, innerWidth - r.width - 4)), top: Math.max(topEdge(), Math.min(y, innerHeight - r.height - 4)) });
   }, [x, y]);
   return { left: (pos ? pos.left : x) + "px", top: (pos ? pos.top : y) + "px", visibility: pos ? "visible" : "hidden" };
 }
@@ -285,11 +302,11 @@ function useDismiss(open, refs, onClose) {
 // where a popup goes: under its opener (over it when there is more room above), at least as wide as it
 function place(anchor, box) {
   const a = anchor.getBoundingClientRect(), h = box.scrollHeight;
-  const below = innerHeight - a.bottom - 8, above = a.top - 8;
+  const below = innerHeight - a.bottom - 8, above = a.top - topEdge() - 4;
   const up = h > below && above > below;
   const room = Math.max(120, Math.min(up ? above : below, 360));
   const w = Math.max(a.width, box.offsetWidth), tall = Math.min(h, room);
-  const edge = (v) => Math.max(4, Math.min(v, innerHeight - tall - 4)); // an opener half out of view still gets a whole popup
+  const edge = (v) => Math.max(up ? 4 : topEdge(), Math.min(v, innerHeight - tall - (up ? topEdge() : 4))); // an opener half out of view still gets a whole popup
   return { left: Math.max(4, Math.min(a.left, innerWidth - w - 4)) + "px", minWidth: a.width + "px", maxHeight: room + "px",
     [up ? "bottom" : "top"]: edge(up ? innerHeight - a.top + 4 : a.bottom + 4) + "px" };
 }
@@ -349,6 +366,74 @@ export function Select({ value, onChange, children, class: cls, disabled, title,
         <svg class="tick" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6 9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>${o.label}</span></div>`)}</div><//>`}
   </button>`;
+}
+
+// ---- buttons that are an icon only: the name shows on hover and is read aloud
+export const IconButton = ({ icon, label, onClick, class: cls = "", on, disabled, size = "btn" }) => html`<button type="button" class=${"icon-btn " + cls + (on ? " on" : "")}
+  title=${label} aria-label=${label} aria-pressed=${on == null ? undefined : !!on} disabled=${disabled} onClick=${onClick}><${Icon} name=${icon} size=${size}/></button>`;
+
+// the ✕ of a dialog; Esc does the same for the dialog on top (an open list, menu or question takes Esc first)
+export function CloseButton({ onClick }) {
+  const ref = useRef(null), fn = useRef(onClick);
+  fn.current = onClick;
+  useEffect(() => {
+    const on = (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".select-list, .color-pop, .menu, .ask-scrim, .win-menu")) return;
+      const all = document.querySelectorAll(".scrim");
+      if (all[all.length - 1]?.contains(ref.current)) { e.preventDefault(); e.stopPropagation(); fn.current(); }
+    };
+    addEventListener("keydown", on);
+    return () => removeEventListener("keydown", on);
+  }, []);
+  return html`<button type="button" ref=${ref} class="icon-btn close-btn" title="关闭（Esc）" aria-label="关闭" onClick=${onClick}><${Icon} name="close" size="btn"/></button>`;
+}
+
+export const Switch = ({ checked, onChange, disabled, label }) => html`<button type="button" class="switch" role="switch" aria-checked=${!!checked} aria-label=${label}
+  disabled=${disabled} onClick=${() => onChange(!checked)}><i></i></button>`;
+
+// one of a few words side by side
+export const Segments = ({ value, options, onChange, label }) => html`<div class="seg-toggle" role="radiogroup" aria-label=${label}>${options.map((o) => html`
+  <button type="button" role="radio" aria-checked=${o.id === value} class=${o.id === value ? "on" : ""} disabled=${o.disabled} title=${o.title} onClick=${() => o.id !== value && onChange(o.id)}>${o.label}</button>`)}</div>`;
+
+// A value along a line: playback position, volume. Drag or click; ← → while it has the focus.
+export function Slider({ value, max = 1, step, onChange, label, text, class: cls = "" }) {
+  const ref = useRef(null);
+  const set = (e) => { const r = ref.current.getBoundingClientRect(); onChange(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * max); };
+  const key = (e) => {
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); onChange(Math.min(max, Math.max(0, value + d * (step || max / 20)))); }
+  };
+  return html`<div ref=${ref} class=${"slider " + cls} role="slider" tabindex="0" aria-label=${label} aria-valuemin="0" aria-valuemax=${max} aria-valuenow=${value} aria-valuetext=${text}
+    onKeyDown=${key} onPointerDown=${(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); set(e); }} onPointerMove=${(e) => e.currentTarget.hasPointerCapture(e.pointerId) && set(e)}>
+    <span class="slider-track"><i style=${{ width: (max ? Math.min(1, value / max) * 100 : 0) + "%" }}></i></span></div>`;
+}
+
+// A dialog with pages: names with icons on the left, one page on the right (设置, 项目设置)
+export function PagedDialog({ title, note, pages, page, onPage, onClose, foot, children }) {
+  const body = useRef(null), nav = useRef(null);
+  useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; }, [page]);
+  const at = pages.findIndex((p) => p.id === page);
+  const key = (e) => {
+    const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault(); e.stopPropagation();
+    onPage(pages[(at + d + pages.length) % pages.length].id);
+    requestAnimationFrame(() => nav.current?.querySelector("[aria-selected=true]")?.focus());
+  };
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal paged" role="dialog" aria-modal="true" aria-label=${title}>
+      <div class="paged-nav" role="tablist" aria-orientation="vertical" ref=${nav} onKeyDown=${key}>
+        <div class="paged-title">${title}</div>
+        ${note && html`<div class="paged-note">${note}</div>`}
+        ${pages.map((p) => html`<button type="button" role="tab" aria-selected=${p.id === page} tabindex=${p.id === page ? 0 : -1} data-settings-page=${p.id}
+          class=${"paged-tab" + (p.id === page ? " on" : "")} onClick=${() => onPage(p.id)}><${Icon} name=${p.icon}/><span>${p.label}</span></button>`)}
+        <div class="grow"></div>${foot}
+      </div>
+      <div class="paged-main">
+        <header>${pages[at]?.label}<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
+        <div class="body" ref=${body} role="tabpanel">${children}</div>
+      </div>
+    </div></div>`;
 }
 
 // A number box with − / ＋ steps drawn in the app's style (the system's spin arrows are tiny and grey).

@@ -9,7 +9,9 @@ Media are generated with ffmpeg (a 60 s test pattern + tones), so nothing from t
 
     python tests/fixture.py <home dir>      (scripts/check.py calls build())
 """
+import hashlib
 import json
+import os
 import math
 import shutil
 import subprocess
@@ -25,8 +27,21 @@ NAMES = ["Satoru Gojo the Strongest Sorcerer", "Geto", "Yaga", "Mei Mei", "Utahi
 SECONDS = 60
 
 
+CACHE = Path(__file__).resolve().parent.parent / ".cache" / "check_media"
+
+
 def ff(*args):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)
+    """ffmpeg, its last argument the file to write. The same recipe is encoded once and copied afterwards: every episode of
+    the fixture has the same picture and sound, and encoding them each time took most of a check on a busy computer."""
+    *recipe, out = args
+    key = [f"{Path(a).name}:{hashlib.sha1(Path(a).read_bytes()).hexdigest()}" if i and recipe[i - 1] == "-i" and "=" not in a else a for i, a in enumerate(recipe)]
+    kept = CACHE / (hashlib.sha1(json.dumps(key).encode()).hexdigest() + Path(out).suffix)
+    if not kept.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        part = kept.with_name(f"{os.getpid()}_{kept.name}")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *recipe, str(part)], check=True)
+        os.replace(part, kept)
+    shutil.copy(kept, out)
 
 
 def media(dirpath, video=True):
@@ -57,7 +72,6 @@ def build(home):
        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src_dir / f"{LONG_FILE}.mp4"))
     (src_dir / f"{LONG_FILE}.ass").write_text("[Script Info]\n", encoding="utf-8")
 
-    import os
     os.environ["DUBDUO_HOME"] = str(home)
     for m in [m for m in sys.modules if m.startswith("dubduo")]:
         del sys.modules[m]

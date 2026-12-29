@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from . import layout, media, prosody, voiceprint
+from . import layout, media, paths, prosody, voiceprint
 from .media import SR
 from .paths import LIBRARY_NAME
 from .project import new_id
@@ -56,7 +56,7 @@ def _write(d, items):
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    paths.replace(tmp, f)
 
 
 def get(sid, vid):
@@ -270,7 +270,6 @@ def adopt_shared(log=print):
     """The voice library shared by every project (<data>/声音库, 2026-10-22, and before it <program>/workspace/
     library) into each project's own: an entry goes to the project it names, else to the project of the
     episodes it was learned from. Entries no project claims stay where they are. Safe to run again."""
-    from . import paths
     from . import series as series_mod
     from .project import list_projects
     src = paths.data() / LIBRARY_NAME

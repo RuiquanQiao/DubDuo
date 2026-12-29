@@ -1,6 +1,7 @@
 // Clip picker for a new project: see the whole episode as a strip of frames + loudness, drag the
 // two handles to choose a range (default: the whole episode), mark stretches to skip (opening song,
 // next-episode preview …), and check any point by looking at the frame or listening to it.
+import { Icon } from "./icons.js";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
@@ -80,7 +81,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
           <span class="dim">配音时长 ${clock(kept)}${skip.length ? `，已排除 ${skip.length} 段` : ""}</span>
         </div>
         <div class="row" style="flex-wrap:wrap">
-          <button class="btn sm" onClick=${() => listen(cur)} title="从当前帧开始试听 6 秒">▶ 试听</button>
+          <button class="btn sm" onClick=${() => listen(cur)} title="从当前帧开始试听 6 秒"><${Icon} name="play" size="tag"/>试听</button>
           <button class="btn sm" onClick=${() => set({ start: Math.min(cur, end - 5) })}>设为起点</button>
           <button class="btn sm" onClick=${() => set({ end: Math.max(cur, start + 5) })}>设为终点</button>
           <button class="btn sm" onClick=${() => addSkip(cur, cur + 90)} title="从当前位置排除一段（默认 90 秒，约一首片头曲长度），之后可拖动红色区域两端调整">排除一段</button>
@@ -108,7 +109,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
     </div>
     <div class="clip-ticks">${Array.from({ length: 7 }, (_, i) => html`<span style=${{ left: pct((i * dur) / 6) }}>${clock((i * dur) / 6)}</span>`)}</div>
     ${skip.length > 0 && html`<div class="chips">${skip.map(([a, b], i) => html`<span class="pill bad">排除 ${clock(a)}–${clock(b)}
-      <a href="#" onClick=${(e) => { e.preventDefault(); setCur(a); listen(a); }}>▶</a>
+      <a href="#" aria-label="试听" title="试听" onClick=${(e) => { e.preventDefault(); setCur(a); listen(a); }}><${Icon} name="play" size="meta"/></a>
       <a href="#" onClick=${(e) => { e.preventDefault(); set({ skip: skip.filter((_, j) => j !== i) }); }}>✕</a></span>`)}</div>`}
   </div>`;
 }

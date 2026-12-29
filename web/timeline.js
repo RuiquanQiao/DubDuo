@@ -2,7 +2,7 @@ import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
 import { api, fmt } from "./api.js";
-import { useLook, token } from "./ui.js";
+import { useLook, token, IconButton } from "./ui.js";
 
 const html = htm.bind(h);
 
@@ -86,12 +86,11 @@ export function Timeline({ p, segs, chars, base, now, sel, onSeek, onSelect, pat
 
   return html`<div class=${"timeline" + (folded ? " folded" : "")}>
     <div class="tl-head">
-      <button class="btn sm ghost" onClick=${() => onFold(!folded)} title=${folded ? "展开时间轴" : "收起时间轴"}>${folded ? "▸" : "▾"}</button>
+      <${IconButton} icon=${folded ? "right" : "down"} size="text" class="sm" label=${folded ? "展开时间轴" : "收起时间轴"} onClick=${() => onFold(!folded)}/>
       <span>时间轴</span><span class="legend" title="上行为原声台词：拖动两端调整起止，虚线框表示画外音。下行为配音的实际位置：拖动可调整起点，红色表示超出时长，黄色表示语速偏快。">上行：原声台词　下行：配音　红色：超出时长　黄色：语速偏快</span>
       <div class="grow"></div>
-      <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.max(10, z / 1.5))}>－</button>
-      <span class="mono faint">${zoom.toFixed(0)}px/s</span>
-      <button class="btn sm ghost" onClick=${() => setZoom((z) => Math.min(400, z * 1.5))}>＋</button>
+      <button class="btn sm ghost" title="缩小时间轴" aria-label="缩小时间轴" onClick=${() => setZoom((z) => Math.max(10, z / 1.5))}>－</button>
+      <button class="btn sm ghost" title="放大时间轴" aria-label="放大时间轴" onClick=${() => setZoom((z) => Math.min(400, z * 1.5))}>＋</button>
     </div>
     <div class="tl-scroll" ref=${scroller}>
       <div class="tl-canvas" style=${{ width: width + "px" }} onMouseDown=${click}>

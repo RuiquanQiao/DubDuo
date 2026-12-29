@@ -2,22 +2,65 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
 import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText, epTitle } from "./api.js";
 import { Timeline } from "./timeline.js";
-import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport, ask, Select } from "./ui.js";
+import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport, ask, Select, CloseButton, Icon, IconButton, Segments, Slider, useLayout } from "./ui.js";
 import { Inspector } from "./inspector.js";
 import { Overview, GlossaryButton } from "./overview.js";
 
 // 撤销 / 重做 above the lines they act on. Greyed out they still say why when hovered (aria-disabled, not
 // disabled: a disabled button gets no pointer events in some windows, so its tooltip would never show).
 const UNDO_SCOPE = "撤销和重做针对你在编辑器里的修改：台词、译文、说话人、拆分与合并、角色、本集设置。后台处理（识别、翻译、配音）的结果不在其中，可用暂停或终止控制。修改记录保存在本集文件夹，关闭程序后仍可撤销。";
-const UndoArrow = ({ flip }) => html`<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" style=${flip ? "transform:scaleX(-1)" : ""}>
-  <path d="M6 3.5 2.5 7 6 10.5M3 7h6.5a4 4 0 0 1 0 8H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 function UndoRedo({ hist, undoRedo }) {
   const b = (which, label, key) => {
     const what = hist[which];
-    return html`<button class="btn sm ghost undo-btn" aria-disabled=${!what} onClick=${() => what && undoRedo(which)}
-      title=${what ? `${label}「${what}」（${key}）` : `没有可${label}的修改。\n\n${UNDO_SCOPE}`}><${UndoArrow} flip=${which === "redo"}/>${label}</button>`;
+    return html`<button class="icon-btn undo-btn" aria-label=${label} aria-disabled=${!what} onClick=${() => what && undoRedo(which)}
+      title=${what ? `${label}「${what}」（${key}）` : `没有可${label}的修改。\n\n${UNDO_SCOPE}`}><${Icon} name=${which}/></button>`;
   };
   return html`<span class="undo-group">${b("undo", "撤销", "Ctrl+Z")}${b("redo", "重做", "Ctrl+Y")}</span>`;
+}
+
+const KEYS = `键盘快捷键
+
+空格　播放或暂停
+← →　后退或前进 5 秒
+↑ ↓　上一句、下一句台词
+Enter　试听所选台词的配音
+O　试听所选台词的原声
+Tab　切换配音与原声
+L　循环所选台词
+M　静音
+F　全屏
+1–9　将所选台词设为对应编号的角色
+Ctrl+Z / Ctrl+Y　撤销、重做`;
+
+// Full screen: the picture and its controls fill the screen (the page asks the browser; the program's own window follows in
+// window.js / Frame.cs). The whole page goes full screen, not only the player, so lists and tooltips still show above it.
+// Returns [on, controls hidden, toggle]: the controls go after a moment without the mouse while the video plays.
+function useStage() {
+  const [on, setOn] = useState(false), [quiet, setQuiet] = useState(false);
+  useEffect(() => {
+    const change = () => { const f = !!document.fullscreenElement; document.documentElement.toggleAttribute("data-stage", f); setOn(f); };
+    document.addEventListener("fullscreenchange", change);
+    return () => { document.removeEventListener("fullscreenchange", change); document.documentElement.removeAttribute("data-stage"); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
+  }, []);
+  useEffect(() => {
+    setQuiet(false);
+    if (!on) return;
+    let id;
+    const wake = () => {
+      setQuiet(false);
+      clearTimeout(id);
+      id = setTimeout(function rest() { // not while a list is open, a control has the pointer or the video stands still
+        if (document.querySelector(".select-list") || document.querySelector(".screen .transport:hover") || document.querySelector(".screen video")?.paused) id = setTimeout(rest, 800);
+        else setQuiet(true);
+      }, 2500);
+    };
+    wake();
+    const all = ["pointermove", "pointerdown", "keydown"];
+    all.forEach((e) => addEventListener(e, wake));
+    return () => { clearTimeout(id); all.forEach((e) => removeEventListener(e, wake)); };
+  }, [on]);
+  const toggle = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => toast("无法进入全屏", true));
+  return [on, quiet, toggle];
 }
 
 // ======================================================================= Editor
@@ -47,14 +90,19 @@ export function useProject(pid) {
 }
 
 // ticks once a second between polls, so the clock and the countdown move smoothly
-export function Editor({ pid }) {
+export function Editor({ pid, openSettings }) {
   const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
   const [exporting, setExporting] = useState(false);
   useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
+  const [putAway, setPutAway] = useState("");
   const [sel, setSel] = useState(null);
   const [listen, setListen] = useState("dub"); // dub | orig
   const [subs, setSubs] = useState(localStorage.subs || "both"); // both | tgt | src | none
+  const arrange = useLayout(); // 设置 › 外观 › 编辑页布局
+  const [speed, setSpeed] = useState(1);
+  const [vol, setVol] = useState(() => { try { return { level: 1, muted: false, ...JSON.parse(localStorage.volume || "{}") }; } catch { return { level: 1, muted: false }; } });
+  const [full, quiet, toggleFull] = useStage();
   const [loop, setLoop] = useState(false); // learning: repeat the current line
   useEffect(() => { localStorage.subs = subs; }, [subs]);
   const [filter, setFilter] = useState("all");
@@ -72,6 +120,9 @@ export function Editor({ pid }) {
       if (dragging === "cols") {
         const r = editorRef.current.getBoundingClientRect();
         setLayout((l) => ({ ...l, left: Math.round(Math.min(Math.max(e.clientX - r.left, 380), r.width - 380)) }));
+      } else if (dragging === "detail") {
+        const r = editorRef.current.querySelector(".right").getBoundingClientRect();
+        setLayout((l) => ({ ...l, detail: Math.round(Math.min(Math.max(r.bottom - e.clientY, 160), r.height - 200)) }));
       } else {
         const r = playerRef.current.getBoundingClientRect();
         setLayout((l) => ({ ...l, player: Math.round(Math.min(Math.max(e.clientY - r.top, 90), innerHeight * 0.75)) })); // the inspector keeps ≥160px (CSS)
@@ -84,6 +135,7 @@ export function Editor({ pid }) {
   }, [dragging]);
   const videoRef = useRef();
   const audioRef = useRef();
+  const lineAudio = useRef(new Audio());
   const lastJob = useRef(null);
   const base = `/api/projects/${encodeURIComponent(pid)}`;
 
@@ -122,11 +174,19 @@ export function Editor({ pid }) {
     const onPause = () => { a.pause(); setPaused(true); };
     const onTime = () => { setNow(v.currentTime); sync(); };
     const onRate = () => (a.playbackRate = v.playbackRate);
+    onRate();
     v.addEventListener("play", onPlay); v.addEventListener("pause", onPause); v.addEventListener("seeking", sync);
     v.addEventListener("timeupdate", onTime); v.addEventListener("ratechange", onRate);
     return () => { v.removeEventListener("play", onPlay); v.removeEventListener("pause", onPause); v.removeEventListener("seeking", sync); v.removeEventListener("timeupdate", onTime); v.removeEventListener("ratechange", onRate); };
   }, [p && p.stage !== "created", listen]);
 
+  useEffect(() => { // one volume for the episode and for single lines
+    try { localStorage.volume = JSON.stringify(vol); } catch {}
+    for (const a of [audioRef.current, lineAudio.current]) if (a) { a.volume = vol.level; a.muted = vol.muted; }
+  }, [vol, p && p.stage !== "created", listen]);
+  useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = speed; }, [speed, p && p.stage !== "created"]);
+
+  const playPause = () => { const v = videoRef.current; if (v) v.paused ? v.play() : v.pause(); };
   const seek = (t, play = false) => {
     const v = videoRef.current;
     if (!v) return;
@@ -165,7 +225,6 @@ export function Editor({ pid }) {
   };
 
   // play just this line in the chosen mode
-  const lineAudio = useRef(new Audio());
   const playLine = (s, orig) => {
     const a = lineAudio.current;
     videoRef.current?.pause();
@@ -178,13 +237,16 @@ export function Editor({ pid }) {
   // keyboard
   useEffect(() => {
     const on = (e) => {
-      if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+      if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.querySelector(".scrim")) return; // typing, or a dialog is open
       if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); undoRedo(e.shiftKey ? "redo" : "undo"); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === "y") { e.preventDefault(); undoRedo("redo"); return; }
       const i = segs.findIndex((s) => s.id === sel);
       if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); const n = segs[Math.min(i + 1, segs.length - 1)]; if (n) { setSel(n.id); seek(n.start - 0.3); } }
       if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); const n = segs[Math.max(i - 1, 0)]; if (n) { setSel(n.id); seek(n.start - 0.3); } }
-      if (e.key === " ") { e.preventDefault(); const v = videoRef.current; v && (v.paused ? v.play() : v.pause()); }
+      if (e.key === " ") { e.preventDefault(); playPause(); }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); const v = videoRef.current; v && seek(Math.min(v.duration || 1e9, v.currentTime + (e.key === "ArrowLeft" ? -5 : 5))); }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); toggleFull(); }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "m") setVol((x) => ({ ...x, muted: !x.muted }));
       if (e.key === "Enter" && seg) { e.preventDefault(); playLine(seg, false); }
       if (e.key === "o" && seg) { playLine(seg, true); }
       if (e.key === "Tab") { e.preventDefault(); setListen((l) => (l === "dub" ? "orig" : "dub")); }
@@ -226,12 +288,22 @@ export function Editor({ pid }) {
   const oldIds = new Set(versions ? [...versions.old_voice, ...versions.old_text] : []);
   const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? hasIssue(s) : filter === "untranslated" ? !s.tgt
     : filter === "old" ? oldIds.has(s.id) : s.speaker === filter));
+  const oldKey = versions && `oldnote:${pid}:${versions.current}`;
+  const oldNote = versions && (versions.old_voice.length || versions.old_text.length) && putAway !== oldKey && !localStorage.getItem(oldKey)
+    && `${versions.old_voice.length ? `${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? `${versions.old_text.length} 句翻译` : ""}`;
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
     ${(subs === "both" || subs === "src") && html`<span class=${"srctext" + (subs === "both" ? " ja" : "")}>${playing.src}</span>`}</div>`;
 
-  return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
+  const detail = html`<div class="inspector" key="detail" style=${arrange === "picture" ? { flex: `0 0 ${layout.detail ? layout.detail + "px" : "46%"}` } : {}}>
+    ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}
+            arousal=${arousal} versions=${versions}/>`
+          : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
+            onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
+  </div>`;
+
+  return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} data-arrange=${arrange} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
     <div class="stagebar">
       ${STAGES.map(([st, label, stage], i) => {
         // projects from before script reading went straight past it
@@ -261,51 +333,46 @@ export function Editor({ pid }) {
     ${!active && !jobs.length && (p.running?.kind || p.failed?.kind) && html`<div class="banner">
       <span>${p.running?.kind ? "上次处理在应用关闭时尚未完成。" : `上次处理失败：${p.failed.error}`}继续处理将补全未完成的步骤和台词，已完成的部分保持不变。</span>
       <button class="btn sm" onClick=${() => run("all")}>继续处理</button></div>`}
-    ${versions && (versions.old_voice.length > 0 || versions.old_text.length > 0) && html`<div class="banner">
-      <span>本集有${versions.old_voice.length ? ` ${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? ` ${versions.old_text.length} 句翻译` : ""}由 ${versions.used.filter((v) => verOld(v, versions.current)).map(verName).join("、")} 生成，当前版本为 ${verName(versions.current)}。</span>
-      <button class="btn sm" onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起" : "查看更新内容"}</button>
-      <button class="btn sm" onClick=${() => setFilter("old")}>筛选这些台词</button>
+    ${oldNote && html`<div class="banner">
+      <span>${oldNote}由旧版处理流程生成，当前为 ${verName(versions.current)}。</span>
       ${versions.old_voice.length > 0 && html`<button class="btn sm" disabled=${!!active} title="已锁定的台词不受影响。原配音版本保留，可在每句中切换对比。"
-        onClick=${async () => (await ask(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`, { ok: "重新配音" })) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>用当前版本重新配音</button>`}
+        onClick=${async () => (await ask(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`, { ok: "重新配音" })) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>重新配音</button>`}
+      <button class="btn sm ghost" aria-expanded=${showChanges} onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起更新内容" : "更新内容"}</button>
+      <div class="grow"></div><${IconButton} icon="close" size="text" label="关闭此提示。相关台词仍可通过「旧版本」筛选。" onClick=${() => { localStorage.setItem(oldKey, "1"); setPutAway(oldKey); }}/>
       ${showChanges && html`<div class="changes">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
     </div>`}
 
     <div class="left">
       <div class=${"vsplit" + (dragging === "cols" ? " on" : "")} title="拖动调整宽度，双击恢复默认"
         onPointerDown=${(e) => { e.preventDefault(); setDragging("cols"); }} onDblClick=${() => setLayout((l) => ({ ...l, left: null }))}></div>
-      <div class="player" ref=${playerRef} style=${layout.player ? { height: layout.player + "px" } : {}}>
-        ${p.stage !== "created" ? html`<video ref=${videoRef} src=${mediaV("video.mp4")} muted playsinline onClick=${(e) => (e.target.paused ? e.target.play() : e.target.pause())}></video>` : html`<div class="empty-state">正在准备…</div>`}
+      <div class=${"screen" + (quiet ? " quiet" : "")}>
+      <div class="player" ref=${playerRef} style=${layout.player && arrange === "split" ? { height: layout.player + "px" } : {}}>
+        ${p.stage !== "created" ? html`<video ref=${videoRef} src=${mediaV("video.mp4")} muted playsinline onClick=${playPause} onDblClick=${toggleFull}></video>` : html`<div class="empty-state">正在准备…</div>`}
         <audio ref=${audioRef} src=${audioSrc} preload="auto"></audio>
         ${cur}
       </div>
       <div class="transport">
-        <button class="btn" title=${paused ? "播放（空格）" : "暂停（空格）"} style="width:34px;justify-content:center" onClick=${() => { const v = videoRef.current; v && (v.paused ? v.play() : v.pause()); }}>
-          ${paused ? html`<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z" fill="currentColor"/></svg>`
-                   : html`<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z" fill="currentColor"/></svg>`}</button>
+        <${Slider} class="seek" label="播放位置" value=${now} max=${p.duration || 1} step=${5} text=${`${fmt(now)} / ${fmt(p.duration)}`} onChange=${(t) => { setNow(t); seek(t); }}/>
+        <${IconButton} icon=${paused ? "play" : "pause"} label=${paused ? "播放（空格）" : "暂停（空格）"} onClick=${playPause}/>
+        <span class="vol"><${IconButton} icon=${vol.muted || !vol.level ? "muted" : "volume"} label=${vol.muted ? "取消静音（M）" : "静音（M）"} onClick=${() => setVol((x) => ({ level: x.level || 1, muted: !x.muted && x.level > 0 }))}/>
+        <${Slider} class="volume" label="音量" value=${vol.muted ? 0 : vol.level} text=${`${Math.round((vol.muted ? 0 : vol.level) * 100)}%`} onChange=${(v) => setVol({ level: v, muted: false })}/></span>
         <span class="time">${fmt(now)} / ${fmt(p.duration)}</span>
-        <div class="seg-toggle" title="切换音轨（Tab）">
-          <button class=${listen === "dub" ? "on" : ""} disabled=${!hasDub} onClick=${() => setListen("dub")}>${langText(p.tgt_lang)}配音</button>
-          <button class=${listen === "orig" ? "on" : ""} onClick=${() => setListen("orig")}>原声</button>
-        </div>
+        <div class="grow"></div>
         ${stale && html`<button class="btn sm" disabled=${!!active} onClick=${() => run("mix")} title="修改已在单句试听中生效；连续播放需重新合成音轨。">重新合成音轨</button>`}
+        <${Segments} label="音轨" value=${hasDub ? listen : "orig"} onChange=${setListen} options=${[{ id: "dub", label: `${langText(p.tgt_lang)}配音`, disabled: !hasDub, title: "切换音轨（Tab）" }, { id: "orig", label: "原声", title: "切换音轨（Tab）" }]}/>
         <${Select} class="btn sm" value=${subs} onChange=${(e) => setSubs(e.target.value)} title="画面字幕">
           <option value="both">双语字幕</option><option value="tgt">${langText(p.tgt_lang)}字幕</option><option value="src">${langText(p.src_lang)}字幕</option><option value="none">关闭字幕</option>
         <//>
-        <button class="btn sm ${loop ? "on" : ""}" disabled=${!seg} onClick=${() => { setLoop(!loop); if (!loop && seg) seek(seg.start - 0.4, true); }} title="循环播放所选台词（L）">单句循环</button>
-        <${Select} class="btn sm" onChange=${(e) => videoRef.current && (videoRef.current.playbackRate = Number(e.target.value))} title="播放速度">
-          <option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option>
+        <${Select} class="btn sm" value=${String(speed)} onChange=${(e) => setSpeed(Number(e.target.value))} title="播放速度">
+          ${[2, 1.5, 1.25, 1, 0.75, 0.5].map((v) => html`<option value=${String(v)}>${v}×</option>`)}
         <//>
-        <div class="grow"></div>
-        <span class="faint keys"><span class="kbd">↑↓</span> 选择 <span class="kbd">Enter</span> 试听配音 <span class="kbd">O</span> 试听原声 <span class="kbd">Tab</span> 切换音轨</span>
+        <${IconButton} icon="loop" class="loop-btn" label="循环播放所选台词（L）" on=${loop} disabled=${!seg} onClick=${() => { setLoop(!loop); if (!loop && seg) seek(seg.start - 0.4, true); }}/>
+        <${IconButton} icon="keyboard" class="keys-btn" label=${KEYS}/>
+        <${IconButton} icon=${full ? "unfull" : "full"} label=${full ? "退出全屏（F 或 Esc）" : "全屏（F，或双击画面）"} class="full-btn" onClick=${toggleFull}/>
       </div>
-      <div class=${"hsplit" + (dragging === "player" ? " on" : "")} title="拖动调整画面高度，双击恢复默认"
-        onPointerDown=${(e) => { e.preventDefault(); setDragging("player"); }} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>
-      <div class="inspector">
-        ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}
-                arousal=${arousal} versions=${versions}/>`
-              : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
-                onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
       </div>
+      ${arrange === "split" && html`<div class=${"hsplit" + (dragging === "player" ? " on" : "")} title="拖动调整画面高度，双击恢复默认"
+        onPointerDown=${(e) => { e.preventDefault(); setDragging("player"); }} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>${detail}`}
     </div>
 
     <div class="right">
@@ -343,6 +410,8 @@ export function Editor({ pid }) {
         ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
         <div class="grow"></div><button class="btn sm ghost" onClick=${() => setMulti([])} title="Esc">取消选择</button>
       </div>`}
+      ${arrange === "picture" && html`<div class=${"hsplit" + (dragging === "detail" ? " on" : "")} title="拖动调整详情高度，双击恢复默认"
+        onPointerDown=${(e) => { e.preventDefault(); setDragging("detail"); }} onDblClick=${() => setLayout((l) => ({ ...l, detail: null }))}></div>${detail}`}
     </div>
 
     <${Timeline} p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
@@ -366,7 +435,7 @@ function ExportDialog({ p, exports, onClose, onExport }) {
   const prev = exports?.files || [];
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal" style="width:min(620px,94vw)">
-      <header>导出视频<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <header>导出视频<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
       <div class="body">
         <div class="section-title">格式</div>
         <label class="row" style="gap:8px"><input type="checkbox" checked=${kinds.includes("mkv")} onChange=${() => toggle("mkv")}/>MKV</label>
@@ -375,7 +444,7 @@ function ExportDialog({ p, exports, onClose, onExport }) {
         <div class="field-help">${langText(p.tgt_lang)}配音，双语字幕嵌入画面，适合手机和不支持切换字幕的播放器。需要重新编码画面，一集约需数分钟。</div>
         <div class="section-title">保存位置</div>
         <div class="row"><span class="path grow">${dir}</span>${native() && dir && html`<button class="btn sm" onClick=${() => native().reveal(dir)}>打开</button>`}</div>
-        <div class="field-help">导出的视频保存在项目文件夹的「导出」中，数据文件夹可在「设置」中更改。再次导出同一集时替换上次导出的同格式文件。</div>
+        <div class="field-help">导出的视频保存在项目文件夹的「导出」中，数据文件夹可在「设置 › 存储空间」中更改。再次导出同一集时替换上次导出的同格式文件。</div>
         ${prev.length > 0 && html`<div class="section-title">本集已导出</div>
           ${prev.map((f) => html`<div class="row"><span class="path grow">${f.path}</span>
             <span class=${"pill " + (f.current ? "ok" : "warn")}>${f.current ? "最新" : "导出后有修改"}</span></div>`)}`}
@@ -388,8 +457,8 @@ export function EmoTag({ d }) {
   if (!d || !d.emotion) return null;
   const [label, color] = EMOTION[d.emotion] || [d.emotion, "#9aa1b1"];
   const dl = d.delivery && d.delivery !== "normal" ? "，" + (DELIVERY[d.delivery] || d.delivery) : "";
-  return html`<span class="emo" style=${{ color, borderColor: color + "66" }} title=${[d.note, d.to && "对象：" + d.to, d.by === "user" ? "已手动修改" : "剧本分析标注"].filter(Boolean).join("；")}>
-    ${["", "略", "", "强烈"][d.intensity || 0] || ""}${label}${dl}</span>`;
+  return html`<span class="emo" title=${[d.note, d.to && "对象：" + d.to, d.by === "user" ? "已手动修改" : "剧本分析标注"].filter(Boolean).join("；")}>
+    <i style=${{ background: color }}></i>${["", "略", "", "强烈"][d.intensity || 0] || ""}${label}${dl}</span>`;
 }
 
 
@@ -408,7 +477,7 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
   const extra = [s.takes.length > 1 && `${s.takes.length} 个配音版本`, s.note && "译注：" + s.note].filter(Boolean);
   return html`<div ref=${ref} class=${["line", sel && "sel", picked && "picked", playing && "playing", s.locked && "locked", kept && "kept"].filter(Boolean).join(" ")} onClick=${onClick}>
     <div class="n">${n}</div>
-    <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ color: c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
+    <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ "--who": c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
     <div>
       <div class="src srctext">${s.src || html`<span class="faint">无识别结果</span>`}</div>
       <div class=${"tgt" + (s.tgt ? "" : " empty")}>${s.flags.includes("song") ? html`<span class="faint">歌词 · 保留原唱</span>` : kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>

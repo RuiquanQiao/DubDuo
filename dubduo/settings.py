@@ -15,17 +15,35 @@ LLM_PRESETS = {
     "custom": {"label": "自定义 OpenAI 兼容接口", "base_url": "", "model": ""},
 }
 
+# The voice models to choose from (设置 › 配音模型). engine: which code speaks (tts.py on this computer, cloud_app.py on
+# Modal); local: runs on this computer too; langs: dub languages it speaks. Similarity, misread rate and pace were
+# measured on 14 lines of Jujutsu Kaisen, Japanese to English, 2026-12 (poc/voice_ab, docs/voice-models.md).
+_ALL = ["en", "zh", "ja", "ko", "fr", "de", "es", "it", "pt", "ru"]
+QWEN, QWEN_SMALL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 TTS_MODELS = {
-    "Qwen/Qwen3-TTS-12Hz-1.7B-Base": "Qwen3-TTS 1.7B（音质较好，约需 4.2 GB 显存）",
-    "Qwen/Qwen3-TTS-12Hz-0.6B-Base": "Qwen3-TTS 0.6B（速度较快，约需 2.3 GB 显存）",
+    QWEN: {"name": "Qwen3-TTS 1.7B", "engine": "qwen", "local": True, "vram": 4.2, "gpu": "L4", "langs": _ALL,
+           "summary": "声线与原角色最接近，并沿用原句的表演。", "note": "", "license": "Apache 2.0，可商用",
+           "measured": {"similarity": 0.58, "wer": 0.12, "pace": 1.01}},
+    QWEN_SMALL: {"name": "Qwen3-TTS 0.6B", "engine": "qwen", "local": True, "vram": 2.3, "gpu": "L4", "langs": _ALL,
+                 "summary": "速度较快，显存占用较低，音质略逊于 1.7B。", "note": "", "license": "Apache 2.0，可商用", "measured": None},
+    "IndexTeam/IndexTTS-2.5": {"name": "IndexTTS-2.5", "engine": "index", "local": False, "vram": None, "gpu": "L4", "langs": ["en", "zh", "ja", "es"],
+                               "summary": "音色与情绪分别取自两段参考音频，情绪起伏较明显。", "note": "",
+                               "license": "bilibili 模型使用许可，商用前须查阅条款", "measured": {"similarity": 0.56, "wer": 0.15, "pace": 0.99}},
+    "fishaudio/drama-3": {"name": "Fish Audio Drama 3", "engine": "drama", "local": False, "vram": None, "gpu": "H100", "langs": _ALL,
+                          "summary": "发音最清晰，语气由剧本分析的情绪标注控制；语速偏慢，声线相似度较低。",
+                          "note": "需要 H100 显卡，每次启动约 4 分钟，额度消耗明显高于其他模型。",
+                          "license": "Fish Audio 社区许可：未经本人同意，不得克隆可辨识的真人声音", "measured": {"similarity": 0.47, "wer": 0.02, "pace": 1.38}},
 }
 
 DEFAULTS = {
     "ui_lang": "zh",
-    "theme": "graphite",   # themes.THEMES: system / graphite / midnight / daylight / paper
+    "style": "linear",     # themes.STYLES: the design (colours, corners, titles); "theme" of older versions is mapped once (_upgrade)
+    "mode": "system",      # themes.MODES: system / light / dark
+    "editor_layout": "split",  # split: picture and line panel on the left; picture: a large picture, everything else on the right
     "ui_size": "standard",  # themes.SIZES: compact / standard / large (the type scale, web/style.css)
     "llm": {"provider": "ollama", "base_url": LLM_PRESETS["ollama"]["base_url"], "model": LLM_PRESETS["ollama"]["model"], "api_key": ""},
     "asr": {"backend": "local", "model": "litagin/anime-whisper"},
+    "compute": {"where": "local", "separate": True, "asr": True, "voice": True},  # "cloud": the ticked steps run on Modal (cloud.py)
     "tts": {"backend": "local", "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
     "separator": {"model": "model_bs_roformer_ep_317_sdr_12.9755.ckpt", "overlap": 2},
     "watermark": True,
@@ -41,16 +59,16 @@ def recommend(gpu):
     """Model choice by hardware. Peak VRAM measured on an RTX 4050 6 GB: separation ~3 GB,
     anime-whisper ~2 GB, Qwen3-TTS 1.7B 4.2 GB / 0.6B 2.3 GB; only one is loaded at a time."""
     if not gpu.get("cuda"):
-        return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "cpu",
+        return {"tts": QWEN_SMALL, "level": "cpu",
                 "text": "未检测到 NVIDIA 显卡，本地配音每句约需 1–2 分钟。建议翻译使用 API，配音先以 0.6B 模型处理短片段。"}
     total = gpu.get("total_gb", 0)
     if total >= 5.5:
-        return {"tts": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "level": "good",
-                "text": f"{gpu.get('name', '显卡')}，{total} GB 显存。全部模型均可在本地运行，推荐使用 1.7B 配音模型。"}
+        return {"tts": QWEN, "level": "good",
+                "text": f"{total} GB 显存，可在本机完成全部处理步骤，推荐使用 Qwen3-TTS 1.7B 配音。"}
     if total >= 3.5:
-        return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "ok",
-                "text": f"{total} GB 显存，不足以运行 1.7B 模型，推荐使用 0.6B 配音模型。"}
-    return {"tts": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "level": "low",
+        return {"tts": QWEN_SMALL, "level": "ok",
+                "text": f"{total} GB 显存，不足以运行 Qwen3-TTS 1.7B，推荐使用 0.6B。"}
+    return {"tts": QWEN_SMALL, "level": "low",
             "text": f"{total} GB 显存，分离人声和配音时可能不足，建议先处理短片段。"}
 
 
@@ -61,9 +79,18 @@ def _merge(base, over):
     return out
 
 
+def _upgrade(d):
+    """Settings of older versions. Until 0.2 one "theme" held both the design and light or dark; the light-or-dark half
+    is kept, the design becomes the new default (the old ones are still in the list)."""
+    if "theme" in d and "mode" not in d:
+        d["mode"] = {"graphite": "dark", "midnight": "dark", "daylight": "light", "paper": "light"}.get(d["theme"], "system")
+    d.pop("theme", None)
+    return d
+
+
 def load():
     if SETTINGS_FILE.exists():
-        return _merge(DEFAULTS, json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+        return _merge(DEFAULTS, _upgrade(json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))))
     return deepcopy(DEFAULTS)
 
 

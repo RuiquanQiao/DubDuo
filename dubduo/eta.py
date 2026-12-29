@@ -39,6 +39,7 @@ LABELS = {"prepare": "分离人声", "transcribe": "语音识别", "diarize": "�
 # The UI fills a progress bar over this time so a 15 s wait never looks like a hang.
 ACTIONS = {
     "voice_line": 14,     # one take of one line (model already loaded)
+    "voice_line_cloud": 40,  # one line in the cloud: mostly starting the machine
     "voice_load": 20,     # loading the voice model when it is not in memory
     "retranslate": 12,
     "refit": 12,
@@ -61,10 +62,21 @@ def _load():
         return {}
 
 
+# the same steps with their work sent to Modal (cloud.py): learned apart, so switching does not spoil either estimate
+CLOUD = {"prepare": 45, "transcribe": 7, "voice": 45, "qc": 2}
+_WHERE = {"prepare": "separate", "transcribe": "asr", "qc": "asr", "voice": "voice"}
+
+
+def _key(step):
+    from . import cloud
+    return step + "@cloud" if step in _WHERE and cloud.uses(_WHERE[step]) else step
+
+
 def rate(step):
-    """Seconds per video minute for a step on this machine."""
-    r = _load().get(step)
-    return r["rate"] if r else DEFAULTS.get(step, 20)
+    """Seconds per video minute for a step, where it runs now."""
+    k = _key(step)
+    r = _load().get(k)
+    return r["rate"] if r else (CLOUD if k != step else DEFAULTS).get(step, 20)
 
 
 def expect(step, minutes, share=1.0):
@@ -76,6 +88,7 @@ def learn(step, seconds, minutes):
     if minutes < 0.5 or seconds <= 0:
         return  # (actions are learned with minutes = 1)
     r = seconds / minutes
+    step = _key(step)
     with _lock:
         d = _load()
         old = d.get(step)
@@ -108,7 +121,7 @@ def actions():
 def episode(minutes, steps=("prepare", "transcribe", "diarize", "script", "translate", "voice", "qc", "mix")):
     """Expected seconds for processing a new episode end to end, and whether it is measured on this machine."""
     d = _load()
-    return sum(expect(s, minutes) for s in steps), all(s in d for s in steps)
+    return sum(expect(s, minutes) for s in steps), all(_key(s) in d for s in steps)
 
 
 class Clock:

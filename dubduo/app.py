@@ -49,7 +49,7 @@ def main():
 
     cfg = settings.load()
     global _look
-    _look = themes.resolve(themes.clean(cfg.get("theme"), cfg.get("ui_size"))[0])
+    _look = themes.resolve(cfg.get("style"), cfg.get("mode"))
     look = themes.LOOKS[_look]
     servers = []
 
@@ -113,7 +113,7 @@ def _splash(look):
     web = Path(__file__).resolve().parent.parent / "web"
     read = lambda name: (web / name).read_text(encoding="utf-8")
     css = read("style.css")
-    tokens = css[css.index(":root, [data-look="):css.index("/* Text size")]  # the themes' colours only
+    tokens = css[css.index("/* ==== looks"):css.index("/* ==== end of looks")]  # the colours only
     return f"""<!doctype html><html lang="zh-CN" data-look="{look}"><head><meta charset="utf-8"><title>DubDuo</title><style>
 {tokens}
 {read("window.css")}
@@ -124,7 +124,7 @@ body > span {{ opacity: .6; }}
 <circle cx="21" cy="16" r="9" fill="#4a8cff" fill-opacity=".85"/></svg><span>正在启动 DubDuo…</span><script>{read("window.js")}</script></body></html>"""
 
 
-_look = "graphite"
+_look = "linear-dark"
 _frame = None  # DubDuo.Frame (frame/Frame.cs): the window without Windows' title bar
 
 
@@ -170,7 +170,7 @@ def _frame_look(look):
     colour that shows for a moment while the window grows. Found by title and process, not through the Window object
     (see below). Called again when the theme changes (Bridge.set_look)."""
     from .themes import LOOKS
-    t = LOOKS.get(look, LOOKS["graphite"])
+    t = LOOKS.get(look, LOOKS["linear-dark"])
     rgb = lambda h: int(h[5:7] + h[3:5] + h[1:3], 16)  # #rrggbb -> COLORREF (0x00bbggrr)
     try:
         import ctypes

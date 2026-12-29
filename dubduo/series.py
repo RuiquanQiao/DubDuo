@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import layout
+from . import layout, paths
 from .project import list_projects, new_id, slug, update
 
 
@@ -40,7 +40,7 @@ class Series:
             f = d / layout.SERIES_FILE
         tmp = f.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(f)
+        paths.replace(tmp, f)
 
     def to_json(self):
         return asdict(self)

@@ -115,7 +115,7 @@
 
   // short UI text (labels, buttons, tags, times, headings) must sit on one line: "作品（同一部…）" broken over two
   // lines, or "23:56" stacked one character per line, means the text or the layout is wrong
-  const PROSE = ".hint, .field-help, .src, .tgt, .note, .opt, .subtitle-overlay, textarea, li, .vocab, .changes, .dim, .card b, .banner > span, .notice > span, .modal header";
+  const PROSE = ".hint, .choice-text, .paged-note, .field-help, .src, .tgt, .note, .opt, .subtitle-overlay, textarea, li, .vocab, .changes, .dim, .card b, .banner > span, .notice > span, .modal header";
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const t = n.textContent.trim();

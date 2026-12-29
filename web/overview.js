@@ -1,7 +1,8 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
+import { Icon } from "./icons.js";
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, verName, hasIssue, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
-import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select } from "./ui.js";
+import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select, CloseButton, IconButton } from "./ui.js";
 
 export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
@@ -70,7 +71,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
           <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
           <div class="row">
             <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${p.characters.indexOf(c) + 1}</span>
-            <button class="btn sm ghost" title="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}>▶</button>
+            <button class="btn sm ghost" title="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}><${Icon} name="play" size="meta"/></button>
             <input type="text" value=${c.name} style="flex:1 1 18.5em;min-width:18.5em;max-width:24em" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
             <span class="faint">${segsOf(c.id).length} 句</span>
             ${c.library_id && html`<span class="pill ok" title="已存入声音库">声音库</span>`}
@@ -283,7 +284,7 @@ export function GlossaryButton({ p, base, setP, load, series }) {
   };
   return html`<button class="btn" onClick=${() => setOpen(true)}>术语表${p.glossary.length ? `（${p.glossary.length}）` : ""}</button>
     ${open && html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && setOpen(false)}><div class="modal" style="width:min(900px,96vw)">
-      <header>术语表<div class="grow"></div><button class="btn ghost" onClick=${() => setOpen(false)}>✕</button></header>
+      <header>术语表<div class="grow"></div><${CloseButton} onClick=${() => setOpen(false)}/></header>
       <div class="body">
         <label class="field">本集背景说明
           <textarea rows="4" value=${ctx} onInput=${(e) => setCtx(e.target.value)} placeholder="例：夏油杰说话温和、冷静，略带讽刺；五条悟轻佻、自信。"></textarea></label>
@@ -297,7 +298,7 @@ export function GlossaryButton({ p, base, setP, load, series }) {
           <span>→</span>
           <input type="text" style="flex:1.6 1 17em;min-width:0" value=${g.tgt} placeholder=${langText(p.tgt_lang)} onInput=${(e) => { const r = [...rows]; r[i] = { ...g, tgt: e.target.value }; setRows(r); }}/>
           <textarea class="autogrow" rows="1" style="flex:1 1 9em;min-width:0;width:auto" value=${g.note || ""} placeholder="备注" onInput=${(e) => { const r = [...rows]; r[i] = { ...g, note: e.target.value }; setRows(r); }}></textarea>
-          <button class="btn sm ghost" onClick=${() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
+          <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => setRows(rows.filter((_, j) => j !== i))}/>
         </div>`)}
         <div class="row">
           <button class="btn sm" onClick=${() => setRows([...rows, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button>

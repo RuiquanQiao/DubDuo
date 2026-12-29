@@ -23,4 +23,6 @@ omegaconf
 pywebview
 # videos from a link (dubduo/download.py); deno runs YouTube's player script, curl-cffi gets past sites that block plain clients
 yt-dlp[default,curl-cffi,deno]
+# the cloud (dubduo/cloud.py): used only when the user chooses it in 设置 › 处理位置
+modal==1.7.0
 pyinstaller

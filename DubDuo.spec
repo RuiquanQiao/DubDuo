@@ -9,7 +9,7 @@ datas, binaries, hiddenimports = [("web", "web"), ("dubduo", "dubduo")], [], []
 # packages that load data files / submodules dynamically
 for pkg in ["qwen_tts", "audio_separator", "silero_vad", "audioseal", "librosa", "webview", "uvicorn",
             "onnxruntime", "transformers", "tokenizers", "sklearn", "audiotsm", "pysubs2", "omegaconf", "julius", "yt_dlp", "yt_dlp_ejs", "curl_cffi",
-            "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2", "rapidocr"]:
+            "modal", "rotary_embedding_torch", "einops", "beartype", "soxr", "soundfile", "numba", "llvmlite", "cv2", "rapidocr"]:
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -18,7 +18,7 @@ for pkg in ["qwen_tts", "audio_separator", "silero_vad", "audioseal", "librosa",
 # packages that read their own version via importlib.metadata at import time
 for pkg in ["torch", "torchaudio", "transformers", "tokenizers", "huggingface_hub", "safetensors", "accelerate",
             "audio-separator", "qwen-tts", "numpy", "tqdm", "regex", "requests", "packaging", "filelock", "pyyaml",
-            "librosa", "scipy", "onnxruntime", "onnxruntime-gpu", "pywebview", "audioseal"]:
+            "librosa", "scipy", "onnxruntime", "onnxruntime-gpu", "pywebview", "audioseal", "modal"]:
     try:
         datas += copy_metadata(pkg)
     except Exception:

@@ -103,6 +103,15 @@
   addEventListener("pointerdown", (e) => { if (menu && !menu.contains(e.target)) closeMenu(false); }, true);
   addEventListener("blur", () => closeMenu(false));
 
+  // ---- full screen: the page fills the browser by itself, the window has to be told to fill the screen
+  document.addEventListener("fullscreenchange", () => {
+    const on = !!document.fullscreenElement;
+    root.toggleAttribute("data-full", on);
+    closeMenu(false);
+    say("full:" + (on ? 1 : 0));
+    if (!on) requestAnimationFrame(measure);
+  });
+
   // ---- from the window
   host.addEventListener("message", ({ data }) => {
     if (typeof data !== "string" || !data.startsWith("frame:")) return;

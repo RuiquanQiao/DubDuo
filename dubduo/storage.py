@@ -143,7 +143,7 @@ def models():
     settings), "optional" (a choice in the settings, downloaded again when chosen) or "unused"."""
     from . import settings
     hub = paths.CACHE / "hf" / "hub"
-    used, optional = _in_use(), set(settings.TTS_MODELS)
+    used, optional = _in_use(), {k for k, m in settings.TTS_MODELS.items() if m["local"]}
     out = []
     for d in sorted(hub.glob("models--*")) if hub.exists() else []:
         mid = d.name[len("models--"):].replace("--", "/")

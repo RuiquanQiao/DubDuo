@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, cloud, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -128,11 +128,12 @@ def timing():
 # ------------------------------------------------------------------ system
 
 @app.get("/api/system")
-def system():
+def system(full: bool = False):
+    """full: also what is only asked when needed (the video encoder, for 设置 › 关于)."""
     gpu = models.gpu_info_now()
     cfg = settings.load()
-    return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media._nvenc,
-            "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"]}
+    return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.nvenc() if full else media._nvenc,
+            "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"], "compute": cfg["compute"]["where"]}
 
 
 @app.get("/api/langs")
@@ -152,6 +153,29 @@ def get_settings():
             "data_dir": str(paths.data())}
 
 
+@app.get("/api/cloud")
+def cloud_status(fresh: bool = False):
+    """The Modal account, what this month has used, whether DubDuo's program is there (cloud.py)."""
+    return cloud.status(fresh)
+
+
+@app.post("/api/cloud/connect")
+def cloud_connect():
+    return cloud.connect()
+
+
+@app.delete("/api/cloud/connect")
+def cloud_cancel():
+    cloud.cancel_connect()
+    return {"ok": True}
+
+
+@app.post("/api/cloud/deploy")
+def cloud_deploy():
+    cloud.deploy_later()
+    return cloud.status()
+
+
 @app.put("/api/settings")
 def put_settings(data: dict = Body(...)):
     key = data.get("llm", {}).get("api_key")
@@ -169,10 +193,14 @@ def put_settings(data: dict = Body(...)):
         except OSError as e:
             layout.forget()
             raise HTTPException(400, f"无法移动到该文件夹：{e.strerror or e}。已移动的部分在新位置，其余仍在原处，可再次保存以继续移动。")
-    if "theme" in data or "ui_size" in data:
-        from .themes import clean
-        data["theme"], data["ui_size"] = clean(data.get("theme", settings.load().get("theme")), data.get("ui_size", settings.load().get("ui_size")))
-    return {"settings": settings.public(settings.save(data)), "data_dir": str(paths.data())}
+    from .themes import clean
+    data.update(clean(data))
+    if data.get("tts", {}).get("model", settings.QWEN) not in settings.TTS_MODELS:
+        raise HTTPException(400, "没有此配音模型。")
+    saved = settings.save(data)
+    if cloud.uses("voice", saved) or cloud.uses("asr", saved) or cloud.uses("separate", saved):
+        cloud.deploy_later()
+    return {"settings": settings.public(saved), "data_dir": str(paths.data())}
 
 
 @app.post("/api/settings/test-llm")
@@ -922,8 +950,9 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
         kwargs["mode"] = data["mode"]
     n = int(data.get("n", 1))
     model_id = settings.load()["tts"]["model"]
-    cold = models.gpu_info().get("loaded") != f"tts:{model_id}"
-    plan = ([("voice_load", eta.action("voice_load"))] if cold else []) + [("voice_line", eta.action("voice_line") * n)]
+    away = cloud.uses("voice")
+    cold = not away and models.gpu_info().get("loaded") != f"tts:{model_id}"
+    plan = ([("voice_load", eta.action("voice_load"))] if cold else []) + [("voice_line", eta.action("voice_line" + ("_cloud" if away else "")) * n)]
 
     def run(j):
         if cold:
@@ -938,7 +967,7 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
         for i in range(n):
             t0 = time.time()
             pipeline.stage_voice(Project.load(pid), pipeline._SubJob(j, base + (1 - base) * i / n, (1 - base) / n), **kwargs)
-            eta.learn_action("voice_line", time.time() - t0)
+            eta.learn_action("voice_line" + ("_cloud" if away else ""), time.time() - t0)
     job = pipeline.submit(pid, "voice-line", run, plan=plan)
     return job.to_json()
 
@@ -1149,12 +1178,12 @@ def _boot_json():
 @app.get("/index.html")
 def index():
     """The page with the theme and text size already on <html>: the first frame is drawn in the chosen colours
-    (no dark flash before a light theme). 'system' is re-resolved by the page itself (web/index.html)."""
+    (no dark flash before a light theme). mode 'system' is re-resolved by the page itself (web/index.html)."""
     from .themes import clean, resolve
     cfg = settings.load()
-    theme, size = clean(cfg.get("theme"), cfg.get("ui_size"))
+    c = clean({k: cfg.get(k) for k in ("style", "mode", "ui_size", "editor_layout")})
     page = (WEB / "index.html").read_text(encoding="utf-8").replace(
-        '<html lang="zh-CN">', f'<html lang="zh-CN" data-theme="{theme}" data-look="{resolve(theme)}" data-size="{size}">', 1)
+        '<html lang="zh-CN">', f'<html lang="zh-CN" data-style="{c["style"]}" data-mode="{c["mode"]}" data-look="{resolve(c["style"], c["mode"])}" data-size="{c["ui_size"]}" data-layout="{c["editor_layout"]}">', 1)
     page = page.replace("<!--boot-->", f"<script>window.__boot = {_boot_json()};</script>", 1)
     from .timeline import mark
     mark("home page sent")

@@ -49,6 +49,11 @@ namespace DubDuo
         [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, int flags);
         [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
+        [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT min, max; public RECT normal; }
+        [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+        [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+        [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
         [DllImport("shell32.dll")] public static extern IntPtr SHAppBarMessage(int msg, ref APPBARDATA d);
     }
 
@@ -146,6 +151,9 @@ namespace DubDuo
         // the page's maximise button in device pixels, measured from the right edge of the page
         int btnRight, btnTop, btnW, btnH;
         bool closed, byKeys, restoring;
+        bool full;  // the window covers its screen, taskbar included, without any frame
+        int styleBefore;
+        Win.WINDOWPLACEMENT placeBefore;
         int shown;  // 0 normal, 1 minimised, 2 maximised
 
         public static int X(IntPtr l) { return (short)((long)l & 0xFFFF); }
@@ -221,10 +229,17 @@ namespace DubDuo
                 }
                 return;
             }
+            if (c == "full:1" || c == "full:0")
+            {
+                bool on = c == "full:1";
+                form.BeginInvoke((MethodInvoker)delegate { Full(on); });  // not inside the browser's event
+                return;
+            }
             int sc = 0;
             switch (c)
             {
-                case "hello": Tell(Win.IsZoomed(Handle) ? "maximized" : "normal"); Tell(Win.GetForegroundWindow() == Handle ? "active" : "inactive"); return;
+                case "hello": if (full) Full(false);  // a new page is never full screen
+                    Tell(Win.IsZoomed(Handle) ? "maximized" : "normal"); Tell(Win.GetForegroundWindow() == Handle ? "active" : "inactive"); return;
                 case "min": sc = Win.SC_MINIMIZE; break;
                 case "toggle": sc = Win.IsZoomed(Handle) ? Win.SC_RESTORE : Win.SC_MAXIMIZE; break;
                 case "close": sc = Win.SC_CLOSE; break;
@@ -238,6 +253,34 @@ namespace DubDuo
             }
             // posted, not sent: closing or moving runs its own message loop and must not do so inside the browser's event
             if (sc != 0) Win.PostMessage(Handle, Win.WM_SYSCOMMAND, (IntPtr)sc, IntPtr.Zero);
+        }
+
+        /// <summary>Full screen and back, to the place, size or maximised state the window had.</summary>
+        void Full(bool on)
+        {
+            if (on == full || closed) return;
+            const int STYLE = -16, FRAME = 0x00CF0000;  // WS_OVERLAPPEDWINDOW
+            if (on)
+            {
+                placeBefore.length = Marshal.SizeOf(placeBefore);
+                Win.GetWindowPlacement(Handle, ref placeBefore);
+                styleBefore = Win.GetWindowLong(Handle, STYLE);
+                Win.MONITORINFO mi = new Win.MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(mi);
+                Win.GetMonitorInfo(Win.MonitorFromWindow(Handle, 2), ref mi);
+                full = true;
+                Win.SetWindowLong(Handle, STYLE, styleBefore & ~FRAME);
+                Win.RECT r = mi.rcMonitor;
+                Win.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, Win.SWP_NOACTIVATE | Win.SWP_FRAMECHANGED);
+            }
+            else
+            {
+                full = false;
+                Win.SetWindowLong(Handle, STYLE, styleBefore);
+                Win.SetWindowPlacement(Handle, ref placeBefore);
+                Win.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, Win.SWP_NOSIZE | Win.SWP_NOMOVE | Win.SWP_NOZORDER | Win.SWP_NOACTIVATE | Win.SWP_FRAMECHANGED);
+            }
+            Place();
         }
 
         /// <summary>The window menu, drawn by the page, at a point of the screen (IntPtr -1: under the logo).</summary>
@@ -258,8 +301,8 @@ namespace DubDuo
             Win.GetClientRect(Handle, out r);
             bool zoomed = Win.IsZoomed(Handle);
             int dpi = Win.GetDpiForWindow(Handle);
-            button.Place(r.Right - btnRight - btnW, btnTop, btnW, btnH, true);
-            edge.Place(0, 0, r.Right, 5 * dpi / 96, !zoomed);  // last = topmost: the top edge resizes across the buttons too, as in every window
+            button.Place(r.Right - btnRight - btnW, btnTop, btnW, btnH, !full);
+            edge.Place(0, 0, r.Right, 5 * dpi / 96, !zoomed && !full);  // last = topmost: the top edge resizes across the buttons too, as in every window
         }
 
         static int Border(int dpi) { return Win.GetSystemMetricsForDpi(33, dpi) + Win.GetSystemMetricsForDpi(92, dpi); }  // SM_CYSIZEFRAME + SM_CXPADDEDBORDER
@@ -269,6 +312,7 @@ namespace DubDuo
             switch (m.Msg)
             {
                 case Win.WM_NCCALCSIZE:
+                    if (full) { m.Result = IntPtr.Zero; return; }  // the page takes the whole window
                     if (m.WParam != IntPtr.Zero)
                     {
                         // the first RECT is the window; Windows takes its frame off all four sides, then the top is given back

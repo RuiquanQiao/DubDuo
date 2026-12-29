@@ -16,6 +16,8 @@ accidents: a voice that is not the character's, a take that runs away.
 
 Every generation becomes a new Take; old takes are kept so the user can compare and pick.
 """
+import threading
+
 import numpy as np
 from .lazy import torch
 
@@ -52,6 +54,7 @@ class VoiceBank:
         from . import script
         self.p = project
         self.vocals = vocals
+        self.lock = threading.RLock()  # several lines are voiced at once in the cloud; only the call itself runs unlocked
         self._timbre = {}
         self._pool = {}
         self.centroid = {}
@@ -114,18 +117,20 @@ class VoiceBank:
             total += c["dur"]
         return out
 
-    def timbre_prompt(self, tts, char):
+    def voice(self, char):
+        """(audio, its transcript) the character's timbre is taken from: the clips of refs(), one after another."""
         if char.id not in self._timbre:
             refs = self.refs(char)
             gap = np.zeros(int(0.15 * SR), dtype=np.float32)
             if refs:
-                audio = np.concatenate([np.concatenate([self.audio(c), gap]) for c in refs])
+                audio, text = np.concatenate([np.concatenate([self.audio(c), gap]) for c in refs]), "　".join(c["text"] for c in refs)
             else:
                 fallback = [s for s in self.p.segments if s.speaker == char.id][:3]
                 audio = np.concatenate([np.concatenate([self.clip(s), gap]) for s in fallback]) if fallback else np.zeros(SR, dtype=np.float32)
-            self._timbre[char.id] = tts.create_voice_clone_prompt(ref_audio=(audio, SR), x_vector_only_mode=True)
+                text = "　".join(s.src for s in fallback)
             embs = [voiceprint.embed(self.audio(c), SR) for c in refs if c["dur"] >= 1.0] or [voiceprint.embed(audio, SR)]
             self.centroid[char.id] = np.mean(embs, axis=0)
+            self._timbre[char.id] = (audio, text)
         return self._timbre[char.id]
 
     def context(self, char, target, max_sec=6.0, skip=()):
@@ -165,9 +170,56 @@ class VoiceBank:
         return f, prosody.arousal(prosody.relative(f, self.take_base(char)))
 
 
-def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed=None):
-    """Generate one take for seg. Returns the Take (already appended & selected)."""
-    tts = model(model_id)
+class LocalQwen:
+    """Qwen3-TTS on this computer's card. The cloud's twin is cloud_app.Qwen."""
+    workers = 1
+
+    def __init__(self, model_id):
+        self.tts = model(model_id)
+        self.timbre = {}
+
+    def speak(self, line, voice, sr):
+        key = id(voice)  # the bank keeps one array per character for the whole job
+        if key not in self.timbre:
+            self.timbre[key] = self.tts.create_voice_clone_prompt(ref_audio=(voice, sr), x_vector_only_mode=True)
+        prompt = self.timbre[key]
+        if line["act"] is not None:
+            prompt = self.tts.create_voice_clone_prompt(ref_audio=(line["act"], sr), ref_text=line["act_text"], x_vector_only_mode=False)
+            # keep the character's timbre embedding, take only the performance from the ICL codes
+            prompt[0].ref_spk_embedding = self.timbre[key][0].ref_spk_embedding
+        if line["seed"] is not None:
+            torch.manual_seed(line["seed"])
+        wavs, rate = self.tts.generate_voice_clone(text=line["text"], language=line["lang"], voice_clone_prompt=prompt,
+                                                   max_new_tokens=int(line["max_seconds"] * TOKENS_PER_SEC))
+        return wavs[0], rate
+
+
+def engine(model_id, lang):
+    """The chosen voice model where the user wants it to run (设置 › 配音模型, 处理位置). Says why when it can't."""
+    from . import cloud, settings
+    info = settings.TTS_MODELS.get(model_id)
+    if info and lang not in info["langs"]:
+        raise RuntimeError(f"{info['name']} 不支持{langs.label(lang)}配音，请在「设置 › 配音模型」中选择其他模型。")
+    if info and cloud.uses("voice"):
+        v = cloud.Voice(model_id)
+        v.workers = cloud.WORKERS
+        return v
+    if info and not info["local"]:
+        raise RuntimeError(f"{info['name']} 仅可在云端运行，请在「设置 › 处理位置」中将配音设为云端处理，或选择其他模型。")
+    return LocalQwen(model_id)
+
+
+def _direction(seg):
+    """The script reading's emotion and delivery as Drama 3 takes them: "angry, shouting"."""
+    d = seg.direction or {}
+    e = d.get("emotion") or ""
+    strong = {1: "slightly ", 3: "very "}.get(d.get("intensity") or 0, "")
+    say = d.get("delivery") or ""
+    return ", ".join(x for x in (strong + e if e and e != "neutral" else "", say if say != "normal" else "") if x)
+
+
+def generate(project, seg, bank: VoiceBank, speaker, text=None, mode=None, seed=None):
+    """Generate one take for seg with an engine(). Returns the Take (already appended & selected)."""
     char = project.char(seg.speaker)
     if char is None:
         raise ValueError("此句尚未指定角色")
@@ -177,38 +229,44 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     mode = mode or seg.mode or project.default_mode
     if mode == "original":
         mode = "performance"
-    if seed is not None:
-        torch.manual_seed(seed)
     from . import spoken
     said = spoken.say(project, seg, text)
 
-    timbre = bank.timbre_prompt(tts, char)
-    max_tokens = int(max(seg.dur * 2.2, 3.0) * TOKENS_PER_SEC)
+    with bank.lock:
+        voice, voice_text = bank.voice(char)
+    kind_of = getattr(speaker, "kind", "qwen")
     perf_src = (project.find(seg.perf_ref) if seg.perf_ref else None) or seg  # reference line may have been merged away
     used = []
 
     def run(kind):
+        line = {"text": said, "lang": langs.DUB.get(project.tgt_lang, "auto") if kind_of == "qwen" else project.tgt_lang, "seed": seed,
+                "voice_text": voice_text, "act": None, "act_text": "", "direction": "", "max_seconds": max(seg.dur * 2.2, 3.0)}
         if kind == "performance":
-            ctx_audio, ctx_text, ids = bank.context(char, perf_src, skip=used)
-            used.extend(ids[:1])  # a retry tries a different leading sample
-            gap = np.zeros(int(0.15 * SR), dtype=np.float32)
-            audio = np.concatenate([ctx_audio, gap, bank.clip(perf_src)]) if len(ctx_audio) else bank.clip(perf_src)
-            ref_text = (ctx_text + "　" + perf_src.src).strip("　")
-            prompt = tts.create_voice_clone_prompt(ref_audio=(audio, SR), ref_text=ref_text, x_vector_only_mode=False)
-            # keep the character's timbre embedding, take only the performance from the ICL codes
-            prompt[0].ref_spk_embedding = timbre[0].ref_spk_embedding
-        else:
-            prompt = timbre
-        wavs, sr = tts.generate_voice_clone(text=said, language=langs.DUB.get(project.tgt_lang, "auto"), voice_clone_prompt=prompt,
-                                            max_new_tokens=max_tokens)
-        return _resample(wavs[0], sr, SR)
+            with bank.lock:
+                act = bank.clip(perf_src)
+                if kind_of == "qwen":  # continues what it hears: a sample of the character, then this line as it was performed
+                    ctx_audio, ctx_text, ids = bank.context(char, perf_src, skip=used)
+                    used.extend(ids[:1])  # a retry tries a different leading sample
+                    gap = np.zeros(int(0.15 * SR), dtype=np.float32)
+                    line["act"] = np.concatenate([ctx_audio, gap, act]) if len(ctx_audio) else act
+                    line["act_text"] = (ctx_text + "　" + perf_src.src).strip("　")
+                elif kind_of == "index":  # the emotion comes from this clip alone, the voice from the character's
+                    line["act"] = act
+                else:  # told in words
+                    line["direction"] = _direction(perf_src)
+        wav, sr = speaker.speak(line, voice, SR)
+        return _resample(wav, sr, SR)
 
     # Sampling is random and some draws drift away from the character's voice (seen as voiceprint
     # similarity collapsing to ~0.1). Generate, retry a couple of times; keep the one most like the character.
-    longest = max(seg.dur * 1.3, *_expected(said, project.tgt_lang))
+    longest = max(seg.dur * 1.3, *_expected(said, project.tgt_lang)) * (1.4 if kind_of == "drama" else 1.0)  # Drama 3 speaks slowly by nature
     best = None
 
     def score(wav, kind):
+        with bank.lock:
+            return _score(wav, kind)
+
+    def _score(wav, kind):
         sim = voiceprint.cos(voiceprint.embed(wav, SR), bank.centroid[char.id]) if char.id in bank.centroid else 0.0
         feats, aro = bank.judge(char, wav)
         return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "score": sim}
@@ -243,7 +301,8 @@ def generate(project, seg, bank: VoiceBank, model_id, text=None, mode=None, seed
     seg.takes = seg.takes[-8:]  # keep the last 8 takes per line
     seg.take_id = take.id
     if best["feats"]:
-        bank._take_base.pop(char.id, None)
+        with bank.lock:
+            bank._take_base.pop(char.id, None)
     return take
 
 

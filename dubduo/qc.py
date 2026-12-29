@@ -9,9 +9,8 @@
 import re
 
 import numpy as np
-from .lazy import torch
 
-from . import control, langs, models
+from . import control, langs
 from .media import SR, read_mono
 
 ASR_MODEL = "openai/whisper-small.en"   # MIT, ~1 GB VRAM in fp16
@@ -78,32 +77,24 @@ def checkable(text, lang="en"):
     return len(_units(text, lang)) >= (5 if langs.script(lang) in ("zh", "ja", "ko", "th") else 3)
 
 
-def _load(mid):
-    from transformers import WhisperForConditionalGeneration, WhisperProcessor
-    dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-    return WhisperProcessor.from_pretrained(mid), WhisperForConditionalGeneration.from_pretrained(mid, torch_dtype=dtype).to(models.device()).eval()
-
-
 def listen(project, segs, progress=None, batch=8):
     """{seg_id: (take_id, heard_text, wer)} for the selected take of each segment."""
     import librosa
-    from .asr import MULTI
+
+    from . import asr, cloud
     lang = project.tgt_lang
-    mid = ASR_MODEL if lang == "en" else MULTI
-    proc, model = models.get(f"asr:{mid}", lambda: _load(mid))
-    gen = {} if lang == "en" else {"language": lang, "task": "transcribe"}
+    mid = ASR_MODEL if lang == "en" else asr.MULTI
     out = {}
     names = names_of(project)
+    if cloud.uses("asr"):
+        batch = 64  # one upload instead of eight; the container batches by itself
     for i in range(0, len(segs), batch):
         part = segs[i:i + batch]
         audios = [librosa.resample(read_mono(project.dir / project.take(s).file), orig_sr=SR, target_sr=16000) for s in part]
-        feats = proc(audios, sampling_rate=16000, return_tensors="pt").input_features.to(model.device, model.dtype)
-        with torch.no_grad():
-            ids = model.generate(feats, max_new_tokens=120, attention_mask=None, **gen)
-        for s, text in zip(part, proc.batch_decode(ids, skip_special_tokens=True)):
+        for s, text in zip(part, asr.run("listen", mid, audios, lang)):
             t = project.take(s)
             # heard back as digits or as words: whichever the take is closer to
-            out[s.id] = (t.id, text.strip(), round(min(wer(x, text, names, lang) for x in {t.text, t.said or t.text}), 2) if checkable(t.text, lang) else 0.0)
+            out[s.id] = (t.id, text, round(min(wer(x, text, names, lang) for x in {t.text, t.said or t.text}), 2) if checkable(t.text, lang) else 0.0)
         if progress:
             try:
                 progress(min(i + batch, len(segs)) / len(segs))

@@ -1,4 +1,5 @@
 // Right-hand inspector for the selected line(s).
+import { Icon } from "./icons.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, sylUnit, langText, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
 import { toast, html, Wait, JobLine, ask, askText, NumberField, Select } from "./ui.js";
@@ -75,8 +76,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         <span>第 ${p.segments.indexOf(seg) + 1} 句</span>
         <span class="mono faint">${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒</span>
         <div class="grow"></div>
-        <button class="btn sm" onClick=${() => playLine(seg, true)} title="试听原声（O）">▶ 原声</button>
-        <button class="btn sm" disabled=${!take} onClick=${() => playLine(seg, false)} title="试听配音（Enter）">▶ 配音</button>
+        <button class="btn sm" onClick=${() => playLine(seg, true)} title="试听原声（O）"><${Icon} name="play" size="tag"/>原声</button>
+        <button class="btn sm" disabled=${!take} onClick=${() => playLine(seg, false)} title="试听配音（Enter）"><${Icon} name="play" size="tag"/>配音</button>
         <button class="btn sm ${seg.locked ? "on" : ""}" onClick=${() => patchSeg(seg.id, { locked: !seg.locked })} title="锁定后，批量重新翻译或配音时不会覆盖此句">${seg.locked ? "已锁定" : "锁定"}</button>
       </h4>
       <div class="row">
@@ -165,7 +166,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
-          <button class="btn sm ghost" title="试听" onClick=${() => { const a = new Audio(`${base}/media/${t.file}`); a.play(); }}>▶</button>
+          <button class="btn sm ghost" title="试听" onClick=${() => { const a = new Audio(`${base}/media/${t.file}`); a.play(); }}><${Icon} name="play" size="meta"/></button>
           <span class="text" title=${t.text}>${t.text}</span>
           <span class="pill">${t.mode === "performance" ? "音色与情绪" : "仅音色"}</span>
           <span class="pill" title="与角色声纹的相似度">相似度 ${(t.similarity * 100).toFixed(0)}%</span>

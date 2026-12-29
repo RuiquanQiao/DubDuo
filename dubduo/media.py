@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from . import paths
+
 SR = 44100  # working sample rate for all audio stems
 
 
@@ -46,7 +48,7 @@ def _run_to(args, dst):
     tmp = part(dst)
     try:
         _run(args + [str(tmp)])
-        os.replace(tmp, dst)
+        paths.replace(tmp, dst)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -54,7 +56,7 @@ def _run_to(args, dst):
 def write_atomic(path, data: bytes):
     tmp = part(path)
     tmp.write_bytes(data)
-    os.replace(tmp, path)
+    paths.replace(tmp, path)
 
 
 TEXT_SUBS = ("ass", "ssa", "subrip", "srt", "mov_text", "webvtt", "text")  # picture subtitles (PGS, DVD) carry no text
@@ -233,7 +235,7 @@ def read_mono(path, sr=SR):
 def write(path, x, sr=SR):
     tmp = part(path)
     sf.write(str(tmp), np.asarray(x, dtype=np.float32), sr)
-    os.replace(tmp, path)
+    paths.replace(tmp, path)
 
 
 # Disclosure in the file itself, next to the inaudible AudioSeal watermark in the audio.

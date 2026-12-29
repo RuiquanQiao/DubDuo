@@ -4,13 +4,17 @@
 :root { --bar-h: 46px; --win-btn: 46px; --win-close: #c42b1c; --win-close-press: #a92519; --win-on-close: #fff; }
 /* empty parts of the bar move the window (double click: maximise, right click: window menu); everything to click does not */
 [data-frame] .top, [data-frame] .win-drag { -webkit-app-region: drag; app-region: drag; user-select: none; }
-[data-frame] .top :is(a, button, .logo, .pill, [title]),
-[data-frame] :is(.win-controls, .win-menu, .modal, .menu, .select-list, .color-pop, .toast) { -webkit-app-region: no-drag; app-region: no-drag; }
+[data-frame] .top :is(a, button, .logo, .pill, .icon-btn, [title]),
+[data-frame] :is(.win-controls, .win-menu) { -webkit-app-region: no-drag; app-region: no-drag; }
+/* Only the bar carries app-region. It reaches every element inside, each of which the browser reports to the window again at
+   every step of a scroll: .modal had it, and the settings (268 elements) scrolled slowly (2026-12-30). Dialogs, menus and
+   lists therefore stay below the bar instead (ui.js topEdge) and need none. */
 [data-frame] .top { padding-right: calc(3 * var(--win-btn) + 12px); }
 [data-frame] .top > .grow { min-width: 96px; } /* always something left to hold the window by */
 [data-frame] .top > * { transition: opacity .12s; }
 [data-frame][data-window-idle] .top > *, [data-window-idle] .win-btn:not(:hover) svg { opacity: .55; } /* another window is in front */
 /* dialogs keep clear of the window controls, which stay usable while one is open */
+[data-full] :is(.win-controls, .win-drag) { display: none; }
 [data-frame] .scrim { padding-top: var(--bar-h); }
 [data-frame] .scrim .modal { max-height: min(90vh, calc(100vh - var(--bar-h) - 16px)); }
 
@@ -25,7 +29,7 @@
 .win-btn svg [data-crisp], .win-menu svg [data-crisp] { shape-rendering: crispEdges; }
 @media (forced-colors: active) { .win-btn:hover { background: Highlight; color: HighlightText; } }
 
-.win-menu { position: fixed; z-index: 96; min-width: 208px; padding: 4px; background: var(--raised); color: var(--text); border: 1px solid var(--pop-line);
+.win-menu { position: fixed; z-index: 96; min-width: 208px; padding: 4px; background: var(--pop); color: var(--text); border: 1px solid var(--pop-line);
   border-radius: var(--r-panel, 8px); box-shadow: 0 8px 30px var(--shadow); font-size: var(--fs-small, 14px); }
 .win-menu button { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 12px; width: 100%; min-height: 30px; padding: 4px 10px; font: inherit; color: inherit;
   text-align: left; white-space: nowrap; background: transparent; border: 0; border-radius: var(--r-ctl, 5px); cursor: default; }

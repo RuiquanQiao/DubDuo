@@ -1,8 +1,7 @@
 // Entry: top bar and routing between the home page and the editor.
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { api, sysNow } from "./api.js";
-import { Logo, Toast, Dialogs, Tooltips, crumbBus, html } from "./ui.js";
+import { Logo, Toast, Dialogs, Tooltips, crumbBus, html, IconButton } from "./ui.js";
 import { Home } from "./home.js";
 import { Settings } from "./settings.js";
 import { Editor } from "./editor.js";
@@ -20,33 +19,27 @@ function App() {
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState(null); // the page it is open at
   const [closed, setClosed] = useState(0); // the home page reloads after the settings window closes (the data folder may have moved), not when it opens
+  useEffect(() => { // Ctrl+, opens the settings, as in most desktop programs
+    const on = (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "," && !document.querySelector(".scrim")) { e.preventDefault(); setSettings("look"); } };
+    addEventListener("keydown", on);
+    return () => removeEventListener("keydown", on);
+  }, []);
   const pid = route.startsWith("p/") ? decodeURIComponent(route.slice(2)) : null;
   return html`
     <div class="top">
       <div class="logo" onClick=${() => (location.hash = "")}><${Logo}/> DubDuo</div>
       <div class="crumb">${!pid ? html`保留原声的 AI 配音工作室` : crumb ? html`/ <a href="#" title="返回项目列表">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
       <div class="grow"></div>
-      <${SystemBadge}/>
-      <button class="btn ghost" onClick=${() => setShowSettings(true)}>设置</button>
+      <${IconButton} icon="gear" label="设置（Ctrl+,）" class="settings-btn" onClick=${() => setSettings("look")}/>
     </div>
-    ${pid ? html`<${Editor} pid=${pid} key=${pid}/>` : html`<div class="page"><${Home} openSettings=${() => setShowSettings(true)} key=${closed}/></div>`}
-    ${showSettings && html`<${Settings} onClose=${() => { setShowSettings(false); setClosed((n) => n + 1); }}/>`}
+    ${pid ? html`<${Editor} pid=${pid} key=${pid} openSettings=${setSettings}/>` : html`<div class="page"><${Home} openSettings=${(page) => setSettings(page || "look")} key=${closed}/></div>`}
+    ${settings && html`<${Settings} page=${settings} onClose=${() => { setSettings(null); setClosed((n) => n + 1); }}/>`}
     <${Toast}/>
     <${Dialogs}/>
     <${Tooltips}/>
   `;
 }
-
-function SystemBadge() {
-  const [s, set] = useState(sysNow);
-  useEffect(() => { api.system().then(set).catch(() => {}); }, []);
-  if (!s) return null;
-  const g = s.gpu;
-  return html`<span class="pill ${g.cuda ? "ok" : "warn"}" title=${g.cuda ? `${g.name}，可用显存 ${g.free_gb} / ${g.total_gb} GB` : "未检测到 NVIDIA 显卡。本地模型运行较慢，建议在设置中改用 API。"}>
-    ${g.cuda ? `GPU ${g.total_gb} GB` : "CPU 模式"}</span>`;
-}
-
 
 render(html`<${App}/>`, document.getElementById("app"));

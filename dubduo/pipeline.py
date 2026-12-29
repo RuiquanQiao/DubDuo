@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, cloud, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
 from . import paths
 from . import series as series_mod
 from . import layout
@@ -311,7 +311,8 @@ def stage_prepare(p: Project, job: Job):
         media.extract_audio(p.source, p.dir / "audio.flac", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
     # Two independent chains run side by side, each about as long as the video: the preview video and
     # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
-    state = {"video": 0.0, "error": None}
+    away = cloud.uses("separate", cfg)
+    state = {"video": 0.0, "error": None, "note": ""}
     check = functools.partial(control.current(), main=False) if control.current() else None
 
     def video_chain():
@@ -335,8 +336,12 @@ def stage_prepare(p: Project, job: Job):
         try:
             if not media.stem(p.dir, "vocals").exists():
                 from . import separate
-                separate.run(media.stem(p.dir, "audio"), p.dir, cfg["separator"]["model"], cfg["separator"]["overlap"], log=lambda m: None)
-                models.release()
+                a, m, o = media.stem(p.dir, "audio"), cfg["separator"]["model"], cfg["separator"]["overlap"]
+                if away:
+                    cloud.separate(a, p.dir, m, o, say=lambda t: state.update(note=t))
+                else:
+                    separate.run(a, p.dir, m, o, log=lambda m: None)
+                    models.release()
         except control.Stopped:
             models.release()
         except Exception as e:
@@ -348,10 +353,17 @@ def stage_prepare(p: Project, job: Job):
     t0 = time.time()
     try:
         while any(t.is_alive() for t in chains):
-            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU
-            sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / (0.75 * max(p.duration, 1)))
+            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU, 0.15× in the cloud
+            # plus starting the machine and sending the sound
+            took = 60 + 0.15 * p.duration if away else 0.75 * max(p.duration, 1)
+            sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / took)
             vid = state["video"]
-            parts = ["人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
+            if state["note"] and cloud.deployment()["state"] == "working":
+                job.say(state["note"], 0.03 + 0.435 * vid)
+                chains[1].join(1)
+                t0 = time.time()
+                continue
+            parts = [("云端" if away else "") + "人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
                      "画外音检测" + ("已完成" if vid >= 1 else f" {int(vid * 100)}%")]
             job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2)
             chains[0].join(1) if chains[0].is_alive() else chains[1].join(1)
@@ -1021,22 +1033,29 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
                 and s.mode != "original" and (p.char(s.speaker) is None or p.char(s.speaker).dub)]
     from . import spoken
     spoken.prepare(p, [(s, (text or s.tgt).strip()) for s in todo])  # numbers written out in a few calls, not one per line
-    job.say("正在加载配音模型…", 0.02)
-    tts.model(cfg["tts"]["model"])
-    for i, s in enumerate(todo):
+    if not todo:
+        speaker = None
+    elif cloud.uses("voice", cfg):
+        cloud.ensure(lambda m: job.say(m, 0.02))
+        job.say("正在启动云端配音模型…", 0.02)
+        speaker = tts.engine(cfg["tts"]["model"], p.tgt_lang)
+    else:
+        job.say("正在加载配音模型…", 0.02)
+        speaker = tts.engine(cfg["tts"]["model"], p.tgt_lang)
+
+    def voice(sid):
+        """One line, start to finish. Returns a message when it was skipped."""
         # a whole episode takes an hour: the user keeps editing meanwhile. Voice what the line says *now*
         # (text, speaker, mode), and leave lines that were deleted, locked or switched to the original.
-        p = Project.load(p.id)
-        bank.p = p  # characters added or reassigned meanwhile get their own reference audio
-        s = p.find(s.id)
+        q = Project.load(p.id)
+        bank.p = q  # characters added or reassigned meanwhile get their own reference audio
+        s = q.find(sid)
         if s is None or (only is None and (s.locked or s.mode == "original" or not s.tgt)):
-            continue
-        job.say(f"正在配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / max(len(todo), 1))
+            return ""
         try:
-            tts.generate(p, s, bank, cfg["tts"]["model"], text=text, mode=mode)
+            tts.generate(q, s, bank, speaker, text=text, mode=mode)
         except ValueError as e:
-            job.say(f"已跳过：{e}")
-            continue
+            return f"已跳过：{e}"
 
         def commit(fresh, s=s):
             f = fresh.find(s.id)
@@ -1050,6 +1069,17 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             mark_emotion(fresh)
             mark_voice(fresh)
         update(p.id, commit)
+        return ""
+
+    n = max(len(todo), 1)
+    if speaker is None or speaker.workers == 1 or len(todo) == 1:
+        for i, s in enumerate(todo):
+            job.say(f"正在配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / n)
+            note = voice(s.id)
+            if note:
+                job.say(note)
+    else:
+        _side_by_side(job, [s.id for s in todo], voice, speaker.workers)
 
     def finish(fresh):
         fit.apply(fresh)
@@ -1058,6 +1088,35 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
         if only is None and stage_index(fresh.stage) < stage_index("voiced"):
             fresh.stage = "voiced"
     update(p.id, finish)
+
+
+def _side_by_side(job, ids, voice, workers):
+    """Several lines at once, each in its own cloud container. The job's own thread reports, waits and stops; a line that
+    fails stops the rest (the same reason would fail them too), and what is finished stays."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    check = functools.partial(control.current(), main=False) if control.current() else None
+
+    def one(sid):
+        control.bind(check)
+        return voice(sid)
+    job.say(f"正在启动云端配音模型，共 {len(ids)} 句…", 0.05)
+    pool = ThreadPoolExecutor(workers, thread_name_prefix="dubduo-voice")
+    left = {pool.submit(one, i) for i in ids}
+    done = 0
+    try:
+        while left:
+            fin, left = wait(left, timeout=1, return_when=FIRST_COMPLETED)
+            for f in fin:
+                note = f.result()
+                done += 1
+                if note:
+                    job.say(note)
+            if fin:
+                job.say(f"正在云端配音，已完成 {done}/{len(ids)} 句…", 0.05 + 0.9 * done / len(ids))
+            else:
+                control.check()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def mark_voice(p: Project):

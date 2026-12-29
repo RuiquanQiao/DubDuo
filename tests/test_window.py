@@ -72,7 +72,7 @@ try:
     centre = lambda sel: p.js(f"(() => {{ const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")
     page_hit = lambda x, y: hit(cl[0] + x * k, cl[1] + y * k)
     check(soon(lambda: page_hit(*centre(".top > .grow")) == 2), "the empty part of the bar moves the window")
-    for sel in (".top .logo", ".top .btn", ".win-btn.min", ".win-btn.close"):
+    for sel in (".top .logo", ".settings-btn", ".win-btn.min", ".win-btn.close"):
         check(page_hit(*centre(sel)) == 1, f"{sel} takes clicks")
     check(page_hit(*centre(".win-btn.max")) == 9, "the maximise button is one to Windows (snap layouts)")
     def told_right():
@@ -112,6 +112,26 @@ try:
     check(top == 0, f"a maximised window's bar starts at the screen's edge (at {top})")
     check(w.rect() == win, f"after three rounds the window is where and as large as it was ({win} -> {w.rect()})")
 
+    # ---- full screen (编辑页的全屏按钮): the window covers its screen without a frame, and comes back as it was
+    scr = wintypes.RECT(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+    go = lambda on: p.call("Runtime.evaluate", expression="document.documentElement.requestFullscreen()" if on else "document.exitFullscreen()", userGesture=True, awaitPromise=False)
+    for state in ("normal", "maximized"):
+        if state == "maximized":
+            press_max()
+            soon(lambda: w.zoomed)
+            time.sleep(0.3)
+        before = w.rect()
+        go(True)
+        ok = soon(lambda: w.rect() == w.client() == (0, 0, scr.right, scr.bottom))
+        check(ok, f"full screen from a {state} window: the page covers the whole screen (window {w.rect()}, page {w.client()}, screen {(scr.right, scr.bottom)})")
+        check(soon(lambda: all(abs(a - b) <= 2 for a, b in zip(p.js("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]"), (scr.right, scr.bottom)))) and p.js("getComputedStyle(document.querySelector('.win-controls')).display") == "none",
+              f"the page has the screen's size and hides the window's buttons ({p.js('[innerWidth, innerHeight, devicePixelRatio, !!document.fullscreenElement, getComputedStyle(document.querySelector(`.win-controls`)).display]')})")
+        go(False)
+        check(soon(lambda: w.rect() == before and w.zoomed == (state == "maximized") and frame() == state), f"leaving full screen gives back the {state} window ({before} -> {w.rect()})")
+    press_max()
+    soon(lambda: not w.zoomed)
+    check(soon(lambda: w.rect() == win and w.client()[1] == win[1]), f"and after all that the first size ({win} -> {w.rect()})")
+
     # ---- the window menu
     w.post(0xA5, 2, point(cl[0] + round(300 * k), cl[1] + round(20 * k)))  # right click on the bar
     check(soon(lambda: p.js(menu + " && Math.round(" + menu + ".getBoundingClientRect().x)") == 300), "a right click on the bar opens DubDuo's window menu there")
@@ -129,7 +149,7 @@ try:
     check(soon(lambda: w.rect()[0] < win[0]), "移动 lets the arrow keys move the window")
 
     # ---- dialogs keep clear of the controls
-    p.js("document.querySelector('.top .btn').click()")
+    p.js("document.querySelector('.settings-btn').click()")
     p.until("document.querySelector('.modal')")
     check(p.js("(() => { const m = document.querySelector('.modal').getBoundingClientRect(), c = document.querySelector('.win-controls').getBoundingClientRect(); "
                "return m.top >= c.bottom && document.elementFromPoint(c.right - 10, c.top + 10).closest('.win-btn') !== null; })()"),

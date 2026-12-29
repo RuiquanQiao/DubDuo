@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, boot, sysNow, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, GearIcon } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, CloseButton, Icon, IconButton, PagedDialog } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -102,7 +102,7 @@ function RenameEpisode({ p, onClose }) {
   const key = (e) => e.key === "Enter" && name.trim() && save();
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal" style="width:min(520px,94vw)">
-      <header>重命名<div class="grow"></div><button class="btn ghost" onClick=${() => onClose()}>✕</button></header>
+      <header>重命名<div class="grow"></div><${CloseButton} onClick=${() => onClose()}/></header>
       <div class="body">
         <div class="row">
           <label class="field" style="width:96px;flex:none">集数<input type="text" value=${episode} placeholder="如 E05" onInput=${(e) => setEpisode(e.target.value)} onKeyDown=${key}/></label>
@@ -123,8 +123,8 @@ export function SetupCheck({ openSettings }) {
   if (!s) return null;
   const items = [
     [s.ffmpeg, "FFmpeg", s.ffmpeg ? "已安装" : html`未找到。请安装 <a href="https://www.gyan.dev/ffmpeg/builds/" target="_blank">FFmpeg</a> 并加入 PATH（或在命令行运行 <span class="path">winget install Gyan.FFmpeg</span>），然后重启 DubDuo。`],
-    [s.gpu.cuda, "显卡", s.recommend.text],
-    [s.llm_ok === true, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次连接测试未通过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>打开设置</a>` : html`尚未配置。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings(); }}>打开设置</a>，选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。`],
+    [s.gpu.cuda || s.compute === "cloud", "显卡", html`${s.recommend.text}也可<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("compute"); }}>改用云端处理</a>，无需本机显卡。`],
+    [s.llm_ok === true, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次连接测试未通过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("llm"); }}>打开设置</a>` : html`尚未配置。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("llm"); }}>打开设置</a>，选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。`],
   ];
   const todo = items.filter((i) => !i[0]);
   if (!todo.length) return null;
@@ -237,24 +237,23 @@ export function Home({ openSettings }) {
     return ["处理中", "已暂停", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
   };
   const closeMenu = useCallback(() => setMenu(null), []);
-  const used = (list || []).reduce((n, p) => n + (p.size || 0), 0);
   return html`<div class="home">
-    <div class="row"><h1 class="grow">项目</h1>${ver && html`<span class="faint" title=${ver.build ? "构建 " + ver.build : ""}>DubDuo ${verName(ver.version)}</span>`}
-      <button class="btn primary" onClick=${() => setCreating(true)}>新建项目</button></div>
+    <div class="row"><h1 class="grow">项目</h1>
+      <button class="btn primary" onClick=${() => setCreating(true)}><${Icon} name="plus"/>新建项目</button></div>
     <div class="lead">将视频对白译为另一种语言，并以原说话人的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
     <${SetupCheck} openSettings=${openSettings}/>
-    ${disk && used > 0 && html`<div class=${"hint" + (disk.free < LOW_DISK ? " warn-text" : "")}>
-      各集共占用 ${fmtSize(used)}，所在磁盘剩余 ${fmtSize(disk.free)}。${disk.free < LOW_DISK ? "剩余空间不足，处理一整集约需 3～4 GB，导出另需 1～2 GB。可在「项目设置」中删除不再需要的集。" : ""}</div>`}
+    ${disk && disk.free < LOW_DISK && html`<div class="box setup low-disk"><h4>磁盘空间不足</h4><div class="row"><span class="hint grow">所在磁盘剩余 ${fmtSize(disk.free)}，处理一整集约需 3～4 GB，导出另需 1～2 GB。</span>
+      <button class="btn" onClick=${() => openSettings("storage")}>管理存储空间</button></div></div>`}
     ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并输入作品名称，然后在项目中添加一集即可开始。</div>`}
     ${series.map((s) => html`<div class="series">
       <div class="series-head">
         <div class="grow"><h2>${s.name}</h2>
           <div class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</div></div>
-        <button class="btn ghost series-settings" title="角色表、术语表、声音库、默认语言与各集管理" onClick=${() => setManaging(s.id)}><${GearIcon}/>项目设置</button>
+        <button class="btn ghost series-settings" title="角色表、术语表、声音库、默认语言与各集管理" onClick=${() => setManaging(s.id)}><${Icon} name="sliders"/>项目设置</button>
       </div>
       <div class="cards">
         ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
-        <div class="card new" onClick=${() => setAdding(s.id)}><div style="font-size:20px">＋</div>添加一集</div>
+        <div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div>
       </div>
     </div>`)}
     ${creating && html`<${NewSeries} onClose=${(made) => { setCreating(false); if (made) load(); }}/>`}
@@ -269,11 +268,15 @@ export function Home({ openSettings }) {
 
 export function SeriesPanel({ sid, onClose }) {
   const [s, setS] = useState(null);
+  const [page, setPage] = useState("info");
+  const saved = useRef(null); // as stored: what 保存 would change
+  const pick = (x) => [x.name, x.context, x.honorifics, x.src_lang, x.tgt_lang, x.cast, x.glossary];
   const [busy, setBusy] = useState("");
-  useEffect(() => { api.get(`/api/series/${sid}`).then(setS).catch((e) => toast(e.message, true)); }, [sid]);
+  useEffect(() => { api.get(`/api/series/${sid}`).then((r) => { saved.current = r; setS(r); }).catch((e) => toast(e.message, true)); }, [sid]);
   if (!s) return null;
   const upd = (k, v) => setS({ ...s, [k]: v });
   const rowEdit = (k, i, field, v) => { const r = [...s[k]]; r[i] = { ...r[i], [field]: v }; upd(k, r); };
+  const refresh = async () => { const r = await api.get(`/api/series/${sid}`); setS((x) => ({ ...x, voices: r.voices, episodes: r.episodes })); };
   const save = async () => {
     try {
       await api.patch(`/api/series/${sid}`, { name: s.name, context: s.context, honorifics: s.honorifics, src_lang: s.src_lang, tgt_lang: s.tgt_lang,
@@ -290,17 +293,25 @@ export function SeriesPanel({ sid, onClose }) {
   const voice = async (v, act) => {
     if (act === "play") return new Audio(`/api/series/${sid}/voices/${v.id}/sample?t=${Date.now()}`).play();
     if (act === "del" && await ask(`从声音库删除「${v.name}」？已生成的配音不受影响。`, { ok: "删除", danger: true })) {
-      await api.del(`/api/series/${sid}/voices/${v.id}`); setS(await api.get(`/api/series/${sid}`));
+      await api.del(`/api/series/${sid}/voices/${v.id}`); await refresh();
     }
     if (act === "rename") {
       const name = await askText("新名称", v.name, { ok: "重命名" });
-      if (name) { await api.patch(`/api/series/${sid}/voices/${v.id}`, { name }); setS(await api.get(`/api/series/${sid}`)); }
+      if (name) { await api.patch(`/api/series/${sid}/voices/${v.id}`, { name }); await refresh(); }
     }
   };
-  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal" style="width:min(900px,96vw)">
-      <header>项目设置<span class="faint" style="font-weight:400">${s.name}</span><div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
-      <div class="body">
+  const pages = [{ id: "info", label: "基本信息", icon: "sliders" }, { id: "cast", label: "角色表", icon: "users" }, { id: "voices", label: "声音库", icon: "voice" },
+    { id: "glossary", label: "术语表", icon: "book" }, { id: "episodes", label: "各集", icon: "episodes" }];
+  const close = async () => { // changes wait for 保存: leaving with some asks first
+    if (JSON.stringify(pick(s)) !== JSON.stringify(pick(saved.current)) && !(await ask("项目设置的修改尚未保存。放弃这些修改？", { ok: "放弃修改", danger: true }))) return;
+    onClose();
+  };
+  return html`<${PagedDialog} title="项目设置" note=${s.name} pages=${pages} page=${page} onPage=${setPage} onClose=${close}
+    foot=${html`<div class="paged-foot">${s.episodes.length !== 1 && html`<button class="btn danger sm" onClick=${async () => {
+          const msg = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
+          if (await ask(msg, { ok: s.episodes.length ? "拆分项目" : "删除项目", danger: true })) { await api.del(`/api/series/${sid}`); onClose(); }
+        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}<button class="btn primary" onClick=${save}>保存</button></div>`}>
+    ${page === "info" && html`
         <div class="row">
           <label class="field grow">项目名称<input type="text" value=${s.name} onInput=${(e) => upd("name", e.target.value)}/></label>
         </div>
@@ -318,59 +329,46 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">原声语言设为「自动识别」时，从台词的声音判断视频的语言。</div>
         <label class="field">背景说明
           <textarea rows="3" value=${s.context} onInput=${(e) => upd("context", e.target.value)} placeholder="例：咒术回战第二季。怀玉篇为五条、夏油的高专时期回忆。"></textarea></label>
-        <div class="field-help">翻译和剧本分析时随每一集提供给模型。</div>
-
-        <div class="section-title">角色表</div>
+        <div class="field-help">翻译和剧本分析时随每一集提供给模型。</div>`}
+    ${page === "cast" && html`
         <div class="field-help">剧本分析识别角色名时从此表中选择；说话风格用于翻译。</div>
         <div class="table">
           ${s.cast.map((c, i) => html`<div class="row">
             <input type="text" style="flex:1 1 15em;min-width:min(19em, 100%)" value=${c.name} placeholder="译名" onInput=${(e) => rowEdit("cast", i, "name", e.target.value)}/>
             <input type="text" style="flex:0 1 10.5em;min-width:0" value=${c.ja || ""} placeholder="原文写法" onInput=${(e) => rowEdit("cast", i, "ja", e.target.value)}/>
             <input type="text" style="flex:2 1 260px;min-width:0" value=${c.notes || ""} placeholder="说话风格，如自称、语气、口癖" onInput=${(e) => rowEdit("cast", i, "notes", e.target.value)}/>
-            <button class="btn sm ghost" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}>✕</button></div>`)}
+            <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}/></div>`)}
         </div>
         <div class="row">
           <button class="btn sm" onClick=${() => upd("cast", [...s.cast, { name: "", ja: "", notes: "" }])}>＋ 添加角色</button>
           <button class="btn sm" disabled=${!!busy} onClick=${suggestCast}>${busy === "cast" ? "生成中…" : "由 AI 列出主要角色"}</button>
           <span class="hint">导出一集时，已命名的角色会自动加入此表。</span>
         </div>
-        ${busy === "cast" && html`<${Wait} kind="cast" label="正在列出主要角色"/>`}
-
-        <div class="section-title">声音库</div>
+        ${busy === "cast" && html`<${Wait} kind="cast" label="正在列出主要角色"/>`}`}
+    ${page === "voices" && html`
         <div class="field-help">从各集收集的角色原声片段。配音时可跨集选用参考音频。</div>
         ${s.voices.length === 0 ? html`<div class="hint">暂无角色。导出一集时，已命名角色的声音会自动存入；也可在编辑器的角色面板中手动存入。</div>`
           : html`<div class="table">${s.voices.map((v) => html`<div class="row">
-              <button class="btn sm ghost" onClick=${() => voice(v, "play")} title="试听">▶</button>
+              <${IconButton} icon="play" size="text" label="试听" onClick=${() => voice(v, "play")}/>
               <b style="width:140px">${v.name}</b>
               <span class="faint grow">${v.clips} 个片段，来自 ${(v.episodes || []).length || 1} 集，声纹样本 ${v.n} 句</span>
               <button class="btn sm ghost" onClick=${() => voice(v, "rename")}>重命名</button>
-              <button class="btn sm ghost" onClick=${() => voice(v, "del")}>删除</button></div>`)}</div>`}
-
-        <div class="section-title">术语表</div>
+              <button class="btn sm ghost" onClick=${() => voice(v, "del")}>删除</button></div>`)}</div>`}`}
+    ${page === "glossary" && html`
         <div class="field-help">所有集共用。某一集的术语表中有同名条目时，该集以自己的为准。</div>
         <div class="table">
           ${s.glossary.map((g, i) => html`<div class="row">
             <input type="text" style="width:9.5em;flex:none" value=${g.src} placeholder="原文" onInput=${(e) => rowEdit("glossary", i, "src", e.target.value)}/><span>→</span>
             <input type="text" style="flex:1.6 1 17em;min-width:0" value=${g.tgt} placeholder="译文" onInput=${(e) => rowEdit("glossary", i, "tgt", e.target.value)}/>
             <textarea class="autogrow" rows="1" style="flex:1 1 9em;min-width:0;width:auto" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}></textarea>
-            <button class="btn sm ghost" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}>✕</button></div>`)}
+            <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}/></div>`)}
         </div>
-        <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>
-
-        <div class="section-title">各集</div>
+        <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>`}
+    ${page === "episodes" && html`
         <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose} title=${e.name}>${e.episode && `${e.episode}　`}${epTitle(e.name)}</a>
           <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
-          <button class="btn sm ghost" onClick=${async () => { if (await deleteEpisode(e)) setS(await api.get(`/api/series/${sid}`)); }}>删除</button></div>`)}</div>
-      </div>
-      <footer>
-        ${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {
-          const msg = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
-          if (await ask(msg, { ok: s.episodes.length ? "拆分项目" : "删除项目", danger: true })) { await api.del(`/api/series/${sid}`); onClose(); }
-        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}
-        <div class="grow"></div>
-        <button class="btn" onClick=${onClose}>取消</button><button class="btn primary" onClick=${save}>保存</button></footer>
-    </div></div>`;
+          <button class="btn sm ghost" onClick=${async () => { if (await deleteEpisode(e)) await refresh(); }}>删除</button></div>`)}</div>`}<//>`;
 }
 
 // ======================================================================= New project
@@ -458,7 +456,7 @@ function NewSeries({ onClose }) {
   };
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal small" style="width:min(480px,96vw)">
-      <header>新建项目<div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <header>新建项目<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
       <div class="body">
         <label class="field">项目名称<input type="text" placeholder="例：咒术回战" value=${name} autoFocus
           onInput=${(e) => setName(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && go()}/></label>
@@ -521,7 +519,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
   }, [minutes.toFixed(1)]);
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal" style="width:min(940px,96vw)">
-      <header>添加一集<span class="faint" style="font-weight:400">${inSeries.name}</span><div class="grow"></div><button class="btn ghost" onClick=${onClose}>✕</button></header>
+      <header>添加一集<span class="faint" style="font-weight:400">${inSeries.name}</span><div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
       <div class="body">
         <div class="section-title">视频</div>
         <div class="seg-toggle" style="align-self:flex-start">

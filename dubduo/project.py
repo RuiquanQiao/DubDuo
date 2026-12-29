@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import layout
+from . import layout, paths
 
 _lock = threading.RLock()
 
@@ -161,7 +161,7 @@ class Project:
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self.dir / "project.json.tmp"
             tmp.write_text(json.dumps(self.to_json(), ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.dir / "project.json")
+            paths.replace(tmp, self.dir / "project.json")
 
     @classmethod
     def from_json(cls, d):
