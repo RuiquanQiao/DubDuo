@@ -44,6 +44,11 @@ jobs:
       - run: pip install -r tests/requirements.txt
       - run: npx -y @puppeteer/browsers install chrome-headless-shell@stable --path "$HOME/.cache/puppeteer"
       - run: python scripts/check.py ${{ matrix.part.args }}
+      - name: The whole output of the window test
+        if: failure() && matrix.part.args == '--fast'
+        run: |
+          python tests/test_window.py
+          Get-ChildItem Env:TEMP; Get-ChildItem -Recurse -Filter dubduo.log $env:TEMP | ForEach-Object { Get-Content $_ -Tail 40 }
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: "shots ${{ matrix.part.name }}", path: .cache/check/shots/, include-hidden-files: true, retention-days: 7, if-no-files-found: ignore }
