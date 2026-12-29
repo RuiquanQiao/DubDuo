@@ -1,8 +1,8 @@
 // The settings window: pages on the left, one page at a time. Every change is saved at once; only moving the data folder,
 // signing in to the cloud account and deleting things are actions of their own.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api } from "./api.js";
-import { fmtSize } from "./home.js";
+import { api, fmtSpan } from "./api.js";
+import { fmtSize, fmtWhen } from "./home.js";
 import { toast, html, Wait, native, ask, askText, Select, Icon, Switch, Segments, PagedDialog, STYLES, MODES, SIZES, LAYOUTS, modeNow, applyAppearance } from "./ui.js";
 
 const PAGES = [
@@ -12,6 +12,7 @@ const PAGES = [
   { id: "llm", label: "翻译模型", icon: "languages" },
   { id: "asr", label: "语音识别", icon: "mic" },
   { id: "output", label: "导出与下载", icon: "output" },
+  { id: "usage", label: "用量", icon: "usage" },
   { id: "storage", label: "存储空间", icon: "disk" },
   { id: "about", label: "关于", icon: "info" },
 ];
@@ -181,6 +182,50 @@ const Output = ({ s, save }) => html`
 
 // ======================================================================= 存储空间
 
+// ======================================================================= 用量 (dubduo/usage.py)
+
+const fmtTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const fmtUsd = (n) => (n === 0 ? "—" : n < 0.01 ? "< $0.01" : `$${n.toFixed(2)}`);
+const GROUPS = [{ id: "kind", label: "任务" }, { id: "step", label: "步骤" }, { id: "name", label: "视频" }, { id: "model", label: "模型" }];
+const PERIODS = [{ id: "30", label: "近 30 天" }, { id: "all", label: "全部" }];
+const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
+
+function Usage() {
+  const [d, setD] = useState(null), [cloud, setCloud] = useState(null);
+  const [by, setBy] = useState("kind"), [period, setPeriod] = useState("30"), [more, setMore] = useState(false);
+  useEffect(() => { api.get("/api/usage").then(setD).catch((e) => toast(e.message, true)); api.get("/api/cloud").then(setCloud).catch(() => {}); }, []);
+  if (!d) return html`<p class="set-help">正在统计…</p>`;
+  const since = period === "all" ? 0 : Date.now() / 1000 - 30 * 86400;
+  const rows = d.rows.filter((r) => r.at >= since);
+  // one entry per model and step (or card) of a task, then added up by what the user asked for
+  const parts = rows.flatMap((r) => [...r.llm.map((u) => ({ r, step: u.step, model: u.model || "未记录", in: u.prompt, out: u.completion, calls: u.calls, sec: 0, usd: 0 })),
+    ...r.cloud.map((u) => ({ r, step: u.step, model: `云端显卡 ${u.gpu}`, in: 0, out: 0, calls: 0, sec: u.seconds, usd: u.usd }))]);
+  const label = { kind: (p) => d.tasks[p.r.kind] || p.r.kind, step: (p) => d.tasks[p.step || p.r.kind] || p.r.kind, name: (p) => p.r.name || "不属于任何视频", model: (p) => p.model }[by];
+  const groups = Object.values(parts.reduce((m, p) => {
+    const k = label(p), g = m[k] || (m[k] = { k, in: 0, out: 0, sec: 0, usd: 0, tasks: new Set() });
+    g.in += p.in; g.out += p.out; g.sec += p.sec; g.usd += p.usd; g.tasks.add(p.r);
+    return m;
+  }, {})).sort((a, b) => b.in + b.out - a.in - a.out || b.usd - a.usd);
+  const tokens = sum(parts, (p) => p.in + p.out), usd = sum(parts, (p) => p.usd);
+  const recent = [...rows].reverse().filter((r) => r.kind !== "earlier");
+  return html`
+    <${Section} title="合计"><div class="set-group">
+      <div class="set-item"><div class="set-text"><div class="set-label">统计范围</div></div><div class="set-ctl"><${Segments} label="统计范围" value=${period} options=${PERIODS} onChange=${setPeriod}/></div></div>
+      <${Item} label="语言模型" help=${`共调用 ${sum(parts, (p) => p.calls)} 次，输入 ${fmtTokens(sum(parts, (p) => p.in))}，输出 ${fmtTokens(sum(parts, (p) => p.out))}。`}><span class="mono">${fmtTokens(tokens)} token</span><//>
+      <${Item} label="云端显卡" help=${`共使用 ${fmtSpan(sum(parts, (p) => p.sec)) || "0 秒"}。按显卡单价估算，未计处理器、内存与流量（约占一成）。`}><span class="mono">${usd ? fmtUsd(usd) : "$0"}</span><//>
+      ${cloud?.connected && cloud.ok && cloud.used != null && html`<${Item} label="Modal 账户本月实际用量" help=${`每月免费额度为 $${cloud.credit}。`}><span class="mono">$${cloud.used.toFixed(2)}</span><//>`}
+    </div><//>
+    <${Section} title="用量分布">
+      <div class="set-line"><${Segments} label="分类方式" value=${by} options=${GROUPS} onChange=${setBy}/><a class="btn" href="/api/usage.csv" download="dubduo-usage.csv">导出 CSV</a></div>
+      ${groups.length ? html`<div class="use-scroll"><table class="use-table"><thead><tr><th>${GROUPS.find((g) => g.id === by).label}</th><th>次数</th><th>输入 token</th><th>输出 token</th><th>显卡时长</th><th>估算费用</th></tr></thead>
+        <tbody>${groups.map((g) => html`<tr key=${g.k}><td>${g.k}</td><td>${g.tasks.size}</td><td>${g.in ? fmtTokens(g.in) : "—"}</td><td>${g.out ? fmtTokens(g.out) : "—"}</td><td>${g.sec ? fmtSpan(g.sec) : "—"}</td><td>${fmtUsd(g.usd)}</td></tr>`)}</tbody></table></div>`
+      : html`<p class="set-help">此范围内暂无记录。</p>`}<//>
+    ${recent.length > 0 && html`<${Section} title="任务记录"><div class="use-scroll"><table class="use-table"><thead><tr><th>任务</th><th>开始时间</th><th>用时</th><th>token</th><th>估算费用</th></tr></thead>
+      <tbody>${recent.slice(0, more ? 500 : 10).map((r) => html`<tr><td>${d.tasks[r.kind] || r.kind}${r.status !== "done" && html` <${Tag} kind=${r.status === "error" ? "bad" : "warn"}>${d.status[r.status]}<//>`}<div class="set-help">${r.name}</div></td>
+        <td>${fmtWhen(r.at)}</td><td>${fmtSpan(r.seconds)}</td><td>${r.llm.length ? fmtTokens(sum(r.llm, (u) => u.prompt + u.completion)) : "—"}</td><td>${fmtUsd(sum(r.cloud, (u) => u.usd))}</td></tr>`)}</tbody></table></div>
+      ${recent.length > 10 && !more && html`<div><button class="btn" onClick=${() => setMore(true)}>显示全部 ${Math.min(recent.length, 500)} 条</button></div>`}<//>`}`;
+}
+
 const USE = { in_use: ["使用中", "ok"], optional: ["可选", "blue"], unused: ["不再使用", "warn"] };
 
 function Storage({ d, s, save, reload }) {
@@ -262,7 +307,7 @@ export function Settings({ page: first = "look", onClose }) {
     }
     return queue.current;
   };
-  const Page = { look: Look, compute: Compute, voice: Voice, llm: Llm, asr: Asr, output: Output, storage: Storage, about: About }[page];
+  const Page = { look: Look, compute: Compute, voice: Voice, llm: Llm, asr: Asr, output: Output, usage: Usage, storage: Storage, about: About }[page];
   // a field still being edited is saved by leaving it
   const close = () => { document.activeElement?.blur?.(); queue.current.then(onClose); };
   return html`<${PagedDialog} title="设置" pages=${PAGES} page=${page} onPage=${setPage} onClose=${close}>

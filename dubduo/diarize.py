@@ -1,6 +1,6 @@
 """Stage 3: who is speaking.
 
-Measured on a labelled benchmark (poc/diar_bench.py: 4 JJK clips with 7–10 speakers each from the
+Measured on a labelled benchmark (4 JJK clips with 7–10 speakers each from the
 official subtitles' speaker field, plus the hand-labelled AoT Eren/Armin scene):
 
   old: agglomerative, threshold 0.6 ..................... 80 % correct, AoT split into 11 "characters"

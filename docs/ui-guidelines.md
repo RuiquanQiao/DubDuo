@@ -1,6 +1,6 @@
 # DubDuo 界面规范
 
-依据：Anthropic 官方 `frontend-design` skill（`.claude/skills/frontend-design/`）；2026-10-23 起加入两个最流行的第三方设计 skill 作为方法参考：Taste Skill（Leonxlnx，`.claude/skills/taste-skill/`，其 `references/app-screens.md` 是对 23 个真实产品界面的测量）和 Impeccable（pbakaus，`.claude/skills/impeccable/`，DubDuo 属其「Operate」模式：工具界面，熟悉、精确、克制）。另参考 Adobe Spectrum 的设计原则、Ant Design《文案规范》。`scripts/check.py` 会自动检查其中能程序化的部分。
+依据：Anthropic 官方 `frontend-design` skill；2026-10-23 起加入两个最流行的第三方设计 skill 作为方法参考：Taste Skill（Leonxlnx，其 `references/app-screens.md` 是对 23 个真实产品界面的测量）和 Impeccable（pbakaus，DubDuo 属其「Operate」模式：工具界面，熟悉、精确、克制）。另参考 Adobe Spectrum 的设计原则、Ant Design《文案规范》。`scripts/check.py` 会自动检查其中能程序化的部分。
 
 ## 1. 视觉方向
 
@@ -26,7 +26,7 @@ DubDuo 是一个**后期制作工具**，同类是 Premiere、Audition、DaVinci
 
 ### 字号
 
-只用五级，每级一个用途。原来主页卡片上的大部分文字是 12、13px，对中文偏小（中文笔画密，同样字号比拉丁字母难认，Fluent 中文界面正文为 14px）。标准档整体加大一号；原来的字号保留为「紧凑」档，另有「大」档，在 设置 › 外观 › 字号 中选择（`<html data-size>`）。
+只用五级，每级一个用途。2026-11-10 之前主页卡片上的大部分文字是 12、13px，对中文偏小（中文笔画密，同样字号比拉丁字母难认，Fluent 中文界面正文为 14px）。标准档整体加大一号；原来的字号保留为「紧凑」档，另有「大」档，在 设置 › 外观 › 字号 中选择（`<html data-size>`）。
 
 | 变量 | 紧凑 | 标准（默认） | 大 | 用途 |
 |---|---|---|---|---|

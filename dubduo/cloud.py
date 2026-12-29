@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import control, paths, settings
+from . import control, paths, settings, usage
 
 STEPS = ("separate", "asr", "voice")
 WORKERS = 4       # voice containers side by side (cloud_app max_containers)
@@ -268,11 +268,19 @@ def _wait(call):
         raise
 
 
-def _call(fn, *args):
-    from .cloud_app import VoiceGone
+def _call(fn, *args, gpu=""):
+    """gpu: the kind of work (cloud_app.GPU), to record the card it uses."""
+    from .cloud_app import GPU, IDLE, VoiceGone
+    meter = usage.current() if gpu else None
     for attempt in range(3):
         try:
-            return _wait(fn.spawn(*args))
+            if meter:
+                meter.begin(gpu, GPU[gpu], WORKERS if gpu in ("qwen", "index") else 1, IDLE)
+            try:
+                return _wait(fn.spawn(*args))
+            finally:
+                if meter:
+                    meter.end(gpu, GPU[gpu], IDLE)
         except VoiceGone:
             raise
         except Exception as e:  # noqa: BLE001
@@ -304,7 +312,7 @@ def separate(audio, out_dir, model, overlap, say=lambda m: None):
     ensure(say)
     audio, out_dir = Path(audio), Path(out_dir)
     data = audio.read_bytes() if audio.suffix == ".flac" else _as_flac(audio)
-    got = _call(_function("separate"), data, model, overlap)
+    got = _call(_function("separate"), data, model, overlap, gpu="separate")
     media.write_atomic(out_dir / "bgm.peaks50.json", got["bgm.peaks50.json"])
     media.write_atomic(out_dir / "vocals.flac", got["vocals.flac"])
     sep.scale(out_dir)
@@ -322,7 +330,7 @@ def whisper(what, model, clips, lang, progress=None, batch=64):
     ensure()
     fn, out = _function("whisper"), []
     for i in range(0, len(clips), batch):
-        out += _call(fn, what, model, [_flac(c, 16000) for c in clips[i:i + batch]], lang)
+        out += _call(fn, what, model, [_flac(c, 16000) for c in clips[i:i + batch]], lang, gpu="whisper")
         if progress:
             progress(min(i + batch, len(clips)) / len(clips))
     return out
@@ -361,9 +369,9 @@ class Voice:
         self._send(key, flac)
         line = {**line, "voice": key, "act": None if line.get("act") is None else _flac(line["act"], sr)}
         try:
-            data = _call(self.obj.speak, line)
+            data = _call(self.obj.speak, line, gpu=self.kind)
         except VoiceGone:
             self._send(key, flac, again=True)
-            data = _call(self.obj.speak, line)
+            data = _call(self.obj.speak, line, gpu=self.kind)
         x, rate = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
         return x.mean(axis=1), rate

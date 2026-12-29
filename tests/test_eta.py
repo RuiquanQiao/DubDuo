@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import home  # noqa: E402, F401  (a throw-away home)
 from dubduo.eta import Clock  # noqa: E402
 
 

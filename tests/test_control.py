@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import home  # noqa: E402, F401  (a throw-away home)
 import httpx  # noqa: E402
 
 from dubduo import control, llm, pipeline, translate  # noqa: E402

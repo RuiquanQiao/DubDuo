@@ -1,0 +1,49 @@
+# scripts/check.py on GitHub's Windows machines, in parts. Made-up data only: no key, no model, no real video.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/images/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  check:
+    name: ${{ matrix.part.name }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: Unit tests and API, args: --fast }
+          - { name: Screens 1100x700, args: --no-units --no-looks --size=1100x700 }
+          - { name: Screens 1366x768, args: --no-units --no-looks --size=1366x768 }
+          - { name: Screens 1500x940, args: --no-units --no-looks --size=1500x940 }
+          - { name: Screens 1920x1080, args: --no-units --no-looks --size=1920x1080 }
+          - { name: Screens 2560x1440, args: --no-units --no-looks --size=2560x1440 }
+          - { name: Looks, args: --no-units --looks }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: tests/requirements.txt }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: choco install ffmpeg -y --no-progress
+      - run: pip install -r tests/requirements.txt
+      - run: npx -y @puppeteer/browsers install chrome-headless-shell@stable --path "$HOME/.cache/puppeteer"
+      - run: python scripts/check.py ${{ matrix.part.args }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: "shots ${{ matrix.part.name }}", path: .cache/check/shots/, include-hidden-files: true, retention-days: 7, if-no-files-found: ignore }

@@ -16,6 +16,7 @@ import math
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 LONG_FILE = "【酷漫字幕组】咒术回战.Jujutsu.Kaisen.S02E16.BD1080P.x265.10bit.AAC.Japanese.CHS-JPN"
@@ -64,6 +65,14 @@ def build(home):
     (home / "workspace").mkdir(parents=True)
     data = home / "data"  # the data folder (paths.data): a project's folder each, with its voice library
     (home / "workspace" / "settings.json").write_text(json.dumps({"llm_ok": False, "data_dir": str(data)}), encoding="utf-8")
+    # what earlier tasks used (usage.py): a long name, a failed task, one with tokens and rented cards, more than ten
+    now, long_name = time.time(), "进击的巨人 S4 (2020.12) [Spade][BDrip][1080p] 第 30 集 最终章 完结篇 特别加长版"
+    row = lambda i, kind, name, status, llm, cloud: json.dumps({"at": round(now - 7300 * (i + 1)), "seconds": 40 + 700 * (i % 3), "kind": kind, "pid": "", "name": name, "minutes": 24, "status": status,
+        "llm": [{"step": s, "model": m, "prompt": a, "completion": b, "calls": c} for s, m, a, b, c in llm], "cloud": [{"step": w, "gpu": g, "seconds": s, "usd": u} for w, g, s, u in cloud]}, ensure_ascii=False) + "\n"
+    (home / "workspace" / "usage.jsonl").write_text("".join(reversed([
+        row(0, "auto", long_name, "done", [("script", "gemma4:31b-cloud", 182000, 41000, 14), ("translate", "gemma4:31b-cloud", 1264000, 98000, 41)], [("prepare", "L4", 420, 0.09), ("transcribe", "L4", 300, 0.07), ("voice", "L4", 1680, 0.37)]),
+        row(1, "voice", "第 2 集", "error", [], [("voice", "H100", 377, 0.41)]),
+        *[row(i, "retranslate", "第 2 集", "stopped" if i == 4 else "done", [("", "deepseek/deepseek-chat-v3.2-exp:free", 3100, 240, 1)], []) for i in range(2, 13)]])), encoding="utf-8")
     # real folders look like this: spaces, full-width and ASCII brackets, parentheses (which break an unquoted CSS url())
     src_dir = home / "videos" / "进击的巨人 S4 (2020.12)" / "[Spade][BDrip][1080p][简日双语] it's 100% (test)"
     src_dir.mkdir(parents=True)
@@ -169,7 +178,7 @@ def build(home):
         p.save()
         return p
 
-    import time
+
     now = time.time()
     ln = project("long_names_s1", LONG_FILE + "（全角括号）超长项目名测试", SECONDS, 60, 19, s.id, "S02E16")
     ln.mixed_at = ln.edited_at = now + 600  # every step done, then edited after the export: 需重新导出
@@ -178,7 +187,11 @@ def build(home):
     ep = project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
     ep.checked = {"recover": "0.3.0", "songs": "0.3.0", "split": "0.3.0"}  # went through the line checks
     ep.save()
-    project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
+    from dubduo import versions
+    alone = project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
+    for s_ in alone.segments:  # nothing from an older version here
+        s_.tgt_ver = versions.VERSION
+    alone.save()
     # one episode per home-card state
     for i in range(5):
         m = project(f"more_{i}", LONG_FILE.replace("16", str(20 + i)), SECONDS, 2, 1, s.id, f"S02E{20 + i}", rich=i == 4)

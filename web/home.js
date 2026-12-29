@@ -400,7 +400,7 @@ export function WebFileBrowser({ value, onPick, accept = "video" }) {
   if (!dir) return html`<div class="fs"><div class="dim">正在加载…</div></div>`;
   return html`<div>
     <div class="row" style="margin-bottom:6px">
-      <input type="text" class="grow mono" value=${path} placeholder="文件夹路径，如 E:\\video" onChange=${(e) => setPath(e.target.value)}/>
+      <input type="text" class="grow mono" value=${path} placeholder="文件夹路径，如 D:\\Videos" onChange=${(e) => setPath(e.target.value)}/>
       ${dir.parent !== undefined && html`<button class="btn sm" onClick=${() => setPath(dir.parent || "")}>上一级</button>`}
     </div>
     <div class="fs">

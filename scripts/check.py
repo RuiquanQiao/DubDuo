@@ -2,6 +2,7 @@
 
   python scripts/check.py            everything
   python scripts/check.py --fast     skip the UI audit (syntax + API only)
+  python scripts/check.py --no-units --no-looks --size=1366x768   one part of the screen audit, as GitHub runs it
   python scripts/check.py --keep     keep the fixture and server logs for inspection
   python scripts/check.py --accept   (post-commit hook) record the last full clean run's screenshots as the last commit's
 
@@ -89,8 +90,13 @@ def check_units():
                        ("test_window.py", "the window: title bar, moving, resizing, snapping, its size after maximising, or its menu is wrong"),
                        ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done"),
                        ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a style / text size not applied"),
+                       ("test_usage.py", "what a task used: tokens or rented seconds are lost, counted twice or booked on another task"),
                        ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
                        ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
+    for f in (ROOT / "tests").glob("test_*.py"):  # test_control once wrote made-up tasks into the user's own usage record
+        text = f.read_text(encoding="utf-8")
+        if "from dubduo" in text and "DUBDUO_HOME" not in text and "home" not in re.findall(r"^(?:import|from) (\w+)", text, re.M):
+            fail(f"tests/{f.name}", "runs in the user's own workspace: import home first")
     run = lambda t: subprocess.run([PY, str(ROOT / "tests" / t[0])], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     with ThreadPoolExecutor(4) as pool:  # each has a throw-away home of its own
         results = list(pool.map(run, tests))
@@ -307,7 +313,7 @@ def check_ui(fx):
     jobs = queue.Queue()
     for wh in [] if "--looks" in sys.argv else sizes[::-1]:  # --looks: only the looks pass (4a)
         jobs.put(("size", wh))
-    if not only:
+    if not only and "--no-looks" not in sys.argv:
         for i in range(0, len(LOOK_RUNS), 4):
             jobs.put(("looks", LOOK_RUNS[i:i + 4]))
 
@@ -488,6 +494,10 @@ def ui_lane(base, fx, jobs):
             b.goto(pid(p))
             b.until("document.querySelectorAll('.line').length > 0", 15)
             b.wait(1.0)
+            low = b.js("(() => { const t = document.querySelector('.tl-row.label span'), s = document.querySelector('.tl-scroll'); if (!t || !s.clientHeight) return 0;"
+                       " return Math.round(t.getBoundingClientRect().bottom - s.getBoundingClientRect().top - s.clientHeight); })()")
+            if low > 0:
+                raise AssertionError(f"the times under the timeline are cut off by {low} px")
         return f
 
     def job_running(b):  # an episode being processed: the user must see step, progress, time used and time left
@@ -623,7 +633,7 @@ def ui_lane(base, fx, jobs):
              "episode_menu": episode_menu, "rename_episode": rename_episode,
              "settings_look": settings("look"), "settings_compute": settings("compute"), "settings_cloud": settings_cloud, "settings_voice": settings("voice"), "settings_llm": settings("llm"),
              "settings_asr": settings("asr"), "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
-             "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
+             "settings_usage": settings("usage", "document.querySelectorAll('.use-table').length === 2"), "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
@@ -817,7 +827,7 @@ def main():
         return accept_shots()
     quick = any(a.startswith(("--only=", "--at=")) for a in sys.argv)  # a look at some views while fixing: no unit tests
     check_syntax()
-    if not quick:
+    if not quick and "--no-units" not in sys.argv:
         check_units()
     check_copy()
     check_css()
@@ -842,7 +852,7 @@ def main():
 
 
 def finish(t0):
-    full = not any(a == "--fast" or a.startswith(("--only=", "--at=")) for a in sys.argv)
+    full = not any(a == "--fast" or a.startswith(("--only=", "--at=", "--size=", "--no-", "--looks")) for a in sys.argv)
     tree = subprocess.run(["git", "write-tree"], cwd=ROOT, capture_output=True, text=True).stdout.strip()  # the staged files
     (OUT / "last_run.json").write_text(json.dumps({"full": full, "clean": not problems, "tree": tree}), encoding="utf-8")
     say("")

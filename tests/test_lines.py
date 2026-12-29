@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import home  # noqa: E402, F401  (a throw-away home)
 
 from dubduo import asr, mix, songs, subtitles, translate  # noqa: E402
 from dubduo.media import SR  # noqa: E402

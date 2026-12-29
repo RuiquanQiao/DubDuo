@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, cloud, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, versions, voicelib
+from . import asr, checks, cloud, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, usage, versions, voicelib
 from . import paths
 from . import series as series_mod
 from . import layout
@@ -157,6 +157,7 @@ def _work():
         if job.kind != "voice-line":
             _mark(job.pid, lambda p: setattr(p, "running", {"kind": job.kind, "at": round(time.time())}))
         control.bind(job.checkpoint)
+        meter = usage.begin(job.kind, job.pid, step=lambda j=job: j.steps[j.step][0] if j.step < len(j.steps) else "", job=True)
         try:
             with storage.LOCK:  # storage.tidy never converts or removes a file a job is reading
                 job.fn(job)
@@ -182,6 +183,7 @@ def _work():
             _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
         finally:
             control.bind(None)
+            usage.finish(meter, job.status)
         job.paused_at = None
         job.finished = time.time()
         try:  # what this run left behind (a failed export's dub.wav, superseded takes…)

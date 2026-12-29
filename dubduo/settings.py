@@ -17,7 +17,7 @@ LLM_PRESETS = {
 
 # The voice models to choose from (设置 › 配音模型). engine: which code speaks (tts.py on this computer, cloud_app.py on
 # Modal); local: runs on this computer too; langs: dub languages it speaks. Similarity, misread rate and pace were
-# measured on 14 lines of Jujutsu Kaisen, Japanese to English, 2026-12 (poc/voice_ab, docs/voice-models.md).
+# measured on 14 lines of Jujutsu Kaisen, Japanese to English, 2026-12 (docs/voice-models.md).
 _ALL = ["en", "zh", "ja", "ko", "fr", "de", "es", "it", "pt", "ru"]
 QWEN, QWEN_SMALL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 TTS_MODELS = {

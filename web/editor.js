@@ -113,6 +113,14 @@ export function Editor({ pid, openSettings }) {
   useEffect(() => { try { localStorage.editorLayout = JSON.stringify(layout); } catch {} }, [layout]);
   const editorRef = useRef();
   const playerRef = useRef();
+  const controlsRef = useRef();
+  useEffect(() => { // one to three rows, depending on the width: the column keeps exactly that much for them
+    const el = controlsRef.current;
+    if (!el) return;
+    const o = new ResizeObserver(() => el.parentElement.style.setProperty("--controls", el.offsetHeight + "px"));
+    o.observe(el);
+    return () => o.disconnect();
+  }, [!!p]);
   const [dragging, setDragging] = useState(null);
   useEffect(() => {
     if (!dragging) return;
@@ -289,7 +297,7 @@ export function Editor({ pid, openSettings }) {
   const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? hasIssue(s) : filter === "untranslated" ? !s.tgt
     : filter === "old" ? oldIds.has(s.id) : s.speaker === filter));
   const oldKey = versions && `oldnote:${pid}:${versions.current}`;
-  const oldNote = versions && (versions.old_voice.length || versions.old_text.length) && putAway !== oldKey && !localStorage.getItem(oldKey)
+  const oldNote = versions && versions.old_voice.length + versions.old_text.length > 0 && putAway !== oldKey && !localStorage.getItem(oldKey)
     && `${versions.old_voice.length ? `${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? `${versions.old_text.length} 句翻译` : ""}`;
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
@@ -351,7 +359,7 @@ export function Editor({ pid, openSettings }) {
         <audio ref=${audioRef} src=${audioSrc} preload="auto"></audio>
         ${cur}
       </div>
-      <div class="transport">
+      <div class="transport" ref=${controlsRef}>
         <${Slider} class="seek" label="播放位置" value=${now} max=${p.duration || 1} step=${5} text=${`${fmt(now)} / ${fmt(p.duration)}`} onChange=${(t) => { setNow(t); seek(t); }}/>
         <${IconButton} icon=${paused ? "play" : "pause"} label=${paused ? "播放（空格）" : "暂停（空格）"} onClick=${playPause}/>
         <span class="vol"><${IconButton} icon=${vol.muted || !vol.level ? "muted" : "volume"} label=${vol.muted ? "取消静音（M）" : "静音（M）"} onClick=${() => setVol((x) => ({ level: x.level || 1, muted: !x.muted && x.level > 0 }))}/>

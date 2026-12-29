@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import home  # noqa: E402, F401  (a throw-away home)
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 

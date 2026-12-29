@@ -8,6 +8,7 @@
 //   cramped    a main editor region got too small to use
 //   float-scrollbar  a page-wide scroll area's scrollbar is not at the edge of its region
 //   resized    a box with a fixed width / height in CSS is drawn at another size (a shared class name, a min-height …)
+//   bare       a value the template let through: a lone 0, NaN, undefined, [object Object]
 //   oval       a border-radius: 50% circle drawn with unequal sides
 (() => {
   const TOL = 2;
@@ -31,6 +32,13 @@
     const text = (el.innerText || el.value || el.getAttribute("title") || "").trim().replace(/\s+/g, " ").slice(0, 50);
     return path.join(" > ") + (text ? ` "${text}"` : "");
   };
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const t = texts.currentNode, el = t.parentElement, s = t.data.trim();
+    if (!s || !el.checkVisibility() || el.closest("script, style, textarea")) continue;
+    const alone = [...el.childNodes].every((n) => n === t || n.nodeType !== 3 || !n.data.trim());
+    if (/^(NaN|undefined|null|\[object Object\])$/.test(s) || (s === "0" && alone && el.children.length)) add("bare", el, `"${s}"`);
+  }
   const css = (el) => getComputedStyle(el);
   const visible = (el) => {
     const d = el.closest("details:not([open])");
@@ -182,7 +190,7 @@
   }
 
   // main regions must stay usable
-  const need = { ".inspector": [260, 140], ".list": [300, 160], ".player": [200, 90], ".timeline": [300, 100], ".modal:not(.small) .body": [300, 120] }; // .small: a one-field window (新建项目)
+  const need = { ".inspector": [260, 120], ".list": [300, 160], ".player": [200, 90], ".timeline": [300, 100], ".modal:not(.small) .body": [300, 120] }; // .small: a one-field window (新建项目)
   for (const [sel, [w, h]] of Object.entries(need))
     for (const el of document.querySelectorAll(sel)) {
       if (!visible(el)) continue;

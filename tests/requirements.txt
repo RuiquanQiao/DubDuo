@@ -1,0 +1,17 @@
+# What the tests need: the program without its models (those libraries are loaded only when a model is used).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+numpy
+soundfile
+librosa
+scikit-learn
+opencv-python-headless
+pysubs2
+audiotsm
+fastapi
+uvicorn
+httpx
+huggingface_hub
+pywebview
+yt-dlp
+modal==1.7.0

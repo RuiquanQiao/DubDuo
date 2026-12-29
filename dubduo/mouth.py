@@ -10,7 +10,7 @@ needs is much simpler: for each line, "is a mouth flapping on screen right now?"
 3. Mouth activity = share of clearly changed pixels in the lower-middle of each face minus the same
    in its upper half (so camera pans and whole-face motion don't count), max over faces.
 
-Measured (poc/mouth_variants.py, lines vs. silent gaps): AUC 0.72 on JJK S2, 0.63 on the AoT finale.
+Measured (lines vs. silent gaps): AUC 0.72 on JJK S2, 0.63 on the AoT finale.
 That is too weak to drive timing on its own (speakers are often off screen or tiny), so it is used
 in the safe direction only: a line during which NO face is on screen cannot have a visible mouth,
 so it is treated as off-screen and may run longer. Everything else keeps the strict on-screen rules.

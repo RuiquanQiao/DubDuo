@@ -3,7 +3,7 @@
 workspace
 dist
 build
-poc
 .git
 **/__pycache__
 *.log
+private

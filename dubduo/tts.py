@@ -11,7 +11,7 @@ whatever the reference audio sounds like):
    the character barely speaks here, voicelib.py). Picking it by emotion was measured to hurt.
 3. The text: translation words and punctuates the line by the script reading's emotion/delivery.
 Takes are NOT picked by how closely their pitch/loudness follow the original: word order differs between
-languages, so fitting the original contour is the wrong target (docs/vision.md §6). Retries only guard against
+languages, so fitting the original contour is the wrong target. Retries only guard against
 accidents: a voice that is not the character's, a take that runs away.
 
 Every generation becomes a new Take; old takes are kept so the user can compare and pick.
@@ -138,7 +138,7 @@ class VoiceBank:
         the cleanest clips (this episode first). skip = clip ids to avoid (a retry tries a different sample).
 
         Choosing these clips by the target line's emotion was tried and made delivery WORSE
-        (poc/emotion_ab.py, AoT 35 emotional lines: distance to the original 2.95 vs 2.55, voice
+        (AoT, 35 emotional lines: distance to the original 2.95 vs 2.55, voice
         similarity 0.440 vs 0.415), so the line's own original audio stays the only emotion source."""
         cands = [c for c in self.pool(char) if c["id"] != target.id and c["id"] not in skip and 0.8 <= c["dur"] <= 7.0]
         cands.sort(key=lambda c: (not c["own"], -c["q"]))

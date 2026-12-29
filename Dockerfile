@@ -1,4 +1,4 @@
-# DubDuo for Linux servers with an NVIDIA GPU (desktop users: download DubDuo.exe instead).
+# DubDuo for Linux servers with an NVIDIA GPU (on Windows, start.bat opens the desktop app instead).
 #   docker build -t dubduo .
 #   docker run --gpus all -p 7860:7860 -v dubduo-data:/data -v /path/to/videos:/videos dubduo
 # Projects, settings and downloaded models (~10 GB) live in /data, so they survive upgrades.

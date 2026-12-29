@@ -35,6 +35,11 @@ LABELS = {"prepare": "分离人声", "transcribe": "语音识别", "diarize": "�
           "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出", "review": "复查台词",
           "voice_load": "加载配音模型", "voice_line": "生成配音"}
 
+# what a task is called in 设置 › 用量 (usage.py): the steps above run on their own, and these
+TASKS = {**LABELS, "auto": "整集处理", "voice-line": "单句配音", "retranslate": "重新翻译单句", "refit": "调整译文时长", "glossary": "生成术语表",
+         "vocab": "提取表达", "cast": "识别角色", "library": "保存到声音库", "test_llm": "测试语言模型", "earlier": "此前累计"}
+STATUS = {"done": "已完成", "error": "未完成", "stopped": "已终止"}
+
 # Single actions (one line, one request): seconds per action, refined from every run on this machine.
 # The UI fills a progress bar over this time so a 15 s wait never looks like a hang.
 ACTIONS = {

@@ -32,7 +32,7 @@ base_image = (
     .pip_install("qwen-tts==0.1.1", "transformers==4.57.3", "accelerate==1.12.0", "audio-separator[gpu]==0.47.0", "librosa", "soundfile", "audioread")
     .env(ENV)
 )
-# the two images below are the ones of the listening test (poc/voice_ab): same steps, so Modal does not build them again
+# the two images below are the ones of the listening test (docs/voice-models.md): same steps, so Modal does not build them again
 index_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git", "git-lfs", "ffmpeg")

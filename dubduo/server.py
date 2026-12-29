@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, cloud, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, versions, voicelib
+from . import __version__, checks, cloud, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, usage, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -112,10 +112,14 @@ def job_json(j):
 
 
 @contextmanager
-def timed(kind):
-    """Learn how long a single action takes here, for the progress bar the UI shows while it waits."""
-    t0 = time.time()
-    yield
+def timed(kind, pid=""):
+    """Learn how long a single action takes here, for the progress bar the UI shows while it waits; record what it used."""
+    t0, meter, status = time.time(), usage.begin(kind, pid), "error"
+    try:
+        yield
+        status = "done"
+    finally:
+        usage.finish(meter, status)
     eta.learn_action(kind, time.time() - t0)
 
 
@@ -373,6 +377,17 @@ def disk():
     return {"free": du.free, "total": du.total}
 
 
+@app.get("/api/usage")
+def usage_rows():
+    """Every task with the tokens and the rented graphics card it used (usage.py)."""
+    return {"rows": usage.rows(), "tasks": eta.TASKS, "status": eta.STATUS}
+
+
+@app.get("/api/usage.csv")
+def usage_csv():
+    return Response(usage.csv().encode("utf-8"), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=dubduo-usage.csv"})
+
+
 @app.get("/api/storage")
 def storage():
     """Space left on the drive, what the episodes take, the downloaded models (storage.py)."""
@@ -595,7 +610,7 @@ def suggest_cast(sid: str):
             "series_notes": s.context,
             "reply_format": {"cast": [{"name": "Gojo", "ja": "五条悟", "notes": "自称「僕」，轻佻自信，爱开玩笑"}]}}
     try:
-        with timed("cast"):
+        with timed("cast", pid):
             res = llm.chat([{"role": "user", "content": _json.dumps(user, ensure_ascii=False)}], temperature=0.2)
     except llm.LLMError as e:
         raise HTTPException(502, str(e))
@@ -609,7 +624,7 @@ def suggest_cast(sid: str):
 def library_sync(pid: str):
     """Store every named character of this episode in its project's voice library."""
     p = P(pid)
-    with timed("library"):
+    with timed("library", pid):
         n = pipeline.sync_library(p)
     return {"saved": n, "project": P(pid).to_json()}
 
@@ -618,7 +633,7 @@ def library_sync(pid: str):
 def glossary_suggest(pid: str):
     from .llm import LLMError
     try:
-        with timed("glossary"):
+        with timed("glossary", pid):
             terms = translate.suggest_glossary(P(pid))
     except LLMError as e:
         raise HTTPException(502, str(e))
@@ -632,7 +647,7 @@ def make_vocab(pid: str, data: dict = Body(default={})):
     """Learning mode: let the LLM pick expressions worth learning from the English script."""
     from .llm import LLMError
     try:
-        with timed("vocab"):
+        with timed("vocab", pid):
             items = translate.vocab(P(pid), data.get("level", "intermediate"))
     except LLMError as e:
         raise HTTPException(502, str(e))
@@ -894,7 +909,7 @@ def retranslate(pid: str, sid: str, data: dict = Body(default={})):
     p = P(pid)
     s = p.seg(sid)
     try:
-        with timed("retranslate"):
+        with timed("retranslate", pid):
             opts = translate.retranslate(p, s, data.get("instruction", ""), n=int(data.get("n", 3)), rate=pipeline.calibrated_rate(p),
                                          target_syllables=data.get("target_syllables"))
     except LLMError as e:
@@ -928,7 +943,7 @@ def refit(pid: str, sid: str):
     else:
         target, longer = translate.budget(s, rate), False
     try:
-        with timed("refit"):
+        with timed("refit", pid):
             opts = translate.refit(p, s, target, longer=longer)
     except LLMError as e:
         raise HTTPException(502, str(e))
@@ -1099,7 +1114,7 @@ def save_to_library(pid: str, cid: str, data: dict = Body(default={})):
         raise HTTPException(404, "该角色不存在，可能已被合并或删除。")
     vocals, _ = pipeline.stems(p)
     try:
-        with timed("save_char"):
+        with timed("save_char", pid):
             item = voicelib.save_character(p, c, vocals)
     except ValueError as e:
         raise HTTPException(400, str(e))

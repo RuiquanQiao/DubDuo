@@ -5,7 +5,7 @@ import re
 
 import httpx
 
-from . import control, settings
+from . import control, settings, usage as ledger
 
 
 class LLMError(RuntimeError):
@@ -54,8 +54,11 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
         content = data["choices"][0]["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise LLMError(f"语言模型的回复格式无法识别：{r.text[:200]}") from e
+    u = data.get("usage") or {}
+    meter = ledger.current()
+    if meter:
+        meter.tokens(cfg["model"], int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0))
     if usage is not None:
-        u = data.get("usage") or {}
         for k in ("prompt_tokens", "completion_tokens"):
             usage[k] = usage.get(k, 0) + int(u.get(k) or 0)
         usage["calls"] = usage.get("calls", 0) + 1

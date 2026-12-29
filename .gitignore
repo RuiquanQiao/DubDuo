@@ -4,7 +4,8 @@ workspace/
 __pycache__/
 *.pyc
 .env
-.claude/settings.local.json
+.claude/
+private/
 dist/
 build/
 dubduo.log
