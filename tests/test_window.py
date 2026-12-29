@@ -51,6 +51,9 @@ try:
         p = Page(w.port)
     except OSError:  # what the program itself says about it
         print("FAIL no page in the window; dubduo.log:\n" + (w.log.read_text(encoding="utf-8", errors="replace")[-3000:] if w.log.exists() else "(none)"))
+        import subprocess
+        print(subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | "
+                              "Where-Object CommandLine -notmatch '--type=' | ForEach-Object CommandLine"], capture_output=True, text=True).stdout[-2500:])
         raise
     p.until("document.querySelector('.home') && document.querySelector('.win-btn.max')", 30)
     frame = lambda: p.js("document.documentElement.dataset.frame")

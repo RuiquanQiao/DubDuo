@@ -81,7 +81,8 @@ class Window:
         name = f"DubDuoTest{os.getpid()}"
         if os.environ.get("GITHUB_ACTIONS"):
             # nobody sits at that machine, so the ordinary desktop will do. On one of its own WebView2 found no window there
-            # ("Invalid window handle", 2026-12-30); probably because everything runs as administrator there
+            # ("Invalid window handle", 2026-12-30); probably because everything runs as administrator there, which would also be
+            # why the port below has to be set inside the program: the variable alone was not heeded
             name, self.desk = None, user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
         else:
             self.desk = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)
@@ -94,7 +95,8 @@ class Window:
         si = STARTUPINFO(lpDesktop=name)
         si.cb = ctypes.sizeof(si)
         pi = PROCESS_INFORMATION()
-        cmd = cmd or [sys.executable, "-c", f"import sys; sys.path.insert(0, r'{ROOT}'); sys.stdout = sys.stderr = open(r'{home}/dubduo.log', 'a', encoding='utf-8', buffering=1); from dubduo.app import main; main()"]
+        cmd = cmd or [sys.executable, "-c", f"import sys; sys.path.insert(0, r'{ROOT}'); sys.stdout = sys.stderr = open(r'{home}/dubduo.log', 'a', encoding='utf-8', buffering=1); "
+                      f"import webview; webview.settings['REMOTE_DEBUGGING_PORT'] = {self.port}; from dubduo.app import main; main()"]
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd))
         if not kernel32.CreateProcessW(None, line, None, None, False, 0x400 | 0x08000000, block, str(ROOT), ctypes.byref(si), ctypes.byref(pi)):
             raise ctypes.WinError(ctypes.get_last_error())
