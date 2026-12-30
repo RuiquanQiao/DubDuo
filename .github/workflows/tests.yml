@@ -48,5 +48,5 @@ jobs:
         if: failure() && matrix.part.args == '--fast'
         run: python tests/test_window.py
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()   # every screen is looked at now and then, not only the broken ones
         with: { name: "shots ${{ matrix.part.name }}", path: .cache/check/shots/, include-hidden-files: true, retention-days: 7, if-no-files-found: ignore }
