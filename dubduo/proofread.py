@@ -13,7 +13,7 @@ picture (fansubs: Chinese + Japanese), which read both lines exactly.
 3. The language model decides each line with that evidence; verify() keeps what the evidence supports.
    A correction read on screen is applied ("asr_screen", the recognised text kept in seg.heard; the
    on-screen translation becomes the line's reference). A correction from context alone is applied too
-   ("asr_fixed", 2026-10-23: the user wants recognition errors put right after the script is read, e.g.
+   ("asr_fixed", 2026-10-23: whoever edits an episode expects the text put right, not only its translation, e.g.
    「双飞的硕士」 → 「双非的硕士」), with what was heard kept in seg.heard and one click to put it back.
    The translator corrects lines this step missed the same way (translate.py "said", correct()).
 """
