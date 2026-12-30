@@ -152,7 +152,7 @@ function Llm({ d, s, save }) {
       <${Item} label="模型名称" help=${!api_ && "名称以 -cloud 结尾的模型由 Ollama 的云端服务运行，需要联网。"}><${Text} label="模型名称" value=${s.llm.model} onSave=${field("model")}/><//>
 `}
       ${api_ && html`<${Item} label="API Key" help="仅保存在本机。"><${Text} label="API Key" type="password" value=${s.llm.api_key} placeholder="sk-…" onSave=${field("api_key")}/><//>`}
-      <${Item} label="连接测试" help=${test && !test.busy ? html`<span class=${test.ok ? "ok-text" : "bad-text"}>${test.ok ? "连接正常，模型可用。" : "连接失败：" + test.error}</span>` : cloud && !api_ ? "发送一句示例台词，云端模型首次启动需数分钟，之后约需半分钟。" : "发送一句示例台词，检查上述设置是否可用。"}>
+      <${Item} label="连接测试" help=${test && !test.busy ? html`<span class=${test.ok ? "ok-text" : "bad-text"}>${test.ok ? "连接正常，模型可用。" : "连接失败：" + test.error}</span>` : cloud && !api_ ? "发送一句示例台词，首次启动需数分钟。" : "发送一句示例台词，检查上述设置是否可用。"}>
         ${test?.busy ? html`<${Wait} kind="test_llm" label="正在测试"/>` : html`<button class="btn" onClick=${run}>测试连接</button>`}<//>
     </div><//>`;
 }

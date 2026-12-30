@@ -456,7 +456,7 @@ def ui_lane(base, fx, jobs):
     def settings_cloud(b):  # 云端 chosen without an account: what to do next is on the page
         req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}})
         try:
-            settings("models", "document.querySelector('.modal').innerText.includes('Modal 账户')")(b)
+            settings("models", "document.querySelector('.modal').innerText.includes('尚未连接')")(b)
             if "连接" not in b.js("document.querySelector('.modal').innerText"):
                 raise AssertionError("no way to connect an account")
         finally:
@@ -467,7 +467,7 @@ def ui_lane(base, fx, jobs):
         def f(b):
             req(base, "PUT", "/api/settings", part)
             try:
-                settings("models")(b)
+                settings("models", "document.querySelector('[aria-label=\"配音模型\"] .choice')")(b)
                 text = b.js("document.querySelector('.modal').innerText")
                 for want, there in wants.items():
                     if (want in text) != there:
@@ -482,7 +482,7 @@ def ui_lane(base, fx, jobs):
     def settings_place(b):  # 处理位置 decides what the page below offers, at once, and a voice that cannot run there is replaced
         req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}, "tts": {"model": "fishaudio/drama-3"}})
         try:
-            settings("models")(b)
+            settings("models", "document.querySelector('[aria-label=\"配音模型\"] .choice')")(b)
             pick = lambda name: b.js("[...document.querySelectorAll('[aria-label=\"处理位置\"] [role=radio]')].find((e) => e.querySelector('.choice-name').textContent === '%s').click()" % name)
             names = lambda: b.js("[...document.querySelectorAll('[aria-label=\"配音模型\"] .choice-name')].map((e) => e.textContent)")
             cloud = names()
