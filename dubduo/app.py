@@ -83,6 +83,22 @@ def main():
     webview.start(boot, private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     for s in servers:
         s.should_exit = True
+    _end()
+
+
+def _end():
+    """Closing the window ends the program, whatever is still at work. Python would first wait for every line under way:
+    with an episode being voiced the process stayed for minutes, unseen, and went on using the cloud."""
+    if "dubduo.cloud" in sys.modules:
+        sys.modules["dubduo.cloud"].leave()
+    if "dubduo.llm" in sys.modules:
+        sys.modules["dubduo.llm"].end_own()
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(0)
 
 
 def _pin_torch_dlls():

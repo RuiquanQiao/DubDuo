@@ -277,8 +277,31 @@ def _name():
     return NAME
 
 
+_calls, _leaving = set(), threading.Event()
+
+
+def leave(wait=3.0):
+    """The program is closing: end what is still at work in the account. The job itself is not told, so that it is found
+    interrupted, not failed, when the program is opened again."""
+    _leaving.set()
+    left = [threading.Thread(target=_cancel, args=(c,), daemon=True) for c in list(_calls)]
+    for t in left:
+        t.start()
+    end = time.monotonic() + wait
+    for t in left:
+        t.join(max(end - time.monotonic(), 0))
+
+
+def _cancel(call):
+    try:
+        call.cancel()
+    except Exception:  # noqa: BLE001  (already finished, or no connection: it ends on its own)
+        pass
+
+
 def _wait(call):
     """The result of a spawned call. Stopping the job cancels it there, so it costs nothing more."""
+    _calls.add(call)
     try:
         while True:
             try:
@@ -286,12 +309,13 @@ def _wait(call):
             except TimeoutError:
                 control.check(pause=False)
     except BaseException as e:
+        if _leaving.is_set():
+            time.sleep(60)  # cancelled by leave(): the process ends any moment
         if isinstance(e, control.Stopped):
-            try:
-                call.cancel()
-            except Exception:  # noqa: BLE001  (already finished, or no connection: it ends on its own)
-                pass
+            _cancel(call)
         raise
+    finally:
+        _calls.discard(call)
 
 
 def _call(fn, *args, gpu=""):

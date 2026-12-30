@@ -174,6 +174,27 @@ asr.on_model = lambda what, model, clips, lang, **k: [("here", 0.5)] * len(clips
 check(asr.transcribe(x, [(0, 1)], lang="ja") == [("here", 0.5)], "and stays here when this computer is chosen")
 check(asr.transcribe(x, [], lang="ja") == [], "no lines: nothing is started")
 
+# ---- closing the program while calls are under way
+import subprocess  # noqa: E402
+
+code = """
+import threading, time, sys
+from dubduo import app, cloud
+class Call:
+    def get(self, timeout): time.sleep(0.05); raise TimeoutError
+    def cancel(self): print('cancelled', flush=True)
+from concurrent.futures import ThreadPoolExecutor
+pool = ThreadPoolExecutor(2)
+[pool.submit(cloud._wait, Call()) for _ in range(2)]
+time.sleep(0.3)
+getattr(app, '_end', lambda: None)()
+"""
+try:
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "DUBDUO_HOME": str(home)}, capture_output=True, text=True, timeout=30)
+    check(r.returncode == 0 and r.stdout.count("cancelled") == 2, f"the program ends at once and its calls are cancelled {r.stdout.split()} {r.stderr[-300:]}")
+except subprocess.TimeoutExpired:
+    check(False, "the process stays after the window is closed")
+
 # a finished call brings the machine's times along; one of the previous version, still up after an update, does not
 from dubduo import usage  # noqa: E402
 

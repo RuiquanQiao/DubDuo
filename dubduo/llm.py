@@ -103,6 +103,12 @@ def _base(cfg):
         return _reach(cfg)
 
 
+def end_own():
+    """Stop the Ollama this program started. One that was already running is the user's."""
+    if _own["proc"] and _own["proc"].poll() is None:
+        _own["proc"].kill()
+
+
 def _reach(cfg):
     """The service's address. Windows sometimes keeps Ollama's port for itself (Hyper-V reserves ranges at every start), and
     Ollama then cannot start at all: DubDuo starts it on a free port, without a window, until DubDuo is closed."""
@@ -130,7 +136,7 @@ def _reach(cfg):
         port = s.getsockname()[1]
     p = subprocess.Popen([exe, "serve"], env={**os.environ, "OLLAMA_HOST": f"127.0.0.1:{port}"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    atexit.register(p.kill)
+    atexit.register(end_own)
     _own.update(url=f"http://127.0.0.1:{port}/v1", proc=p)
     for _ in range(60):
         try:
