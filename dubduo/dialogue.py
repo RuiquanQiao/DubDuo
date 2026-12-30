@@ -27,7 +27,7 @@ from . import media, models, paths
 from .media import SR
 
 URL = "https://zenodo.org/records/12701995/files/checkpoint-multi.ckpt?download=1"
-FILE = paths.CACHE / "bandit" / "checkpoint-multi.ckpt"
+FILE = paths.MODELS / "bandit" / "checkpoint-multi.ckpt"
 FS = 48000
 CHUNK = 8.0      # seconds per pass (the model's training length)
 HOP = 6.0        # overlapping passes, cross-faded

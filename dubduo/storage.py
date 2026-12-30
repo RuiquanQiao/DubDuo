@@ -142,7 +142,7 @@ def models():
     """Downloaded Hugging Face models: [{id, size, use}] with use = "in_use" (needed by the current
     settings), "optional" (a choice in the settings, downloaded again when chosen) or "unused"."""
     from . import settings
-    hub = paths.CACHE / "hf" / "hub"
+    hub = paths.MODELS / "hf" / "hub"
     used, optional = _in_use(), {k for k, m in settings.TTS_MODELS.items() if m["local"]}
     out = []
     for d in sorted(hub.glob("models--*")) if hub.exists() else []:
@@ -155,7 +155,7 @@ def delete_model(mid):
     """Remove a downloaded model that the current settings do not use. Returns bytes freed."""
     if mid in _in_use():
         raise ValueError("当前设置正在使用此模型，不能删除。")
-    d = paths.CACHE / "hf" / "hub" / ("models--" + mid.replace("/", "--"))
+    d = paths.MODELS / "hf" / "hub" / ("models--" + mid.replace("/", "--"))
     if not d.exists():
         return 0
     n = _size(d)

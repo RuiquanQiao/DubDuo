@@ -1,8 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "PIP_CACHE_DIR=%~dp0.cache\pip"
-set "HF_HOME=%~dp0.cache\hf"
 
 where ffmpeg >nul 2>nul || (
   echo [DubDuo] FFmpeg not found. Install it ^(e.g. "winget install Gyan.FFmpeg"^) and run this again.

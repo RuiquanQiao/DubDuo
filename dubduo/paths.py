@@ -2,7 +2,7 @@
 
 Two places:
 - the program's own (ROOT, the exe folder or the repo, or DUBDUO_HOME): settings, logs, the
-  downloaded models (CACHE) and other caches. Machine things, not the user's work.
+  downloaded models (MODELS) and caches (CACHE). Machine things, not the user's work.
 - the data folder (data(), 设置 › 数据文件夹, by default 视频/DubDuo for the desktop app): the user's
   work, one subfolder per project (series.py) holding its episodes' working files, 导出/ (exported
   videos), 下载/ (videos downloaded from a link) and 声音库/ (its voice library, voicelib.py).
@@ -77,12 +77,47 @@ def set_data(folder):
     _data = Path(folder)
 
 
-# Models (10+ GB). Default next to the data so a rebuilt exe never re-downloads; override with
-# DUBDUO_CACHE (e.g. ~/.cache/dubduo) to share one copy between several installs.
+# What can be deleted at any time and is made again (previews, what the graphics card can do).
 CACHE = Path(os.environ.get("DUBDUO_CACHE", ROOT / ".cache"))
-os.environ.setdefault("HF_HOME", str(CACHE / "hf"))
-os.environ.setdefault("TORCH_HOME", str(CACHE / "torch"))
-os.environ.setdefault("AUDIOSEAL_CACHE_DIR", str(CACHE))  # audioseal appends /audioseal
+MODEL_FOLDERS = ("hf", "torch", "separator_models", "bandit", "audioseal")
+
+
+def _models():
+    """The downloaded models (10+ GB), beside the program so that a rebuilt exe never downloads them again, and not in the
+    cache: whoever empties that must not lose them. DUBDUO_MODELS (or DUBDUO_CACHE) shares one copy between several installs.
+
+    Up to 0.2.0 they were in .cache. The program moves them once, when it starts (same disk: at once). Where that is not
+    possible, because another copy of it has them open, or for the command line, they are used where they are."""
+    if os.environ.get("DUBDUO_MODELS") or os.environ.get("DUBDUO_CACHE"):
+        return Path(os.environ.get("DUBDUO_MODELS") or os.environ["DUBDUO_CACHE"])
+    new, old = ROOT / "models", [CACHE / n for n in MODEL_FOLDERS if (CACHE / n).is_dir()]
+    if not old:
+        return new
+    if not os.environ.get("DUBDUO_APP"):
+        return new if new.is_dir() else CACHE
+    moved = []
+    try:
+        new.mkdir(parents=True, exist_ok=True)
+        for d in old:
+            if not (new / d.name).exists():
+                os.rename(d, new / d.name)
+                moved.append(d)
+        return new
+    except OSError as e:
+        print("models stay in .cache for now:", repr(e))
+        for d in moved:  # all in one place, or none of them is found
+            os.rename(new / d.name, d)
+        try:
+            new.rmdir()
+        except OSError:
+            return new   # it holds others already
+        return CACHE
+
+
+MODELS = _models()
+os.environ.setdefault("HF_HOME", str(MODELS / "hf"))
+os.environ.setdefault("TORCH_HOME", str(MODELS / "torch"))
+os.environ.setdefault("AUDIOSEAL_CACHE_DIR", str(MODELS))  # audioseal appends /audioseal
 # model download mirror (设置 → 模型下载源), e.g. https://hf-mirror.com for users in mainland China.
 # Must be set before huggingface_hub is imported, so it is read straight from the settings file.
 try:

@@ -18,7 +18,7 @@ def _load():
     if _sess is None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
-        path = hf_hub_download(REPO, FILE, cache_dir=str(paths.CACHE / "hf" / "hub"))
+        path = hf_hub_download(REPO, FILE, cache_dir=str(paths.MODELS / "hf" / "hub"))
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 4
         _sess = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])

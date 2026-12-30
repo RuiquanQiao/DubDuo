@@ -24,7 +24,7 @@ def run(audio_wav: Path, out_dir: Path, model_name: str, overlap: int = 2, log=p
     def load():
         sep = Separator(
             log_level=logging.WARNING,
-            model_file_dir=str(paths.CACHE / "separator_models"),
+            model_file_dir=str(paths.MODELS / "separator_models"),
             output_dir=str(work),
             output_format="FLAC",
             mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": 1, "overlap": overlap, "pitch_shift": 0},

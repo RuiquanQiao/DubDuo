@@ -93,6 +93,7 @@ def check_units():
                        ("test_usage.py", "what a task used: tokens or rented seconds are lost, counted twice or booked on another task"),
                        ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
                        ("test_analysis.py", "cloud mode measures on this computer, or a soundtrack separated in pieces is not whole"),
+                       ("test_models_folder.py", "the models are lost, or downloaded again, when they leave .cache"),
                        ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
     for f in (ROOT / "tests").glob("test_*.py"):  # test_control once wrote made-up tasks into the user's own usage record
         text = f.read_text(encoding="utf-8")

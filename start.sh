@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")"
-export PIP_CACHE_DIR="$PWD/.cache/pip" HF_HOME="$PWD/.cache/hf"
 command -v ffmpeg >/dev/null || { echo "[DubDuo] FFmpeg not found. Install it first."; exit 1; }
 if [ ! -x .venv/bin/python ]; then
   echo "[DubDuo] First run: creating virtual environment in .venv ..."
