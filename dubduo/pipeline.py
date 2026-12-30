@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, cloud, control, diarize, download, errors, eta, exports, fetching, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, usage, versions, voicelib
+from . import asr, checks, cloud, control, diarize, download, errors, eta, exports, fetching, fit, langs, llm, media, mix, models, proofread, refresh, settings, songs, storage, subtitles, translate, tts, usage, versions, voicelib
 from . import paths
 from . import series as series_mod
 from . import layout
@@ -821,9 +821,10 @@ def _checked(pid, what):
     update(pid, lambda fresh: setattr(fresh, "checked", {**fresh.checked, what: versions.stamp()}))
 
 
-def stage_review(p: Project, job: Job):
+def stage_review(p: Project, job: Job, follow=True):
     """For episodes processed before these checks existed (or to check again): find missed lines, song
-    lyrics and lines with two speakers, then translate and voice what changed and rebuild the track."""
+    lyrics and lines with two speakers, then translate and voice what changed and rebuild the track
+    (follow=False: the caller does, together with the rest of the episode)."""
     vocals, _ = stems(p)
     job.say("正在查找未被识别的台词…", 0.02)
     added = recover_missed(p, job, vocals)
@@ -861,12 +862,12 @@ def stage_review(p: Project, job: Job):
     if fixed and stage_index(p.stage) >= stage_index("scripted"):
         redirect(p, set(fixed))
         p = Project.load(p.id)
-    if new and stage_index(p.stage) >= stage_index("translated"):
+    if follow and new and stage_index(p.stage) >= stage_index("translated"):
         stage_translate(p, _SubJob(job, 0.55, 0.1), only=set(new))
         p = Project.load(p.id)
-    if new and stage_index(p.stage) >= stage_index("voiced"):
+    if follow and new and stage_index(p.stage) >= stage_index("voiced"):
         stage_voice(p, _SubJob(job, 0.65, 0.3), only=[i for i in new if p.find(i) and p.find(i).tgt])
-    if p.mixed_at or n_song or new:
+    if follow and (p.mixed_at or n_song or new):
         stage_mix(Project.load(p.id), _SubJob(job, 0.95, 0.05))
     job.say(f"复查完成：补充 {len(added)} 句遗漏台词，{n_song} 句识别为歌词并保留原唱，拆分 {len(split) // 2} 句两人台词"
             + (f"，{len(cut)} 句去除了混入的歌词" if cut else "") + (f"，校正 {len(fixed)} 句识别错误" if fixed else ""))
@@ -1232,7 +1233,7 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             if note:
                 job.say(note)
     else:
-        if job_is_whole(job) and only is None:
+        if job_is_whole(job) and only is None and any(n == "qc" for n, _ in job.job.steps):  # listened to next
             cloud.ahead("qc")
         _side_by_side(job, [s.id for s in todo], voice, speaker.workers)
 
@@ -1243,6 +1244,26 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
         if only is None and stage_index(fresh.stage) < stage_index("voiced"):
             fresh.stage = "voiced"
     update(p.id, finish)
+
+
+def voice_and_mix(p: Project, job: Job, **kw):
+    """Voicing asked for on its own. The episode plays from one finished track (dub.m4a): without mixing it again the new
+    voices were heard line by line only, and playing the episode went on with the old ones (2026-12-31)."""
+    part = job.part("voice", _SubJob(job, 0.0, 0.9)) if not kw.get("only") or len(kw["only"]) < 2 else job
+    stage_voice(p, part, **kw)
+    remix(p.id, job.part("mix", _SubJob(job, 0.9, 0.1)))
+
+
+def qc_and_mix(p: Project, job: Job):
+    """回听校验 on its own: lines it voiced again belong in the track too."""
+    stage_qc(p, job.part("qc", _SubJob(job, 0.0, 0.9)))
+    remix(p.id, job.part("mix", _SubJob(job, 0.9, 0.1)))
+
+
+def remix(pid, job):
+    p = Project.load(pid)
+    if p.edited_at > p.mixed_at and any(s.takes for s in p.segments):
+        stage_mix(p, job)
 
 
 def _side_by_side(job, ids, voice, workers):
@@ -1557,7 +1578,7 @@ def _cards_file():
 def _card_key(f):
     """A card is valid for one state of project.json, and for the code that made it (this file)."""
     st = f.stat()
-    return f"{f}|{st.st_mtime_ns}|{st.st_size}|{Path(__file__).stat().st_mtime_ns}"
+    return f"{f}|{st.st_mtime_ns}|{st.st_size}|{Path(__file__).stat().st_mtime_ns}|{Path(refresh.__file__).stat().st_mtime_ns}|{settings.load()['tts']['model']}"
 
 
 def _remembered(pid, key):
@@ -1620,6 +1641,7 @@ def card(pid):
         "created": p.created, "updated": max([p.created, p.edited_at, p.mixed_at] + [r.get("at", 0) for r in p.runs] + [e["at"] for e in done]),
         "steps": [{"key": k, "label": l, "done": d, "left": n, "skipped": k == "script" and d and not directed} for k, l, d, n in steps],
         "complete": all(d for _, _, d, _ in steps),
+        "outdated": refresh.summary(p),
         "issues": sum(1 for s in p.segments if any(x not in INFO_FLAGS for x in s.flags)),
         "dubbed": gaps["lines"], "voiced": len(voiced),
         "exported_at": done[0]["at"] if done else 0.0, "exports": done,

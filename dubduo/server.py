@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, cloud, download, errors, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, usage, versions, voicelib
+from . import __version__, checks, cloud, download, errors, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, refresh, settings, songs, subtitles, translate, usage, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -52,7 +52,7 @@ def _tidy_storage():
         _sync()
         storage.tidy_all(active=_busy)
         for d in layout.episode_dirs():  # dub tracks that still hold part of the original voice (separate.scale)
-            if not _busy(d.name) and storage.stale_mix(d):
+            if not _busy(d.name) and (storage.stale_mix(d) or storage.newer_takes(d)):
                 pipeline.submit(d.name, "mix", lambda j, pid=d.name: STAGES["mix"](Project.load(pid), j), plan=_plan(Project.load(d.name), "mix", {})[0])
         for d in layout.episode_dirs():  # videos exported before the export folder existed
             if not _busy(d.name):
@@ -397,7 +397,7 @@ def projects():
     return out
 
 
-JOB_LABELS = {**eta.LABELS, "auto": "整集处理", "all": "整集处理", "voice-line": "单句配音"}
+JOB_LABELS = {**eta.LABELS, "auto": "整集处理", "all": "整集处理", "voice-line": "单句配音", "update": "全部更新"}
 
 
 @app.get("/api/disk")
@@ -478,6 +478,7 @@ def get_project(pid: str):
             "report": qc.report(p),
             "history": history.labels(pid),
             "versions": version_report(p),
+            "outdated": refresh.report(p),
             "exports": {"dir": str(exports.folder(p)), "files": exports.status(p)},
             "series": s.to_json() if s else None}
 
@@ -762,12 +763,13 @@ STAGES = {
     "diarize": pipeline.stage_diarize,
     "script": pipeline.stage_script,
     "translate": pipeline.stage_translate,
-    "voice": pipeline.stage_voice,
+    "voice": pipeline.voice_and_mix,
     "mix": pipeline.stage_mix,
-    "qc": pipeline.stage_qc,
+    "qc": pipeline.qc_and_mix,
     "render": pipeline.stage_render,
     "all": pipeline.stage_all,
     "review": pipeline.stage_review,
+    "update": refresh.run,
 }
 
 
@@ -789,6 +791,8 @@ def _plan(p, stage, kw):
     minutes = (p.duration or p.clip_dur) / 60
     if stage == "all":
         return [(n, e) for n, _, e in pipeline.auto_plan(p)], None
+    if stage == "update":
+        return refresh.plan(p), None
     lines = [s for s in p.segments if s.src]
     only = set(kw.get("only") or [])
     todo = None
@@ -803,10 +807,11 @@ def _plan(p, stage, kw):
         plan = [("voice", eta.lines("voice", len(todo), eta.expect("voice", minutes, share))[1])]
         if len(only) > 1:  # listened back to afterwards
             plan += [("qc", eta.lines("qc", len(todo), eta.expect("qc", minutes, share))[1]), ("fix", eta.lines("fix", len(todo))[1])]
-        return plan, ((stage, minutes) if not only and share > 0.9 else None)
+        plan.append(("mix", eta.expect("mix", minutes)))  # the track the episode plays from
+        return plan, None
     if stage == "qc":
         n = sum(1 for s in lines if p.take(s) and p.take(s).wer < 0 and s.mode != "original")
-        return [("qc", eta.lines("qc", n, eta.expect("qc", minutes, n / max(len(lines), 1)))[1]), ("fix", eta.lines("fix", n)[1])], None
+        return [("qc", eta.lines("qc", n, eta.expect("qc", minutes, n / max(len(lines), 1)))[1]), ("fix", eta.lines("fix", n)[1]), ("mix", eta.expect("mix", minutes))], None
     whole = not only and share > 0.9
     return [(stage, eta.expect(stage, minutes, share))], ((stage, minutes) if whole else None)
 
@@ -1183,6 +1188,11 @@ def bulk_speaker(pid: str, data: dict = Body(...)):
                 s.speaker_confirmed = True
                 s.flags = [f for f in s.flags if f != "speaker_guess"]
     return {"project": update(pid, fn).to_json()}
+
+
+@app.get("/api/projects/{pid}/outdated")
+def outdated(pid: str):
+    return refresh.report(P(pid))
 
 
 @app.get("/api/projects/{pid}/stale-voices")

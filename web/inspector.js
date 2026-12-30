@@ -89,6 +89,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
     ...(seg.flags.includes("song") ? [] : [{ label: "标记为歌词", title: "歌词保留原唱，不翻译也不配音", fn: () => patchSeg(seg.id, { song: true }) }]),
     "-", { label: "删除…", danger: true, fn: tell(remove) }];
 
+  // the text keeps "2025" for the subtitles; the voice reads it written out
+  const spokenAs = take && take.said && take.said !== take.text && take.text.trim() === tgt.trim()
+    ? html`<div class="hint" title="字幕使用上方的写法，配音按此处的读法朗读">朗读文本：${take.said}</div>`
+    : !take && /[0-9０-９%％$€£¥]/.test(tgt) ? html`<div class="hint">配音时，数字和符号将自动按${langText(p.tgt_lang)}读法写出。</div>` : "";
+
   return html`
     <div class="box">
       <h4 class="line-head">
@@ -130,6 +135,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.flags.includes("over_song") && html`<div class="hint">此句与歌曲重叠：配音时只去除说话声，歌声保留。</div>`}
       <label class="field">${langText(p.tgt_lang)}台词
         <textarea rows="2" value=${tgt} onInput=${(e) => setTgt(e.target.value)} onBlur=${saveText}></textarea></label>
+      ${spokenAs}
       <div class="row hint">
         <span class=${Math.abs(syl - budget) > budget * 0.25 ? "" : ""} style=${{ color: syl > budget * 1.25 ? "var(--bad)" : syl < budget * 0.6 ? "var(--accent2)" : "var(--ok)" }}>${syl} ${unit}</span>
         <span>/ 原句时长约 ${budget} ${unit}</span>

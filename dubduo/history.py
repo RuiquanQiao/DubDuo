@@ -75,12 +75,14 @@ def _get(pid, name):
     return gzip.decompress((_dir(pid) / name).read_bytes()).decode("utf-8")
 
 
-def record(pid, label):
+def record(pid, label, job=False):
+    """job: recorded by a long run before its first change, not by a request that settle() follows."""
     with _lock, project_lock:
         st = _st(pid)
         st["undo"].append([label, _put(pid, (_dir(pid).parent / "project.json").read_text(encoding="utf-8"))])
         del st["undo"][:-MAX]
-        _pending[pid] = list(st["redo"])
+        if not job:
+            _pending[pid] = list(st["redo"])
         st["redo"].clear()
         _save(pid)
 

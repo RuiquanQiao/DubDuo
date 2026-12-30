@@ -470,6 +470,10 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .card .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .card .cover .initial { font-size: calc(var(--fs-title) * 1.7); font-weight: 600; color: var(--faint); }
 .card .cover .count { position: absolute; right: 8px; bottom: 8px; padding: 1px 8px; border-radius: var(--r-tag); background: rgba(0,0,0,.66); color: #fff; font-size: var(--fs-meta); }
+/* what was made by an earlier version is seen from the home page, before anything is opened */
+.card .cover .old-count { position: absolute; left: 8px; top: 8px; padding: 1px 8px; border-radius: var(--r-tag); background: #ffc53d; color: #1b1400; font-size: var(--fs-meta); font-weight: 600; }
+.old-note { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: var(--r-panel); background: var(--warn-tint); color: var(--warn-text); font-size: var(--fs-small); }
+.old-note > span { flex: 1 1 auto; min-width: 0; } .old-note b { display: block; font-weight: 600; } .old-note .btn { flex: none; }
 .card.project .info { padding: 12px 8px 14px 16px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
 .card .title-row { display: flex; align-items: flex-start; gap: 4px; } .card .title-row .title { flex: 1; min-width: 0; }
 .card .more-btn { width: var(--h-sm); height: var(--h-sm); margin: -3px -4px -3px 0; }

@@ -174,7 +174,7 @@ class LocalQwen:
     workers = 1
 
     def __init__(self, model_id):
-        self.tts = model(model_id)
+        self.tts, self.model_id = model(model_id), model_id
         self.timbre = {}
 
     def speak(self, line, voice, sr):
@@ -292,7 +292,7 @@ def generate(project, seg, bank: VoiceBank, speaker, text=None, mode=None, seed=
         if cur["sim"] > best["sim"]:
             best = cur
     take = Take(id=new_id("t"), file=f"takes/{seg.id}_{new_id()}.wav", text=text, said=said, duration=len(best["wav"]) / SR, mode=best["kind"],
-                perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(), lang=project.tgt_lang,
+                perf_ref=seg.perf_ref, similarity=round(max(best["sim"], 0.0), 3), speaker=char.id, ver=versions.stamp(), lang=project.tgt_lang, tts=getattr(speaker, "model_id", ""),
                 arousal=best["aro"], prosody=best["feats"])
     (project.dir / "takes").mkdir(exist_ok=True)
     write(project.dir / take.file, best["wav"])

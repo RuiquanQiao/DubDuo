@@ -343,13 +343,6 @@ export const takeStale = (s) => {
   const t = s.takes.find((t) => t.id === s.take_id);
   return !!t && ((t.speaker && t.speaker !== s.speaker) || (!!s.tgt && t.text.trim() !== s.tgt.trim()));
 };
-// voiced before numbers and symbols were written out for the voice model (spoken.py NEEDS): the voice model
-// read "2025" or "12k" in the language of the voice it imitates
-export const takeUnspoken = (s) => {
-  const t = s.takes.find((t) => t.id === s.take_id);
-  return !!t && (t.said ? /[0-9０-９]/.test(t.said) : /[0-9０-９%％$€£¥@&#+=＋/]/.test(t.text));
-};
-
 // ======================================================================= controls drawn by DubDuo
 // The window's own <select> list, confirm() / prompt() boxes, colour picker and tooltips are drawn by the
 // system and look like it. These replace them in the app's palette and type.

@@ -650,7 +650,7 @@ class Voice:
     def __init__(self, model_id):
         import modal
         self.info = settings.TTS_MODELS[model_id]
-        self.kind = self.info["engine"]
+        self.kind, self.model_id = self.info["engine"], model_id
         ensure()
         if self.kind == "drama":
             _fetched("fetch_drama", model_id)

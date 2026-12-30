@@ -35,6 +35,7 @@ class Take:
     arousal: Optional[float] = None  # how worked up the take sounds vs the character's other takes (prosody.arousal)
     prosody: dict = field(default_factory=dict)
     ver: str = ""             # DubDuo version that generated it ("" = before versions were recorded → 0.1.0)
+    tts: str = ""             # voice model that spoke it ("" = before 2026-12-31, not recorded)
     created: float = field(default_factory=time.time)
 
 

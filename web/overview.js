@@ -2,13 +2,14 @@
 import { Icon } from "./icons.js";
 import { useEffect, useState } from "preact/hooks";
 import { api, fmt, verName, FLAG_LABEL, INFO_FLAGS, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
-import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select, IconButton, MoreButton, Switch, Modal, Segments, SoundButton, Btn, BUSY } from "./ui.js";
+import { toast, native, html, takeStale, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select, IconButton, MoreButton, Switch, Modal, Segments, SoundButton, Btn, BUSY } from "./ui.js";
 import { fmtWhen, fmtSize } from "./home.js";
+import { reasonsText } from "./refresh.js";
 
 const RUN_LABEL = { all: "整集处理", prepare: "分离人声", transcribe: "语音识别", diarize: "区分角色", script: "剧本分析", translate: "翻译", voice: "配音", "voice-line": "单句配音",
-  qc: "回听校验", mix: "合成音轨", render: "导出视频", review: "复查台词" };
+  qc: "回听校验", mix: "合成音轨", render: "导出视频", review: "复查台词", update: "全部更新" };
 
-export function Overview({ p, base, load, setFilter, busy, merge, same = [], report, setP, onJump, series, versions, run }) {
+export function Overview({ p, base, load, setFilter, busy, merge, same = [], report, setP, onJump, series, versions, run, outdated, update }) {
   const [lib, setLib] = useState([]);
   const [savingChar, setSavingChar] = useState("");
   // the voices of this episode's project only: each project has its own voice library
@@ -19,11 +20,6 @@ export function Overview({ p, base, load, setFilter, busy, merge, same = [], rep
   const live = (s) => s.mode !== "original" && !s.locked && (segChar(s)?.dub ?? true);
   const segChar = (s) => p.characters.find((c) => c.id === s.speaker);
   const run_ = async (stage, data) => { try { await api.post(`${base}/run/${stage}`, data || {}); load(); } catch (e) { toast(e.message, true); } };
-  // takes that are out of date or read wrong: one list, one button, each line counted once under its first reason;
-  // a misread line drawn three times already will not come out better by another draw
-  const old = [["说话人或台词已更改", takeStale], ["数字可能按原声的语言读出", takeUnspoken], ["读音与台词不符", (s) => s.flags.includes("misread") && s.takes.length < 3]];
-  const why = {}, again = [];
-  for (const s of p.segments.filter(live)) { const r = old.find(([, is]) => is(s)); if (r) { why[r[0]] = (why[r[0]] || 0) + 1; again.push(s.id); } }
   // what needs a look, by reason: click to list those lines
   const looks = Object.entries(FLAG_LABEL).filter(([k]) => !INFO_FLAGS.has(k)).map(([k, [label]]) => [k, label, p.segments.filter((s) => s.flags.includes(k)).length])
     .filter(([, , n]) => n > 0).sort((a, b) => b[2] - a[2]);
@@ -67,11 +63,8 @@ export function Overview({ p, base, load, setFilter, busy, merge, same = [], rep
         <div title="配音与原声说话时段的重合度。人工配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
         <div title="以语音识别逐句回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
       </div>`}
-      ${!busy && again.length > 0 && html`<div class="notice"><span>${again.length} 句需要重新配音：${Object.entries(why).map(([k, n]) => `${k} ${n} 句`).join("，")}。原配音版本保留。</span>
-        <${Btn} class=${"btn" + (same.length ? "" : " primary")} why=${busy ? BUSY : ""} onClick=${() => run_("voice", { only: again })}>重新配音<//></div>`}
-      ${!busy && report.lines > 0 && report.checked < report.lines && html`<div class="notice"><span>${report.lines - report.checked} 句配音尚未回听校验。</span>
-        <${Btn} class="btn" why=${busy ? BUSY : ""} title="以语音识别逐句核对配音，读音不符的自动重新配音" onClick=${() => run_("qc")}>回听校验<//></div>`}
-      <${ReviewNote} p=${p} busy=${busy} run=${run}/>
+      ${!busy && outdated?.reasons && html`<div class="notice"><span>本集有内容需要更新：${reasonsText(outdated)}。</span>
+        <${Btn} class=${"btn" + (same.length ? "" : " primary")} title="一次完成翻译、配音、回听校验、合成音轨和重新导出" onClick=${update}>全部更新<//></div>`}
       ${looks.length > 0 && html`<div class="chips" role="group" aria-label="按问题筛选台词">${looks.map(([k, label, n]) => html`<button class="btn sm" title="在列表中只显示这些台词" onClick=${() => setFilter("flag:" + k)}>${label}<span class="faint">${n}</span></button>`)}</div>`}
     </div>
     <div class="box">
@@ -182,13 +175,6 @@ function ArcBox({ p, onJump }) {
 }
 
 const REVIEW = "查找未被识别的台词、识别歌词并保留原唱、拆分含两人台词的句子；新增或拆分的台词自动翻译和配音";
-function ReviewNote({ p, busy, run }) {
-  const todo = ["recover", "songs", "split"].filter((k) => !(p.checked || {})[k]);
-  if (!todo.length) return null;
-  return html`<div class="notice"><span>本集由旧版本处理，尚未查找遗漏的台词、识别歌词和拆分含两人台词的句子。</span>
-    <${Btn} class="btn" why=${busy ? BUSY : ""} title=${REVIEW} onClick=${() => run("review")}>复查台词<//></div>`;
-}
-
 export function SeriesBox({ p, base, series, load, busy }) {
   const [all, setAll] = useState(null);
   const [saving, setSaving] = useState(false);

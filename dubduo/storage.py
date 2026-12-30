@@ -96,6 +96,21 @@ def stale_mix(d):
     return k > 1.001 and 0 < mixed < c.stat().st_mtime and (d / "dub.m4a").exists()
 
 
+def newer_takes(d):
+    """Lines were voiced again after the dub track was built (up to 0.2.0 the track was not rebuilt then): playing the
+    episode still gives the old voices."""
+    import json
+    try:
+        p = json.loads((d / "project.json").read_text(encoding="utf-8"))
+        mixed = p.get("mixed_at", 0)
+        if not 0 < mixed < p.get("edited_at", 0):
+            return False
+        files = [t["file"] for s in p["segments"] for t in s.get("takes", []) if t["id"] == s.get("take_id")]
+        return sum((d / f).exists() and (d / f).stat().st_mtime > mixed for f in files) > 1  # one line: the user is at work on it
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def tidy_all(active=lambda pid: False, log=print):
     """Every episode, then the app's own caches. Run in the background at start-up."""
     freed = 0

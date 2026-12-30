@@ -5,10 +5,13 @@ import { Timeline } from "./timeline.js";
 import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport, ask, Select, Icon, IconButton, Segments, Slider, useLayout, Modal, Pop, Btn, BUSY, sound, playSound, stopSound } from "./ui.js";
 import { Inspector } from "./inspector.js";
 import { Overview, GlossaryButton } from "./overview.js";
+import { oldText, reasonsText, updateAll } from "./refresh.js";
+
+const OLD = new Set(["text", "version", "model", "numbers"]); // refresh.py OLD
 
 // 撤销 / 重做 above the lines they act on. Greyed out they still say why when hovered (aria-disabled, not
 // disabled: a disabled button gets no pointer events in some windows, so its tooltip would never show).
-const UNDO_SCOPE = "可撤销和重做的内容：对台词、译文、说话人、角色和本集设置的修改，以及拆分与合并。识别、翻译、配音等处理结果无法撤销。修改记录随本集保存，关闭程序后仍可撤销。";
+const UNDO_SCOPE = "可撤销和重做的内容：对台词、译文、说话人、角色和本集设置的修改，以及拆分与合并。「全部更新」前的译文可以恢复，其他识别、翻译、配音等处理结果无法撤销。修改记录随本集保存，关闭程序后仍可撤销。";
 function UndoRedo({ hist, undoRedo }) {
   const b = (which, label, key) => {
     const what = hist[which];
@@ -79,7 +82,7 @@ export function useProject(pid) {
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
     setP(r.project); setJobs(r.jobs.map((j) => ({ ...j, _at: Date.now() }))); setRate(r.rate); setMerge(r.merge || []); setSame(r.same || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
-    setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {}, exports: r.exports });
+    setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {}, exports: r.exports, outdated: r.outdated });
     return r;
   }, [pid]);
   const [failed, setFailed] = useState(""); // the episode could not be opened
@@ -91,12 +94,12 @@ export function useProject(pid) {
     const id = setInterval(() => load().catch(() => {}), 1500);
     return () => clearInterval(id);
   }, [active && active.id, load]);
-  return { p, setP, jobs, active, load, failed, open, rate, merge, same, hist, setHist, report, ...extra };
+  return { p, setP, jobs, active, load, failed, open, rate, merge, same, hist, setHist, report, setExtra, ...extra };
 }
 
 // ticks once a second between polls, so the clock and the countdown move smoothly
 export function Editor({ pid, openSettings }) {
-  const { p, setP, jobs, active, load, failed, open, rate, merge, same, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
+  const { p, setP, jobs, active, load, failed, open, rate, merge, same, hist, setHist, report, versions, series, arousal, exports, outdated, setExtra } = useProject(pid);
   const [exporting, setExporting] = useState(false);
   useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", sid: series?.id || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
@@ -182,6 +185,8 @@ export function Editor({ pid, openSettings }) {
   const seg = segs.find((s) => s.id === sel);
   const stale = p && p.edited_at > p.mixed_at;
   const hasDub = p && p.mixed_at > 0;
+  const old = useRef(0), toldOld = useRef(0); // the track playing leaves out later changes: said once per track
+  old.current = stale && hasDub && listen !== "orig" && !active ? p.mixed_at : 0;
   const mediaV = (name, t) => `${base}/media/${name}?v=${t || 0}`;
 
   // keep the separate audio element in sync with the (muted) video
@@ -189,7 +194,9 @@ export function Editor({ pid, openSettings }) {
     const v = videoRef.current, a = audioRef.current;
     if (!v || !a) return;
     const sync = () => { if (Math.abs(a.currentTime - v.currentTime) > 0.12) a.currentTime = v.currentTime; };
-    const onPlay = () => { stopSound(); sync(); a.play().catch(() => {}); setPaused(false); };
+    const onPlay = () => {
+      if (old.current && old.current !== toldOld.current) { toldOld.current = old.current; toast("当前播放的是上次合成的音轨，不含此后的修改。单击「重新合成音轨」后生效。"); }
+      stopSound(); sync(); a.play().catch(() => {}); setPaused(false); };
     const onPause = () => { a.pause(); setPaused(true); };
     const onTime = () => { setNow(v.currentTime); sync(); };
     const onRate = () => (a.playbackRate = v.playbackRate);
@@ -224,7 +231,7 @@ export function Editor({ pid, openSettings }) {
     } catch (e) { toast(e.message, true); }
   };
   // result of an edit request: show it and enable undo (labels are refreshed on the next load)
-  const markEdited = () => api.get(`${base}/history`).then(setHist).catch(() => {});
+  const markEdited = () => { api.get(`${base}/history`).then(setHist).catch(() => {}); api.get(`${base}/outdated`).then((outdated) => setExtra((x) => ({ ...x, outdated }))).catch(() => {}); };
   const edited = (proj) => { setP(proj); markEdited(); };
   const [multi, setMulti] = useState([]); // shift-click range selection
   const bulkSpeaker = async (cid) => {
@@ -312,13 +319,13 @@ export function Editor({ pid, openSettings }) {
     issues: segs.filter(hasIssue).length,
     untranslated: segs.filter((s) => !s.tgt).length,
   };
-  const oldIds = new Set(versions ? [...versions.old_voice, ...versions.old_text] : []);
+  const oldIds = new Set((outdated?.reasons || []).filter((r) => OLD.has(r.key)).flatMap((r) => r.ids));
   const flag = filter.startsWith("flag:") && filter.slice(5); // one kind of problem, picked in the overview
   const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? hasIssue(s) : filter === "untranslated" ? !s.tgt
     : filter === "old" ? oldIds.has(s.id) : flag ? s.flags.includes(flag) : s.speaker === filter));
   const oldKey = versions && `oldnote:${pid}:${versions.current}`;
-  const oldNote = versions && versions.old_voice.length + versions.old_text.length > 0 && putAway !== oldKey && !localStorage.getItem(oldKey)
-    && `${versions.old_voice.length ? `${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? `${versions.old_text.length} 句翻译` : ""}`;
+  const oldNote = active?.kind !== "update" && versions && outdated?.old && putAway !== oldKey && !localStorage.getItem(oldKey);
+  const update = async () => { if (await updateAll([pid])) load(); };
   const audioSrc = listen === "orig" || !hasDub ? mediaV("audio.m4a") : mediaV("dub.m4a", p.mixed_at);
   const cur = playing && subs !== "none" && html`<div class="subtitle-overlay">
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
@@ -333,7 +340,7 @@ export function Editor({ pid, openSettings }) {
   const detail = html`<div class="inspector" key="detail" style=${arrange === "picture" ? { flex: `0 0 ${layout.detail ? layout.detail + "px" : "46%"}` } : {}}>
     ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited} onClose=${() => setSel(null)} now=${now}
             arousal=${arousal} versions=${versions}/>`
-          : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} same=${same} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
+          : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} same=${same} report=${report} setP=${setP} series=${series} versions=${versions} run=${run} outdated=${outdated} update=${update}
             onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
   </div>`;
 
@@ -410,11 +417,10 @@ export function Editor({ pid, openSettings }) {
       <span>${p.running?.kind ? "上次处理在应用关闭时尚未完成。" : `上次处理失败：${stop(p.failed.error)}`}继续处理将补全未完成的步骤和台词，已完成的部分保持不变。</span>
       <button class="btn sm" onClick=${() => run("all")}>继续处理</button></div>`}
     ${oldNote && html`<div class="banner">
-      <span>${oldNote}由旧版处理流程生成，当前为 ${verName(versions.current)}。</span>
-      ${versions.old_voice.length > 0 && html`<${Btn} class="btn sm" why=${active ? BUSY : ""} title="已锁定的台词不受影响。原配音版本保留，可在每句中切换对比。"
-        onClick=${async () => (await ask(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`, { ok: "重新配音" })) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>重新配音<//>`}
-      <button class="btn sm" aria-expanded=${showChanges} onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起更新内容" : "更新内容"}</button>
-      <div class="grow"></div><${IconButton} icon="close" size="text" label="关闭此提示。相关台词仍可通过「旧版本」筛选。" onClick=${() => { localStorage.setItem(oldKey, "1"); setPutAway(oldKey); }}/>
+      <span title=${reasonsText(outdated) + "。"}><b>本集含旧版本内容：</b>${oldText(outdated)}需要更新。</span>
+      <${Btn} class="btn sm primary" why=${active ? BUSY : ""} title="一次完成翻译、配音、回听校验、合成音轨和重新导出" onClick=${update}>全部更新<//>
+      ${versions.changes.length > 0 && html`<button class="btn sm" aria-expanded=${showChanges} onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起更新内容" : "更新内容"}</button>`}
+      <div class="grow"></div><${IconButton} icon="close" size="text" label="关闭此提示。仍可在「概览」中更新，或以「旧版本」筛选相关台词。" onClick=${() => { localStorage.setItem(oldKey, "1"); setPutAway(oldKey); }}/>
       ${showChanges && html`<div class="changes">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
     </div>`}
 

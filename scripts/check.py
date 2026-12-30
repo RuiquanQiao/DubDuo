@@ -791,6 +791,16 @@ def ui_lane(base, fx, jobs):
         if over > 0:
             raise AssertionError(f"the list of changes pushes the editor {over} px out of the window")
 
+    def update_dialog(b):
+        """Made by an earlier version: seen on the card, and one button that says everything it will do."""
+        project_jobs(b)
+        b.js("(() => { const n = [...document.querySelectorAll('.old-note .btn')]; if (!n.length) throw new Error('no card offers 全部更新'); n[0].click(); })()")
+        b.until("document.querySelector('.modal')?.innerText.includes('全部更新')")
+        text = b.js("document.querySelector('.modal').innerText")
+        for want in ("重新翻译", "重新配音", "回听校验", "重新合成音轨", "预计约", "已锁定"):
+            if want not in text:
+                raise AssertionError(f"the update dialog lacks 「{want}」: {text}")
+
     # controls DubDuo draws itself instead of the system's (2026-10-23: the system drop-down list looked cheap)
     inside = ("(sel) => [...document.querySelectorAll(sel)].every((m) => { const r = m.getBoundingClientRect(); "
               "return r.width > 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0 && r.top >= 0; })")
@@ -940,7 +950,7 @@ def ui_lane(base, fx, jobs):
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
-             "editor_multiselect": editor_multi, "glossary": glossary, "same_person": same_person, "flag_filter": flag_filter, "char_menu": char_menu, "banner_changes": banner_open,
+             "editor_multiselect": editor_multi, "glossary": glossary, "same_person": same_person, "flag_filter": flag_filter, "char_menu": char_menu, "banner_changes": banner_open, "update_dialog": update_dialog,
              "behaviour": behaviour, "window_menu": window_menu, "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)

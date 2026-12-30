@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, boot, sysNow, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS, plainError } from "./api.js";
 import { ClipPicker } from "./clip.js";
+import { oldText, updateAll } from "./refresh.js";
 import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, Modal, SoundButton, Icon, IconButton, MoreButton, Segments, PagedDialog, crumbBus } from "./ui.js";
 
 // ======================================================================= Home
@@ -139,10 +140,11 @@ const VIEWS = [{ id: "cards", label: html`<${Icon} name="grid"/>`, title: "仅�
 const SORTS = [["updated", "最近更新"], ["created", "创建时间"], ["name", "名称"]];
 
 // a picture from the project's newest episode; the first letter of its name while there is none
-function Cover({ s, eps }) {
+function Cover({ s, eps, old }) {
   const [bad, setBad] = useState(false), e = [...eps].reverse().find((x) => x.lines > 0) || eps[eps.length - 1];
   useEffect(() => setBad(false), [e?.id]);
   return html`<div class="cover">${e && !bad ? html`<img src=${`/api/projects/${encodeURIComponent(e.id)}/cover`} alt="" loading="lazy" onError=${() => setBad(true)}/>` : html`<span class="initial">${[...s.name.trim()][0] || ""}</span>`}
+    ${old > 0 && html`<span class="old-count" title="部分翻译或配音由旧版本或其他模型生成">旧版本 ${old} 集</span>`}
     <span class="count">${s.episodes.length} 集</span></div>`;
 }
 
@@ -183,6 +185,8 @@ export function Home({ sid, openSettings }) {
     try { await api.post(`/api/projects/${encodeURIComponent(p.id)}/run/all`); toast("已加入处理队列"); loadList(); }
     catch (err) { toast(err.message, true); }
   };
+  const update = async (ps) => { if (await updateAll(ps.map((p) => p.id))) loadList(); };
+  const oldOf = (s) => epsOf(s).filter((p) => p.outdated?.old);
   const move = async (p, sid) => {
     try { await api.patch(`/api/projects/${encodeURIComponent(p.id)}`, { series_id: sid }); toast(sid ? "已移动" : "已移到新项目"); load(); }
     catch (err) { toast(err.message, true); }
@@ -193,6 +197,7 @@ export function Home({ sid, openSettings }) {
     const items = [
       { label: "打开", fn: () => (location.hash = "p/" + encodeURIComponent(p.id)) },
       ...(!p.job && st.resume ? [{ label: "继续处理", fn: () => resume({ stopPropagation() {} }, p) }] : []),
+      ...(!p.job && p.outdated?.old ? [{ label: "全部更新…", title: "翻译、配音和音轨一次更新到当前版本", fn: () => update([p]) }] : []),
       "-",
       { label: "重命名…", fn: () => setRenaming(p) },
       { label: "移到项目", disabled: !!p.job, title: p.job ? "本集正在处理或排队，处理结束后才能移动。" : "",
@@ -209,8 +214,7 @@ export function Home({ sid, openSettings }) {
     return items;
   };
   const card = (p) => {
-    const vers = [p.created_with, ...(p.voice_versions || [])].filter((v) => v !== undefined);
-    const old = ver && vers.some((v) => verOld(v, ver.version));
+    const old = p.outdated?.old && p.outdated;
     const st = cardState(p);
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
     return html`<div class="card" data-episode=${p.id} tabindex="0" role="link" aria-label=${`${p.episode || ""} ${epTitle(p.name)}`.trim()} onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
@@ -235,10 +239,12 @@ export function Home({ sid, openSettings }) {
       })() : html`<div class="row"><span class=${"pill " + st.tone}>${st.label}</span>
           ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}</div>
         ${st.detail && html`<div class="hint card-detail" title=${st.full || st.detail}>${st.detail}</div>`}`}
-      ${(p.issues > 0 || p.source_missing || old) && html`<div class="row">
+      ${(p.issues > 0 || p.source_missing) && html`<div class="row">
         ${p.issues > 0 && html`<span class="pill warn" title="有问题标记的台词，打开本集后可用「待处理」筛选">${p.issues} 句待处理</span>`}
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
-        ${old && html`<span class="pill" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
+</div>`}
+      ${old && html`<div class="old-note"><span title=${[...old.reasons, ...(old.review ? ["尚未查找遗漏的台词和歌词"] : [])].join("；")}><b>旧版本生成</b>${oldText(old)}</span>
+        ${!p.job && html`<button class="btn sm primary" onClick=${(e) => { e.stopPropagation(); update([p]); }}>全部更新</button>`}</div>`}
       ${p.created && html`<div class="card-foot"><div class="faint card-dates mono"><div>添加于 ${fmtWhen(p.created)}</div>${p.updated && p.updated - p.created > 60 && html`<div>更新于 ${fmtWhen(p.updated)}</div>`}</div>
         ${p.exports?.length > 0 && native() && html`<${IconButton} icon="folder" size="text" label=${"在资源管理器中显示导出的视频：" + p.exports[0].path} onClick=${(e) => { e.stopPropagation(); revealExport(p.exports[0]); }}/>`}</div>`}
     </div>`;
@@ -269,7 +275,8 @@ export function Home({ sid, openSettings }) {
     const working = epsOf(s).some((p) => p.job);
     return [
       ...(sid ? [] : [{ label: "打开", fn: () => openSeries(s) }]),
-      { label: "添加一集…", fn: () => setAdding(s.id) }, "-",
+      { label: "添加一集…", fn: () => setAdding(s.id) },
+      ...(oldOf(s).some((p) => !p.job) ? [{ label: "更新旧版本剧集…", title: "将旧版本生成的翻译、配音和音轨全部更新", fn: () => update(oldOf(s).filter((p) => !p.job)) }] : []), "-",
       { label: "重命名…", fn: () => rename(s) },
       { label: "项目设置…", title: "角色表、术语表、声音库、默认语言与各集管理", fn: () => setManaging(s.id) },
       ...(native() && s.dir ? [{ label: "显示项目文件夹", title: s.dir, fn: () => native().reveal(s.dir) }] : []),
@@ -279,7 +286,7 @@ export function Home({ sid, openSettings }) {
     const eps = epsOf(s), run = eps.find((p) => p.job?.status === "running") || eps.find((p) => p.job), t = run && jobTiming(run.job, now), state = counts(s.episodes);
     return html`<div class="card project" key=${s.id} data-series=${s.id} tabindex="0" role="link" aria-label=${s.name} onClick=${() => openSeries(s)} onKeyDown=${(e) => e.key === "Enter" && e.target === e.currentTarget && openSeries(s)}
       onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: seriesMenu(s) }); }}>
-      <${Cover} s=${s} eps=${eps}/>
+      <${Cover} s=${s} eps=${eps} old=${oldOf(s).length}/>
       <div class="info"><div class="title-row"><div class="title" title=${s.name}>${s.name}</div><${MoreButton} items=${() => seriesMenu(s)} size="text"/></div>
         ${run ? html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div><div class="dim">${run.episode || epTitle(run.name)}　${run.job.status === "queued" ? "排队中" : `${t.pct}%${run.job.status === "paused" ? "，已暂停" : t.rest == null ? "" : `，剩余约 ${fmtSpan(t.rest)}`}`}</div>`
           : html`<div class="dim">${state || "尚未添加视频"}</div>`}
