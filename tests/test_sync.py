@@ -65,17 +65,26 @@ for code, want in ((1, True), (0, False)):
     check(s.held() is want, f"the developer's own check answers {code}: the update {'waits' if want else 'goes on'}")
 s.git = lambda *a: ""
 check(not s.held(), "without such a check the update goes on")
-# an update that is held back is done on its own once it may be (before, it was left for the next commit)
+# a full build that is held back is done on its own afterwards; copying files is never held back
 s.WAITING = home / "waiting"
-answers, done = iter([True, False, True, False, False]), []
-s.held = lambda: next(answers)
-check(s.catch_up(lambda: done.append(next(answers, "end")), every=0) and done == ["end"], "held back: it waits, is sure that it is over, then updates once")
+done, started, code = [], [], 0
+s.ask = lambda key: code
+check(s.catch_up(lambda: done.append("built")) and done == ["built"], "held back: built as soon as the waiting command returns")
+code = 1
+check(not s.catch_up(lambda: done.append("no")) and len(done) == 1, "the waiting command failed: nothing is built in the middle of it")
 lock = s.only_one()
-check(lock is not None and not s.catch_up(lambda: done.append("twice"), every=0) and len(done) == 1, "only one process waits, however many commits")
+code = 0
+check(lock is not None and not s.catch_up(lambda: done.append("twice")) and len(done) == 1, "only one process waits, however many commits")
 s.os.close(lock)
-started = []
-s.held, s.later, s.sync, sys.argv = lambda: True, started.append, lambda: done.append("now"), ["sync_exe.py"]
+changed = "web/app.js"
+s.git = lambda *a: changed if a[0] == "diff" else "abc"
+s.INTERNAL, s.held, s.later, s.full_build = s.DIST / "_internal", lambda: True, started.append, lambda head: done.append("full")
+s.fast_sync = lambda internal: ((internal / "dubduo").mkdir(exist_ok=True), done.append("copied"))
+sys.argv = ["sync_exe.py"]
 s.main()
-check(started == ["--catch-up"] and len(done) == 1, "a commit made meanwhile updates nothing and leaves a process waiting")
+check(done[1:] == ["copied"] and not started, "changed files are copied at once, held back or not")
+changed = "requirements.txt"
+s.main()
+check(done[1:] == ["copied"] and started == ["--catch-up"], "a full build waits for its turn")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

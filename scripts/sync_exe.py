@@ -9,7 +9,8 @@ Full PyInstaller builds take minutes (torch is huge). Most commits only touch ou
 Anything else (requirements, spec, launcher) triggers a full rebuild. It is built beside the program (dist/new/DubDuo) and
 put in its place when DubDuo is closed: replacing the files of a running program would break it (it loads parts of itself
 as it goes). A small process waits for that; the next commit does it too.
-The same goes for an update that is held back (see held): a small process without a window waits and then does it.
+Copying files opens no window and takes a second, so it is done at once. A full build keeps the processor busy for minutes:
+it can be held back (see held), and a small process without a window then waits and does it.
 
 Usage: python scripts/sync_exe.py [--full]
 """
@@ -33,12 +34,13 @@ FULL_TRIGGERS = ("DubDuo.spec", "launcher.py", "requirements.txt", "scripts/buil
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", creationflags=NO_WINDOW).stdout.strip()
 
 
 def full_build(head):
     t = time.time()
-    r = subprocess.run([str(ROOT / "scripts" / "build_exe.bat"), str(NEW.parent)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run([str(ROOT / "scripts" / "build_exe.bat"), str(NEW.parent)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     LOG.write_text(r.stdout + r.stderr, encoding="utf-8")
     if r.returncode != 0 or not (NEW / "DubDuo.exe").exists():
         print(f"[DubDuo] exe build FAILED, see {LOG}")
@@ -115,10 +117,15 @@ def fast_sync(internal=INTERNAL):
 
 
 def held():
-    """Not now: a command of the developer's own says so (git config dubduo.hold-sync "<command>"; exit code other than 0),
-    for example while a full-screen program must not be disturbed. A waiting process catches up (catch_up)."""
-    cmd = git("config", "--get", "dubduo.hold-sync")
-    return bool(cmd) and subprocess.run(cmd, shell=True, capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).returncode != 0
+    """No full build now: a command of the developer's own says so (git config dubduo.hold-sync "<command>"; exit code other
+    than 0), for example while a full-screen program needs the processor. catch_up does it afterwards."""
+    return ask("dubduo.hold-sync") not in (None, 0)
+
+
+def ask(key):
+    """The exit code of the command under this git setting; None without one."""
+    cmd = git("config", "--get", key)
+    return subprocess.run(cmd, shell=True, capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).returncode if cmd else None
 
 
 def only_one():
@@ -134,19 +141,18 @@ def only_one():
         return None
 
 
-def catch_up(update, every=60, sure=2):
-    """Wait until the update is no longer held back, then do it. `sure` free answers in a row: a full-screen program is
-    briefly not full-screen while it starts, or between two rounds."""
+def catch_up(update):
+    """Wait until the build is no longer held back, then do it. The waiting is a command as well (git config
+    dubduo.hold-wait "<command>"): it returns when Windows reports the change, so nothing asks again and again. Without
+    one, or when it fails, the next commit does the build."""
     lock = only_one()
     if lock is None:
         return False
-    free = 0
-    while free < sure:
-        time.sleep(every)
-        free = 0 if held() else free + 1
-    os.close(lock)  # a commit made while this one updates may leave a new one waiting
-    update()
-    return True
+    over = ask("dubduo.hold-wait") == 0
+    os.close(lock)  # a commit made while this one builds may leave a new one waiting
+    if over:
+        update()
+    return over
 
 
 def later(arg):
@@ -160,10 +166,6 @@ def main():
         return wait_and_install()
     if "--catch-up" in sys.argv:
         return catch_up(sync)
-    if held():
-        later("--catch-up")
-        print("[DubDuo] exe not updated yet: held back by dubduo.hold-sync. It is updated on its own as soon as that ends")
-        return
     sync()
 
 
@@ -176,6 +178,10 @@ def sync():
     if not need_full:
         changed = git("diff", "--name-only", prev, head).splitlines()
         need_full = any(c.startswith(FULL_TRIGGERS) for c in changed)
+    if need_full and held():
+        later("--catch-up")
+        print("[DubDuo] full exe build held back by dubduo.hold-sync: it is done on its own as soon as that ends")
+        return
     if need_full:
         full_build(head)
     else:
