@@ -83,7 +83,7 @@ def listen(project, segs, progress=None, batch=8):
 
     from . import asr, cloud
     lang = project.tgt_lang
-    mid = ASR_MODEL if lang == "en" else asr.MULTI
+    mid = ASR_MODEL if lang == "en" else asr.multi()
     out = {}
     names = names_of(project)
     if cloud.on():

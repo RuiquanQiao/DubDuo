@@ -134,7 +134,7 @@ def usage():
 def _in_use():
     from . import settings
     cfg = settings.load()
-    return {cfg["asr"]["model"], cfg["tts"]["model"], "openai/whisper-small.en", "openai/whisper-large-v3-turbo", "Wespeaker/wespeaker-voxceleb-resnet293-LM",
+    return {cfg["asr"]["model"], cfg["tts"]["model"], "openai/whisper-small.en", cfg["asr"]["multi"], "Wespeaker/wespeaker-voxceleb-resnet293-LM",
             "deepghs/anime_face_detection", "deepghs/anime_head_detection"}
 
 

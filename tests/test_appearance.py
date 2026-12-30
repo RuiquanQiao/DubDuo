@@ -110,8 +110,13 @@ s = settings.load()
 check((s["style"], s["mode"], s["ui_size"], "theme" in s) == ("linear", "light", "large", False), "an old theme 纸本 becomes the new style in its light mode")
 settings.save({"style": "paper", "mode": "dark"})
 check((settings.load()["style"], settings.load()["mode"]) == ("paper", "dark"), "a style chosen afterwards stays")
+settings.SETTINGS_FILE.write_text(json.dumps({**settings.load(), "rev": 1, "editor_layout": "split"}), encoding="utf-8")
+check(settings.load()["editor_layout"] == "stack", "the new layout is shown once to who used the old default")
+settings.save({"editor_layout": "split"})
+check(settings.load()["editor_layout"] == "split", "and the old one, chosen again, stays")
+settings.save({"editor_layout": "stack"})
 page = c.get("/").text
-check('data-style="paper" data-mode="dark" data-look="paper-dark" data-size="large" data-layout="split"' in page, "the page arrives with the chosen look, size and layout on <html>")
+check('data-style="paper" data-mode="dark" data-look="paper-dark" data-size="large" data-layout="stack"' in page, "the page arrives with the chosen look, size and layout on <html>")
 r = c.put("/api/settings", json={"style": "bogus", "ui_size": "compact"}).json()["settings"]
 check((r["style"], r["mode"], r["ui_size"]) == ("linear", "dark", "compact"), "a bad style is stored as the default, what was not sent stays")
 r = c.put("/api/settings", json={"watermark": False}).json()["settings"]

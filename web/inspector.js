@@ -2,9 +2,9 @@
 import { Icon } from "./icons.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, sylUnit, langText, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
-import { toast, html, Wait, JobLine, ask, askText, NumberField, Select } from "./ui.js";
+import { toast, html, Wait, JobLine, ask, askText, NumberField, Select, IconButton, MoreButton } from "./ui.js";
 
-export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions }) {
+export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions, onClose }) {
   const [src, setSrc] = useState(seg.src);
   const [tgt, setTgt] = useState(seg.tgt);
   // The line can change underneath while it is open (translation arriving, script reading, undo).
@@ -70,6 +70,18 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   const useOpt = async (o) => { const t = o.tgt || o.en; setTgt(t); await patchSeg(seg.id, { tgt: t, note: o.note || seg.note }); };
   const fitInfo = seg.fit && seg.fit.status ? STATUS_LABEL[seg.fit.status] : null;
 
+  const split = async () => {
+    const at = await askText("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2), { ok: "拆分", hint: `本句从 ${seg.start.toFixed(2)} 秒到 ${seg.end.toFixed(2)} 秒。` });
+    if (at) setP((await api.post(`${base}/segments/${seg.id}/split`, { at: Number(at) })).project);
+  };
+  const remove = async () => { if (await ask("删除此句台词？原声将保留。", { ok: "删除", danger: true })) setP((await api.del(`${base}/segments/${seg.id}`)).project); };
+  const tell = (f) => () => f().catch((e) => toast(e.message, true));
+  const menu = () => [
+    { label: "与下一句合并", fn: tell(async () => setP((await api.post(`${base}/segments/${seg.id}/merge-next`)).project)) },
+    { label: "拆分…", fn: tell(split) },
+    ...(seg.flags.includes("song") ? [] : [{ label: "标记为歌词", title: "歌词保留原唱，不翻译也不配音", fn: () => patchSeg(seg.id, { song: true }) }]),
+    "-", { label: "删除…", danger: true, fn: tell(remove) }];
+
   return html`
     <div class="box">
       <h4>
@@ -78,7 +90,9 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         <div class="grow"></div>
         <button class="btn sm" onClick=${() => playLine(seg, true)} title="试听原声（O）"><${Icon} name="play" size="tag"/>原声</button>
         <button class="btn sm" disabled=${!take} onClick=${() => playLine(seg, false)} title="试听配音（Enter）"><${Icon} name="play" size="tag"/>配音</button>
-        <button class="btn sm ${seg.locked ? "on" : ""}" onClick=${() => patchSeg(seg.id, { locked: !seg.locked })} title="锁定后，批量重新翻译或配音时不会覆盖此句">${seg.locked ? "已锁定" : "锁定"}</button>
+        <${IconButton} icon="lock" class="sm" size="text" on=${!!seg.locked} label=${(seg.locked ? "已锁定，单击解除" : "锁定此句") + "。锁定的台词不会被批量重新翻译或配音覆盖。"} onClick=${() => patchSeg(seg.id, { locked: !seg.locked })}/>
+        <${MoreButton} class="sm" size="text" items=${menu}/>
+        ${onClose && html`<${IconButton} icon="close" class="sm" size="text" label="返回本集概览" onClick=${onClose}/>`}
       </h4>
       <div class="row">
         <label class="field" style="width:180px" title="选中台词后按数字键 1–9 可快速设置">角色
@@ -102,7 +116,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.ref && html`<div class="hint">参考译文：${seg.ref}</div>`}
       ${seg.heard && (seg.flags.includes("asr_screen") || !seg.flags.includes("lyrics_cut")
         ? html`<div class="row hint" title="语音识别结果与上下文不符，已更正">语音识别原文：${seg.heard}（${seg.flags.includes("asr_screen") ? "已按画面字幕更正" : "已按上下文更正"}）
-            <button class="btn sm ghost" title="改回语音识别原文" onClick=${() => { setSrc(seg.heard); patchSeg(seg.id, { src: seg.heard }).catch((e) => toast(e.message, true)); }}>还原</button></div>`
+            <${IconButton} icon="undo" class="sm" size="text" label="还原为语音识别原文" onClick=${() => { setSrc(seg.heard); patchSeg(seg.id, { src: seg.heard }).catch((e) => toast(e.message, true)); }}/></div>`
         : html`<div class="hint" title="歌曲渐入时，语音识别把台词和歌词识别在了同一句；翻译和配音只使用上方的台词部分">识别原文（含歌词）：${seg.heard}</div>`)}
       ${seg.guess && html`<div class="notice"><span>此句识别结果与上下文不符，可能是「${seg.guess}」（由上下文推断，未经画面字幕核实）。翻译已参考此推断。</span>
         <button class="btn sm" onClick=${() => { setSrc(seg.guess); patchSeg(seg.id, { src: seg.guess }).catch((e) => toast(e.message, true)); }}>采用</button></div>`}
@@ -166,7 +180,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
-          <button class="btn sm ghost" title="试听" onClick=${() => { const a = new Audio(`${base}/media/${t.file}`); a.play(); }}><${Icon} name="play" size="meta"/></button>
+          <${IconButton} icon="play" class="sm" size="meta" label="试听" onClick=${() => new Audio(`${base}/media/${t.file}`).play()}/>
           <span class="text" title=${t.text}>${t.text}</span>
           <span class="pill">${t.mode === "performance" ? "音色与情绪" : "仅音色"}</span>
           <span class="pill" title="与角色声纹的相似度">相似度 ${(t.similarity * 100).toFixed(0)}%</span>
@@ -198,17 +212,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
             <option value="off">画外音或背对镜头</option>
           <//></label>
       </div>
-    </div>`}
-
-    <div class="row">
-      <button class="btn sm ghost" onClick=${async () => { const r = await api.post(`${base}/segments/${seg.id}/merge-next`); setP(r.project); }}>与下一句合并</button>
-      <button class="btn sm ghost" onClick=${async () => {
-        const at = await askText("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2), { ok: "拆分", hint: `本句从 ${seg.start.toFixed(2)} 秒到 ${seg.end.toFixed(2)} 秒。` });
-        if (at) { try { const r = await api.post(`${base}/segments/${seg.id}/split`, { at: Number(at) }); setP(r.project); } catch (e) { toast(e.message, true); } }
-      }}>拆分</button>
-      ${!seg.flags.includes("song") && html`<button class="btn sm ghost" onClick=${() => patchSeg(seg.id, { song: true })} title="歌词保留原唱，不翻译也不配音">标记为歌词</button>`}
-      <button class="btn sm ghost" onClick=${async () => { if (await ask("删除此句台词？原声将保留。", { ok: "删除", danger: true })) { const r = await api.del(`${base}/segments/${seg.id}`); setP(r.project); } }}>删除</button>
-    </div>`;
+    </div>`}`;
 }
 
 export const QUICK = [

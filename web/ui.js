@@ -1,7 +1,7 @@
 // Shared bits: html, toast, stage names, the native bridge, job timing and the progress bar.
 import { h, render, toChildArray } from "preact";
 import htm from "htm";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, fmtSpan, fmtClock } from "./api.js";
 import { Icon } from "./icons.js";
 
@@ -65,6 +65,7 @@ export const STYLES = [
 export const MODES = [{ id: "system", label: "跟随系统" }, { id: "light", label: "浅色" }, { id: "dark", label: "深色" }];
 export const SIZES = [{ id: "compact", label: "紧凑" }, { id: "standard", label: "标准" }, { id: "large", label: "大" }];
 export const LAYOUTS = [
+  { id: "stack", label: "上下", help: "画面、时间轴与台词在左侧自上而下排列，详情在右。" },
   { id: "split", label: "并排", help: "画面与台词详情在左，台词列表在右。" },
   { id: "picture", label: "画面优先", help: "画面占据左侧，台词列表与详情在右。" },
 ];
@@ -174,13 +175,12 @@ export function JobControls({ job, onChange }) {
   const stopping = job.control === "stop" || sent === "stop";
   const pausing = job.status === "running" && (job.control === "pause" || sent === "pause");
   if (stopping) return html`<span class="job-ctl faint">正在终止…</span>`;
-  if (job.status === "queued") return html`<span class="job-ctl"><button class="btn sm ghost" onClick=${(e) => send(e, "stop")}>取消</button></span>`;
+  if (job.status === "queued") return html`<span class="job-ctl"><${IconButton} icon="close" size="text" class="sm" label="取消排队" onClick=${(e) => send(e, "stop")}/></span>`;
   return html`<span class="job-ctl">
     ${job.status === "paused"
-      ? html`<button class="btn sm" disabled=${sent === "resume"} onClick=${(e) => send(e, "resume")}>继续</button>`
-      : html`<button class="btn sm" disabled=${pausing} title="在当前这批台词完成后暂停；暂停期间可照常编辑"
-          onClick=${(e) => send(e, "pause")}>${pausing ? "暂停中…" : "暂停"}</button>`}
-    <button class="btn sm danger" title="已完成的台词保留，未完成的部分可稍后继续处理" onClick=${(e) => send(e, "stop")}>终止</button></span>`;
+      ? html`<${IconButton} icon="play" size="text" class="sm" label="继续处理" disabled=${sent === "resume"} onClick=${(e) => send(e, "resume")}/>`
+      : html`${pausing && html`<span class="faint">暂停中…</span>`}<${IconButton} icon="pause" size="text" class="sm" disabled=${pausing} label="暂停处理。在当前这批台词完成后暂停，暂停期间可照常编辑。" onClick=${(e) => send(e, "pause")}/>`}
+    <${IconButton} icon="stop" size="text" class="sm stop" label="终止处理。已完成的台词保留，未完成的部分可稍后继续处理。" onClick=${(e) => send(e, "stop")}/></span>`;
 }
 
 export function JobBar({ job, onChange }) {
@@ -372,6 +372,20 @@ export function Select({ value, onChange, children, class: cls, disabled, title,
 export const IconButton = ({ icon, label, onClick, class: cls = "", on, disabled, size = "btn" }) => html`<button type="button" class=${"icon-btn " + cls + (on ? " on" : "")}
   title=${label} aria-label=${label} aria-pressed=${on == null ? undefined : !!on} disabled=${disabled} onClick=${onClick}><${Icon} name=${icon} size=${size}/></button>`;
 
+// ⋯: the further actions of one thing, in the same menu as a right-click on it. items: a function, asked when it opens
+export function MoreButton({ items, label = "更多操作", class: cls = "", size = "btn" }) {
+  const [at, setAt] = useState(null), shut = useRef(0);
+  const close = useCallback(() => { shut.current = Date.now(); setAt(null); }, []);
+  const show = (e) => {
+    e.stopPropagation();
+    if (Date.now() - shut.current < 250) return; // the press that closed it
+    const r = e.currentTarget.getBoundingClientRect();
+    setAt({ x: r.left, y: r.bottom + 4 });
+  };
+  return html`<${IconButton} icon="more" size=${size} label=${label} class=${"more-btn " + cls + (at ? " on" : "")} onClick=${show}/>
+    ${at && html`<${Layer}><${ContextMenu} x=${at.x} y=${at.y} items=${items()} onClose=${close}/><//>`}`;
+}
+
 // the ✕ of a dialog; Esc does the same for the dialog on top (an open list, menu or question takes Esc first)
 export function CloseButton({ onClick }) {
   const ref = useRef(null), fn = useRef(onClick);
@@ -475,7 +489,7 @@ export function ColorField({ value, onChange, title = "更改颜色" }) {
         <span class="swatch" style=${{ background: ok(hex.trim()) ? hex.trim() : value, cursor: "default" }}></span>
         <input type="text" class="mono" value=${hex} spellcheck="false" onInput=${(e) => setHex(e.target.value)}
           onKeyDown=${(e) => e.key === "Enter" && typed()} onBlur=${typed}/>
-        <button type="button" class="btn sm ghost" onClick=${() => more.current.click()}>更多颜色…</button>
+        <button type="button" class="btn sm" onClick=${() => more.current.click()}>更多颜色…</button>
         <input type="color" ref=${more} value=${value} class="hidden-color" tabindex="-1" onChange=${(e) => pick(e.target.value)}/>
       </div></div><//>`}
   </button>`;

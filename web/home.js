@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { api, boot, sysNow, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, CloseButton, Icon, IconButton, PagedDialog } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, CloseButton, Icon, IconButton, MoreButton, Segments, PagedDialog, crumbBus } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -123,20 +123,33 @@ export function SetupCheck({ openSettings }) {
   if (!s) return null;
   const items = [
     [s.ffmpeg, "FFmpeg", s.ffmpeg ? "已安装" : html`未找到。请安装 <a href="https://www.gyan.dev/ffmpeg/builds/" target="_blank">FFmpeg</a> 并加入 PATH（或在命令行运行 <span class="path">winget install Gyan.FFmpeg</span>），然后重启 DubDuo。`],
-    [s.compute !== "cloud" || s.cloud_account, "云端", html`尚未连接 Modal 账户，云端处理无法开始。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>`],
-    [s.gpu.cuda || s.compute === "cloud", "显卡", html`${s.recommend.text}也可<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>改用云端处理</a>，无需本机显卡。`],
-    [s.llm_ok === true || s.llm_cloud, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次连接测试未通过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>` : html`尚未配置。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>，选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。`],
+    [s.compute !== "cloud" || s.cloud_account, "云端", "尚未连接 Modal 账户，云端处理无法开始。", "连接账户"],
+    [s.gpu.cuda || s.compute === "cloud", "显卡", `${s.recommend.text}也可改用云端处理，无需本机显卡。`, "选择处理位置"],
+    [s.llm_ok === true || s.llm_cloud, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? "上次连接测试未通过。" : "尚未配置。请选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。", "设置模型"],
   ];
   const todo = items.filter((i) => !i[0]);
   if (!todo.length) return null;
   return html`<div class="box setup"><h4>使用前检查</h4>
-    ${todo.map(([, name, text]) => html`<div class="row"><span class="pill warn">${name}</span><span class="hint grow">${text}</span></div>`)}
+    ${todo.map(([, name, text, act]) => html`<div class="row"><span class="pill warn">${name}</span><span class="hint grow">${text}</span>${act && html`<button class="btn sm" onClick=${() => openSettings("models")}>${act}</button>`}</div>`)}
   </div>`;
 }
 
 const stampJobs = (l) => l.map((p) => (p.job ? { ...p, job: { ...p.job, _at: Date.now() } } : p));
 
-export function Home({ openSettings }) {
+// how the home page shows the projects: as cards, or each with its episodes below it
+const VIEWS = [{ id: "cards", label: html`<${Icon} name="grid"/>`, title: "仅显示项目" }, { id: "all", label: html`<${Icon} name="episodes"/>`, title: "展开各项目的剧集" }];
+const SORTS = [["updated", "最近更新"], ["created", "创建时间"], ["name", "名称"]];
+
+// a picture from the project's newest episode; the first letter of its name while there is none
+function Cover({ s, eps }) {
+  const [bad, setBad] = useState(false), e = [...eps].reverse().find((x) => x.lines > 0) || eps[eps.length - 1];
+  useEffect(() => setBad(false), [e?.id]);
+  return html`<div class="cover">${e && !bad ? html`<img src=${`/api/projects/${encodeURIComponent(e.id)}/cover`} alt="" loading="lazy" onError=${() => setBad(true)}/>` : html`<span class="initial">${[...s.name.trim()][0] || ""}</span>`}
+    <span class="count">${s.episodes.length} 集</span></div>`;
+}
+
+export function Home({ sid, openSettings }) {
+  const [view, setView] = useState(localStorage.homeView || "cards"), [sort, setSort] = useState(localStorage.homeSort || "updated");
   const [first] = useState(() => ({ projects: boot("projects"), series: boot("series"), version: boot("version"), disk: boot("disk") }));
   const [list, setList] = useState(() => (first.projects ? stampJobs(first.projects) : null));
   const [series, setSeries] = useState(() => first.series || []);
@@ -144,7 +157,7 @@ export function Home({ openSettings }) {
   const [creating, setCreating] = useState(false); // 新建项目: only its name
   const [adding, setAdding] = useState(null); // series id an episode is being added to
   const [managing, setManaging] = useState(null); // series id
-  const [menu, setMenu] = useState(null); // {x, y, p}: an episode card's right-click menu
+  const [menu, setMenu] = useState(null); // {x, y, items}: a card's right-click menu
   const [renaming, setRenaming] = useState(null); // the episode being renamed
   const loadList = () => api.get("/api/projects").then((l) => setList(stampJobs(l)));
   const load = () => { loadList(); api.get("/api/series").then(setSeries); };
@@ -202,9 +215,11 @@ export function Home({ openSettings }) {
     const old = ver && vers.some((v) => verOld(v, ver.version));
     const st = cardState(p);
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
-    return html`<div class="card" onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
-      onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, p }); }}>
-      <div class="title" title=${(p.episode ? p.episode + " " : "") + p.name}>${p.episode && html`<span class="ep">${p.episode}</span>`}${epTitle(p.name)}</div>
+    return html`<div class="card" data-episode=${p.id} onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
+      onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: menuItems(p) }); }}>
+      <div class="title-row">${p.episode ? html`<div class="ep grow">${p.episode}</div>` : html`<div class="title" title=${p.name}>${epTitle(p.name)}</div>`}
+        <${MoreButton} items=${() => menuItems(p)} size="text"/></div>
+      ${p.episode && html`<div class="title" title=${p.episode + " " + p.name}>${epTitle(p.name)}</div>`}
       <div class="dim mono">${fmtLen(p.duration)}　${p.lines} 句台词${p.size ? `　${fmtSize(p.size)}` : ""}</div>
       ${p.steps && html`<div class="steps-row">
         <div class="steps" role="img" aria-label="处理步骤">${p.steps.map((s) => html`<i
@@ -226,8 +241,7 @@ export function Home({ openSettings }) {
         ${p.source_missing && html`<span class="pill bad" title=${"原视频文件已移动或删除：" + p.source + "。已完成的部分可以继续编辑，导出需要原视频。"}>原视频缺失</span>`}
         ${old && html`<span class="pill" title="部分翻译或配音由旧版本生成。打开本集可查看涉及的台词和此后的改进。">${verName(p.voice_versions?.[0] || p.created_with)} 生成</span>`}</div>`}
       ${p.created && html`<div class="card-foot"><div class="faint card-dates mono"><div>添加于 ${fmtWhen(p.created)}</div>${p.updated && p.updated - p.created > 60 && html`<div>更新于 ${fmtWhen(p.updated)}</div>`}</div>
-        ${p.exports?.length > 0 && native() && html`<button class="btn sm ghost" title=${"在资源管理器中显示导出的视频：" + p.exports[0].path}
-          onClick=${(e) => { e.stopPropagation(); revealExport(p.exports[0]); }}>导出的视频</button>`}</div>`}
+        ${p.exports?.length > 0 && native() && html`<${IconButton} icon="folder" size="text" label=${"在资源管理器中显示导出的视频：" + p.exports[0].path} onClick=${(e) => { e.stopPropagation(); revealExport(p.exports[0]); }}/>`}</div>`}
     </div>`;
   };
   const counts = (eps) => {
@@ -238,29 +252,73 @@ export function Home({ openSettings }) {
     return ["处理中", "已暂停", "处理中断", "处理失败", "未完成", "需重新导出", "已导出", "已完成"].filter((l) => by[l]).map((l) => `${l} ${by[l]} 集`).join("，");
   };
   const closeMenu = useCallback(() => setMenu(null), []);
-  return html`<div class="home">
-    <div class="row"><h1 class="grow">项目</h1>
-      <button class="btn primary" onClick=${() => setCreating(true)}><${Icon} name="plus"/>新建项目</button></div>
-    <div class="lead">将视频对白译为另一种语言，并以原说话人的声线与表演重新配音。每句台词均可单独修改。一部作品为一个项目，各集共用角色、术语和声音库。</div>
-    <${SetupCheck} openSettings=${openSettings}/>
+  // ---- projects
+  const epsOf = (s) => s.episodes.map((e) => (list || []).find((p) => p.id === e.id) || e);
+  const lastOf = (s) => Math.max(s.created || 0, ...epsOf(s).map((p) => p.updated || p.created || 0));
+  const openSeries = (s) => (location.hash = "s/" + encodeURIComponent(s.id));
+  const rename = async (s) => {
+    const name = await askText("项目名称", s.name, { ok: "重命名" });
+    if (!name || name === s.name) return;
+    try { await api.patch(`/api/series/${s.id}`, { name }); load(); } catch (e) { toast(e.message, true); }
+  };
+  const removeSeries = async (s) => {
+    const n = s.episodes.length;
+    if (!(await ask(n ? `删除项目「${s.name}」及其 ${n} 集？台词、译文、配音与声音库将一并删除，无法恢复。原视频与已导出的视频不受影响。` : `删除空项目「${s.name}」？`, { ok: "删除项目", danger: true }))) return;
+    try { await api.del(`/api/series/${s.id}?episodes=1`); toast("项目已删除"); if (sid) location.hash = ""; else load(); } catch (e) { toast(e.message, true); }
+  };
+  const seriesMenu = (s) => {
+    const working = epsOf(s).some((p) => p.job);
+    return [
+      ...(sid ? [] : [{ label: "打开", fn: () => openSeries(s) }]),
+      { label: "添加一集…", fn: () => setAdding(s.id) }, "-",
+      { label: "重命名…", fn: () => rename(s) },
+      { label: "项目设置…", title: "角色表、术语表、声音库、默认语言与各集管理", fn: () => setManaging(s.id) },
+      ...(native() && s.dir ? [{ label: "显示项目文件夹", title: s.dir, fn: () => native().reveal(s.dir) }] : []),
+      "-", { label: "删除项目…", danger: true, disabled: working, title: working ? "项目中有集正在处理或排队，处理结束后才能删除。" : "", fn: () => removeSeries(s) }];
+  };
+  const seriesCard = (s) => {
+    const eps = epsOf(s), run = eps.find((p) => p.job), t = run && jobTiming(run.job, now), state = counts(s.episodes);
+    return html`<div class="card project" key=${s.id} data-series=${s.id} tabindex="0" role="link" aria-label=${s.name} onClick=${() => openSeries(s)} onKeyDown=${(e) => e.key === "Enter" && e.target === e.currentTarget && openSeries(s)}
+      onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: seriesMenu(s) }); }}>
+      <${Cover} s=${s} eps=${eps}/>
+      <div class="info"><div class="title-row"><div class="title" title=${s.name}>${s.name}</div><${MoreButton} items=${() => seriesMenu(s)} size="text"/></div>
+        ${run ? html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div><div class="dim">${run.episode || epTitle(run.name)}　${run.job.status === "queued" ? "排队中" : `${t.pct}%${run.job.status === "paused" ? "，已暂停" : t.rest == null ? "" : `，剩余约 ${fmtSpan(t.rest)}`}`}</div>`
+          : html`<div class="dim">${state || "尚未添加视频"}</div>`}
+        <div class="faint card-dates mono">更新于 ${fmtWhen(lastOf(s))}</div></div></div>`;
+  };
+  const episodes = (s) => html`<div class="cards">
+    ${epsOf(s).map(card)}
+    <div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div></div>`;
+  const about = (s) => `${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}`;
+  const one = sid && series.find((s) => s.id === sid);
+  useEffect(() => { if (one) crumbBus.set({ project: one.name }); }, [one?.name, sid]);
+  const sorted = [...series].sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name, "zh-CN") : sort === "created" ? (b.created || 0) - (a.created || 0) : lastOf(b) - lastOf(a)));
+  const notices = html`<${SetupCheck} openSettings=${openSettings}/>
     ${disk && disk.free < LOW_DISK && html`<div class="box setup low-disk"><h4>磁盘空间不足</h4><div class="row"><span class="hint grow">所在磁盘剩余 ${fmtSize(disk.free)}，处理一整集约需 3～4 GB，导出另需 1～2 GB。</span>
-      <button class="btn" onClick=${() => openSettings("storage")}>管理存储空间</button></div></div>`}
-    ${list && series.length === 0 && html`<div class="empty-state">尚无项目。选择「新建项目」并输入作品名称，然后在项目中添加一集即可开始。</div>`}
-    ${series.map((s) => html`<div class="series">
-      <div class="series-head">
-        <div class="grow"><h2>${s.name}</h2>
-          <div class="meta">${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}</div></div>
-        <button class="btn ghost series-settings" title="角色表、术语表、声音库、默认语言与各集管理" onClick=${() => setManaging(s.id)}><${Icon} name="sliders"/>项目设置</button>
-      </div>
-      <div class="cards">
-        ${s.episodes.map((e) => card((list || []).find((p) => p.id === e.id) || e))}
-        <div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div>
-      </div>
-    </div>`)}
-    ${creating && html`<${NewSeries} onClose=${(made) => { setCreating(false); if (made) load(); }}/>`}
+      <button class="btn" onClick=${() => openSettings("storage")}>管理存储空间</button></div></div>`}`;
+  return html`<div class="home">
+    ${sid ? (one ? html`
+      <div class="home-head"><div class="project-name"><h1>${one.name}</h1><${IconButton} icon="edit" size="text" label="重命名项目" onClick=${() => rename(one)}/></div>
+        <button class="btn" title="角色表、术语表、声音库、默认语言与各集管理" onClick=${() => setManaging(one.id)}><${Icon} name="sliders"/>项目设置</button>
+        <button class="btn primary" onClick=${() => setAdding(one.id)}><${Icon} name="plus"/>添加一集</button><${MoreButton} items=${() => seriesMenu(one)}/></div>
+      <div class="lead">${about(one)}</div>${notices}${episodes(one)}`
+      : list && html`<div class="empty-state">该项目不存在，可能已被删除。<div style="margin-top:12px"><button class="btn" onClick=${() => (location.hash = "")}>全部项目</button></div></div>`)
+    : html`
+      <div class="home-head"><h1 class="grow">项目</h1>
+        ${series.length > 1 && html`<${Select} title="排序方式" value=${sort} onChange=${(e) => { setSort(e.target.value); localStorage.homeSort = e.target.value; }}>${SORTS.map(([k, l]) => html`<option value=${k}>${l}</option>`)}<//>`}
+        <${Segments} label="显示方式" value=${view} options=${VIEWS} onChange=${(v) => { setView(v); localStorage.homeView = v; }}/>
+        <button class="btn primary" onClick=${() => setCreating(true)}><${Icon} name="plus"/>新建项目</button></div>
+      <div class="lead">一部作品为一个项目，各集共用角色、术语和声音库。</div>${notices}
+      ${view === "cards" ? html`<div class="cards">${sorted.map(seriesCard)}
+          <div class="card new" onClick=${() => setCreating(true)}><${Icon} name="plus" size="btn"/>新建项目</div></div>`
+        : sorted.map((s) => html`<div class="series" key=${s.id}>
+          <div class="series-head"><div class="grow"><h2>${s.name}</h2><div class="meta">${about(s)}</div></div>
+            <button class="btn" onClick=${() => openSeries(s)}>打开</button><${MoreButton} items=${() => seriesMenu(s)}/></div>
+          ${episodes(s)}</div>`)}`}
+    ${creating && html`<${NewSeries} onClose=${(made) => { setCreating(false); if (made) location.hash = "s/" + encodeURIComponent(made.id); }}/>`}
     ${adding && html`<${NewProject} preset=${{ series_id: adding }} series=${series} onClose=${() => setAdding(null)}/>`}
     ${managing && html`<${SeriesPanel} sid=${managing} onClose=${() => { setManaging(null); load(); }}/>`}
-    ${menu && html`<${ContextMenu} x=${menu.x} y=${menu.y} items=${menuItems(menu.p)} onClose=${closeMenu}/>`}
+    ${menu && html`<${ContextMenu} x=${menu.x} y=${menu.y} items=${menu.items} onClose=${closeMenu}/>`}
     ${renaming && html`<${RenameEpisode} p=${renaming} onClose=${(done) => { setRenaming(null); if (done) load(); }}/>`}
   </div>`;
 }
@@ -353,8 +411,8 @@ export function SeriesPanel({ sid, onClose }) {
               <${IconButton} icon="play" size="text" label="试听" onClick=${() => voice(v, "play")}/>
               <b style="width:140px">${v.name}</b>
               <span class="faint grow">${v.clips} 个片段，来自 ${(v.episodes || []).length || 1} 集，声纹样本 ${v.n} 句</span>
-              <button class="btn sm ghost" onClick=${() => voice(v, "rename")}>重命名</button>
-              <button class="btn sm ghost" onClick=${() => voice(v, "del")}>删除</button></div>`)}</div>`}`}
+              <${IconButton} icon="edit" size="text" label="重命名" onClick=${() => voice(v, "rename")}/>
+              <${IconButton} icon="trash" size="text" label="删除" onClick=${() => voice(v, "del")}/></div>`)}</div>`}`}
     ${page === "glossary" && html`
         <div class="field-help">所有集共用。某一集的术语表中有同名条目时，该集以自己的为准。</div>
         <div class="table">
@@ -369,7 +427,7 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose} title=${e.name}>${e.episode && `${e.episode}　`}${epTitle(e.name)}</a>
           <span class="faint mono" style="flex:none;white-space:nowrap">${e.lines} 句，添加于 ${fmtWhen(e.created)}${e.size ? `，${fmtSize(e.size)}` : ""}</span>
-          <button class="btn sm ghost" onClick=${async () => { if (await deleteEpisode(e)) await refresh(); }}>删除</button></div>`)}</div>`}<//>`;
+          <${IconButton} icon="trash" size="text" label="删除本集" onClick=${async () => { if (await deleteEpisode(e)) await refresh(); }}/></div>`)}</div>`}<//>`;
 }
 
 // ======================================================================= New project
@@ -453,7 +511,7 @@ function NewSeries({ onClose }) {
   const go = async () => {
     if (!name.trim() || busy) return;
     setBusy(true);
-    try { await api.post("/api/series", { name: name.trim() }); onClose(true); } catch (e) { toast(e.message, true); setBusy(false); }
+    try { onClose(await api.post("/api/series", { name: name.trim() })); } catch (e) { toast(e.message, true); setBusy(false); }
   };
   return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
     <div class="modal small" style="width:min(480px,96vw)">

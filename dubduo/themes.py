@@ -16,8 +16,8 @@ STYLES = {
 }
 MODES = ["system", "light", "dark"]
 SIZES = ["compact", "standard", "large"]
-LAYOUTS = ["split", "picture"]
-DEFAULT = {"style": "linear", "mode": "system", "ui_size": "standard", "editor_layout": "split"}
+LAYOUTS = ["stack", "split", "picture"]
+DEFAULT = {"style": "linear", "mode": "system", "ui_size": "standard", "editor_layout": "stack"}
 LOOKS = {f"{s}-{m}": {"label": label, "dark": m == "dark", "bg": bg, "border": border}
          for s, (label, modes) in STYLES.items() for m, (bg, border) in modes.items()}
 _ALLOWED = {"style": STYLES, "mode": MODES, "ui_size": SIZES, "editor_layout": LAYOUTS}

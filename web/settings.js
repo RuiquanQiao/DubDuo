@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmtSpan } from "./api.js";
 import { fmtSize, fmtWhen } from "./home.js";
-import { toast, html, Wait, native, ask, askText, Select, Icon, Switch, Segments, PagedDialog, STYLES, MODES, SIZES, LAYOUTS, modeNow, applyAppearance } from "./ui.js";
+import { toast, html, Wait, native, ask, askText, NumberField, Select, Icon, Switch, Segments, PagedDialog, STYLES, MODES, SIZES, LAYOUTS, modeNow, applyAppearance } from "./ui.js";
 
 const PAGES = [
   { id: "look", label: "外观", icon: "look" },
@@ -46,7 +46,7 @@ function Look({ s, save }) {
       <${Item} label="明暗模式" help="视频画面始终以深色背景显示。"><${Segments} label="明暗模式" value=${s.mode} options=${MODES} onChange=${(v) => pick({ mode: v })}/><//>
       <${Item} label="字号"><${Segments} label="字号" value=${s.ui_size} options=${SIZES} onChange=${(v) => pick({ ui_size: v })}/><//>
     </div>
-    <${Section} title="编辑页布局"><div class="choice-grid two" role="radiogroup" aria-label="编辑页布局">${LAYOUTS.map((t) => html`
+    <${Section} title="编辑页布局"><div class="choice-grid looks" role="radiogroup" aria-label="编辑页布局">${LAYOUTS.map((t) => html`
       <${Choice} key=${t.id} on=${s.editor_layout === t.id} name=${t.label} onPick=${() => pick({ editor_layout: t.id })} sample=${html`<${LayoutSample} id=${t.id}/>`}>${t.help}<//>`)}</div><//>`;
 }
 
@@ -63,27 +63,51 @@ function useCloud() {
   return [c, load];
 }
 
-function Account({ c, load }) {
+// The cloud account, all of it done here: sign in (browser or token), choose among the accounts of this computer, sign out,
+// a limit for the month, and DubDuo's program in the account.
+function Account({ c, load, s, save }) {
+  const [adding, setAdding] = useState(""), [token, setToken] = useState({ id: "", secret: "" }), [sending, setSending] = useState(false);
   if (!c) return html`<div class="set-group"><${Item} label="Modal 账户" help="正在读取账户状态…"/></div>`;
-  const connect = async () => { try { await api.post("/api/cloud/connect"); } catch (e) { toast(e.message, true); } load(); };
+  const act = (f) => async () => { try { await f(); } catch (e) { toast(e.message, true); } load(); };
+  const connect = act(() => { setAdding(""); return api.post("/api/cloud/connect"); });
+  const choose = (name) => act(() => api.put("/api/cloud/account", { name }))();
+  const leave = async () => { if (await ask(`断开账户「${c.workspace}」？断开后无法进行云端处理。登录信息仍保存在此电脑上，可随时重新选用。`, { ok: "断开连接" })) choose(""); };
+  const deploy = act(() => api.post("/api/cloud/deploy"));
+  const sendToken = async () => {
+    setSending(true);
+    try { await api.put("/api/cloud/account", token); setAdding(""); setToken({ id: "", secret: "" }); toast("账户已添加"); } catch (e) { toast(e.message, true); }
+    setSending(false); load();
+  };
   const waiting = c.flow.state === "waiting" || c.flow.state === "starting";
-  const dep = c.deploy;
+  const dep = c.deploy, open = adding || (!c.connected && !c.accounts.length && "how");
   const state = { ready: ["已就绪", "ok"], working: ["正在准备", "blue"], error: ["准备失败", "bad"], outdated: ["待更新", "warn"], missing: ["尚未准备", "warn"] }[dep.state];
   return html`<div class="set-group">
-    <${Item} label=${html`Modal 账户 ${c.connected ? html`<${Tag} kind=${c.ok ? "ok" : "bad"}>${c.ok ? "已连接" : "无法连接"}<//>` : html`<${Tag} kind="warn">尚未连接<//>`}`}
-      help=${c.connected ? (c.ok ? `账户 ${c.workspace}` : c.error) : "Modal 是按用量计费的云端显卡服务，每月赠送 30 美元额度。连接时将在浏览器中打开 Modal 的登录页面。"}>
-      ${!waiting && html`<button class=${"btn" + (c.connected ? "" : " primary")} onClick=${connect}>${c.connected ? "更换账户" : "连接账户"}</button>`}<//>
+    <${Item} label="云端服务" help="Modal，按用量计费的云端显卡服务，每月赠送 30 美元额度。账户与账单由 Modal 管理。">
+      <a class="btn" href="https://modal.com/settings" target="_blank" rel="noreferrer"><${Icon} name="link"/>Modal 控制台</a><//>
+    <${Item} label=${html`账户 ${c.connected ? html`<${Tag} kind=${c.ok ? "ok" : "bad"}>${c.ok ? "已连接" : "无法连接"}<//>` : html`<${Tag} kind="warn">尚未连接<//>`}`}
+      help=${c.env ? "由环境变量 MODAL_TOKEN_ID 指定，须在系统中更改。" : c.connected ? (c.ok ? "云端处理使用此账户的额度。" : c.error) : c.accounts.length ? "请选择此电脑上已登录的账户，或添加新账户。" : "请登录已有账户，或在登录页面注册。"}>
+      ${!c.env && c.accounts.length > 0 && html`<${Select} title="使用的账户" value=${c.connected ? c.workspace : ""} onChange=${(e) => (e.target.value ? choose(e.target.value) : leave())}>
+          ${c.accounts.map((n) => html`<option value=${n}>${n}</option>`)}<option value="">${c.connected ? "断开连接" : "未连接"}</option><//>
+        ${!waiting && html`<button class="btn" aria-expanded=${!!adding} onClick=${() => setAdding(adding ? "" : "how")}><${Icon} name="plus"/>添加账户</button>`}`}<//>
+    ${open && !waiting && html`<${Item} label="登录方式" help="浏览器登录会打开 Modal 的登录页面，同意授权后自动完成；令牌可在 Modal 控制台的 API Tokens 页面创建。">
+      <button class="btn primary" onClick=${connect}>浏览器登录</button><button class=${"btn" + (adding === "token" ? " on" : "")} aria-expanded=${adding === "token"} onClick=${() => setAdding(adding === "token" ? "how" : "token")}>使用令牌</button><//>`}
+    ${adding === "token" && !waiting && html`<div class="set-item stack token-form">
+      <label class="field">Token ID<input type="text" class="mono" placeholder="ak-…" spellcheck=${false} autocomplete="off" value=${token.id} onInput=${(e) => { const v = e.target.value; setToken((t) => ({ ...t, id: v })); }}/></label>
+      <label class="field">Token Secret<input type="password" class="mono" placeholder="as-…" autocomplete="off" value=${token.secret} onInput=${(e) => { const v = e.target.value; setToken((t) => ({ ...t, secret: v })); }}/></label>
+      <div class="set-line"><span class="set-help">令牌仅保存在此电脑上。</span><button class="btn primary" disabled=${sending || !token.id.trim() || !token.secret.trim()} onClick=${sendToken}>${sending ? "正在验证…" : "添加账户"}</button></div></div>`}
     ${waiting && html`<div class="set-item"><div class="set-text"><div class="set-label">等待在浏览器中确认</div>
       <div class="set-help">请在 Modal 页面登录并同意授权，完成后此处自动更新。${c.flow.code && html`确认码：<b class="mono">${c.flow.code}</b>`}</div></div>
       <div class="set-ctl">${c.flow.url && html`<a class="btn primary" href=${c.flow.url} target="_blank" rel="noreferrer">打开登录页面</a>`}
-        <button class="btn" onClick=${async () => { await api.del("/api/cloud/connect").catch(() => {}); load(); }}>取消</button></div></div>`}
+        <button class="btn" onClick=${act(() => api.del("/api/cloud/connect"))}>取消</button></div></div>`}
     ${c.flow.state === "error" && html`<div class="set-item bad-text">${c.flow.error}</div>`}
-    ${c.connected && c.ok && c.used != null && html`<div class="set-item stack"><div class="set-line"><span class="set-label">本月已用额度</span><span class="mono">$${c.used.toFixed(2)} / $${c.credit}</span></div>
-      <div class="meter"><i style=${{ width: Math.min(100, (c.used / c.credit) * 100) + "%" }}></i></div>
-      <div class="set-help">仅统计此 Modal 账户的用量，约有数小时延迟。如需避免超额收费，请在 Modal 网站将支出上限设为 0 美元。</div></div>`}
+    ${c.connected && c.ok && c.used != null && html`<div class="set-item stack"><div class="set-line"><span class="set-label">本月用量</span><span class="mono">$${c.used.toFixed(2)}${s.compute.limit ? ` / $${s.compute.limit}` : ""}</span></div>
+      ${s.compute.limit > 0 && html`<div class=${"meter" + (c.used >= s.compute.limit ? " full" : "")}><i style=${{ width: Math.min(100, (c.used / s.compute.limit) * 100) + "%" }}></i></div>`}
+      <div class="set-help">由 Modal 统计，约有数小时延迟。</div></div>`}
+    <${Item} label="每月用量上限（美元）" help="达到上限后不再开始新的云端处理，填 0 表示不限制。如需由 Modal 强制停止，请在其控制台设置支出上限。">
+      <${NumberField} min="0" step="5" value=${s.compute.limit} style="width:120px" onChange=${(e) => save({ compute: { limit: Math.max(0, Number(e.target.value) || 0) } })}/><//>
     ${c.connected && html`<${Item} label=${html`云端程序 <${Tag} kind=${state[1]}>${state[0]}<//>`}
       help=${dep.state === "working" ? (dep.first ? "首次准备约需 10 分钟，可关闭此窗口，准备在后台继续。" : "正在更新，通常在 1 分钟内完成。") : dep.state === "error" ? dep.error : dep.state === "ready" ? "已部署至此账户，仅在处理时启动显卡并计费。" : "开始云端处理前自动完成。"}>
-      ${(dep.state === "error" || dep.state === "missing" || dep.state === "outdated") && html`<button class="btn" onClick=${async () => { await api.post("/api/cloud/deploy").catch((e) => toast(e.message, true)); load(); }}>${dep.state === "error" ? "重试" : "立即准备"}</button>`}<//>`}
+      ${(dep.state === "error" || dep.state === "missing" || dep.state === "outdated") && html`<button class="btn" onClick=${deploy}>${dep.state === "error" ? "重试" : "立即准备"}</button>`}<//>`}
   </div>`;
 }
 
@@ -104,7 +128,7 @@ function Place({ d, s, save, sys }) {
       <${Choice} on=${!cloud} name="本机" onPick=${() => place("local")}>全部模型在此电脑上运行，免费，音频不离开本机。处理时显卡满载，机身温度与风扇噪声会升高。${g && html`<span class="choice-meta">${g.cuda ? `${g.name}，${g.total_gb} GB 显存` : "未检测到 NVIDIA 显卡"}</span>`}<//>
       <${Choice} on=${cloud} name="云端" onPick=${() => place("cloud")}>全部模型在 Modal 的云端显卡上运行，包括翻译、语音识别与配音，速度较快，并可使用更大的模型。需要联网，音频与台词将上传至你的 Modal 账户。<span class="choice-meta">每月赠送 30 美元额度</span><//>
     </div>
-    ${cloud && html`<${Account} c=${c} load=${load}/>
+    ${cloud && html`<${Account} c=${c} load=${load} s=${s} save=${save}/>
     <p class="set-help">本机仅负责读取视频、合成音轨与导出。原视频不会上传，仅发送声音、台词和用于检测人物的低清画面。</p>`}<//>`;
 }
 
@@ -159,10 +183,13 @@ function Llm({ d, s, save }) {
 
 const Asr = ({ s, save }) => html`<${Section} title="语音识别" help="识别原声台词，并回听配音以检查误读。"><div class="set-group form">
     <${Item} label="日语识别模型" help="默认为 litagin/anime-whisper，以动画与游戏台词训练，识别喊叫、喘息和口癖的准确率高于通用 Whisper。"><${Text} label="日语识别模型" value=${s.asr.model} onSave=${(v) => save({ asr: { model: v || "litagin/anime-whisper" } })}/><//>
-    <${Item} label="其他语言" help="支持约 100 种语言，并在原声语言设为「自动识别」时判断视频的语言。"><span class="mono">whisper-large-v3-turbo</span><//>
+    <${Item} label="其他语言识别模型" help="支持约 100 种语言，也用于自动判断视频的语言。large-v3 通常更准确，耗时更长。">
+      <${Select} title="其他语言识别模型" value=${s.asr.multi} onChange=${(e) => save({ asr: { multi: e.target.value } })}>
+        <option value="openai/whisper-large-v3-turbo">whisper-large-v3-turbo</option><option value="openai/whisper-large-v3">whisper-large-v3</option><//><//>
   </div><//>
   <${Section} title="人声分离" help="从原声中分离人声与背景音乐。"><div class="set-group form">
-    <${Item} label="分离模型"><span class="mono">BS-RoFormer</span><//></div><//>`;
+    <${Item} label="分离精度" help="使用 BS-RoFormer 模型。精细模式对每段声音重复计算更多次并取平均，耗时约为标准的 2 倍。"><${Segments} label="分离精度" value=${s.separator.overlap >= 4 ? 4 : 2}
+      options=${[{ id: 2, label: "标准" }, { id: 4, label: "精细" }]} onChange=${(v) => save({ separator: { overlap: v } })}/><//></div><//>`;
 
 const Models = (x) => html`<${Place} ...${x}/><${Llm} ...${x}/><${Voice} ...${x}/><${Asr} ...${x}/>`;
 

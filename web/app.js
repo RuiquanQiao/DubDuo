@@ -13,7 +13,7 @@ function App() {
   const [route, setRoute] = useState(location.hash.slice(1));
   const [crumb, _setCrumb] = useState(null);
   crumbBus.set = _setCrumb;
-  useEffect(() => _setCrumb(null), [route]);
+  useEffect(() => { if (!route.startsWith("s/")) _setCrumb(null); }, [route]); // a project page has named itself by then
   useEffect(() => {
     const on = () => setRoute(location.hash.slice(1));
     addEventListener("hashchange", on);
@@ -27,14 +27,16 @@ function App() {
     return () => removeEventListener("keydown", on);
   }, []);
   const pid = route.startsWith("p/") ? decodeURIComponent(route.slice(2)) : null;
+  const sid = route.startsWith("s/") ? decodeURIComponent(route.slice(2)) : null; // one project and its episodes
   return html`
     <div class="top">
-      <div class="logo" onClick=${() => (location.hash = "")}><${Logo}/> DubDuo</div>
-      <div class="crumb">${!pid ? html`保留原声的 AI 配音工作室` : crumb ? html`/ <a href="#" title="返回项目列表">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
+      <div class="logo" title="全部项目" onClick=${() => (location.hash = "")}><${Logo}/> DubDuo</div>
+      <div class="crumb">${!pid && !sid ? html`保留原声的 AI 配音工作室` : sid ? html`/ <a href="#" title="全部项目">项目</a> / <b>${crumb?.project}</b>`
+        : crumb ? html`/ <a href=${"#s/" + encodeURIComponent(crumb.sid)} title="返回项目">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
       <div class="grow"></div>
       <${IconButton} icon="gear" label="设置（Ctrl+,）" class="settings-btn" onClick=${() => setSettings("look")}/>
     </div>
-    ${pid ? html`<${Editor} pid=${pid} key=${pid} openSettings=${setSettings}/>` : html`<div class="page"><${Home} openSettings=${(page) => setSettings(page || "look")} key=${closed}/></div>`}
+    ${pid ? html`<${Editor} pid=${pid} key=${pid} openSettings=${setSettings}/>` : html`<div class="page"><${Home} sid=${sid} openSettings=${(page) => setSettings(page || "look")} key=${closed}/></div>`}
     ${settings && html`<${Settings} page=${settings} onClose=${() => { setSettings(null); setClosed((n) => n + 1); }}/>`}
     <${Toast}/>
     <${Dialogs}/>

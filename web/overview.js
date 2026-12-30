@@ -36,14 +36,14 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
         <div title="经语音识别回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
       </div>
       ${report.emo_checked > 0 && html`<div class="row hint"><span>情绪校验：已检查 ${report.emo_checked} 句，其中 <b style=${{ color: report.emo_flat ? "var(--warn)" : "inherit" }}>${report.emo_flat}</b> 句原句情绪强烈而配音明显平淡。</span>
-        ${report.emo_flat > 0 && html`<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>查看</a>`}</div>`}
+        ${report.emo_flat > 0 && html`<button class="btn sm" onClick=${() => setFilter("issues")}>查看</button>`}</div>`}
       <div class="row hint">
         ${report.checked < report.lines && html`<button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/qc`); load(); }}>回听校验其余 ${report.lines - report.checked} 句</button>`}
         <span>回听校验以语音识别逐句核对配音，找出漏词、误读和截断。</span>
       </div>`}
       <${ReviewNote} p=${p} busy=${busy} run=${run}/>
-      ${issues.length > 0 && html`<div class="hint">${issues.length} 句待处理。<a href="#" onClick=${(e) => { e.preventDefault(); setFilter("issues"); }}>筛选这些台词</a></div>`}
-      <div class="hint">在右侧选择一句台词，即可修改原文、按要求重新翻译、重新配音、选择配音版本或调整时长。</div>
+      ${issues.length > 0 && html`<div class="row"><span class="hint">${issues.length} 句待处理。</span><button class="btn sm" onClick=${() => setFilter("issues")}>筛选这些台词</button></div>`}
+      <div class="hint">在列表中选择一句台词，即可修改原文、按要求重新翻译、重新配音、选择配音版本或调整时长。</div>
     </div>
     <${ExportBox} p=${p} base=${base}/>
     <${ArcBox} p=${p} onJump=${onJump}/>
@@ -71,14 +71,14 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
           <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
           <div class="row">
             <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${p.characters.indexOf(c) + 1}</span>
-            <button class="btn sm ghost" title="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}><${Icon} name="play" size="meta"/></button>
+            <${IconButton} icon="play" class="sm" size="meta" label="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}/>
             <input type="text" value=${c.name} style="flex:1 1 18.5em;min-width:18.5em;max-width:24em" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
             <span class="faint">${segsOf(c.id).length} 句</span>
             ${c.library_id && html`<span class="pill ok" title="已存入声音库">声音库</span>`}
             ${c.name_source === "library" && html`<span class="pill ok" title="声音与声音库中的角色一致，已自动命名">声音识别</span>`}
-            ${c.name_source === "song" && html`<span class="pill blue" title="片头曲、片尾曲和插曲的歌词保留原唱，不翻译也不配音。单句可在右侧改为台词。">歌词</span>`}
+            ${c.name_source === "song" && html`<span class="pill blue" title="片头曲、片尾曲和插曲的歌词保留原唱，不翻译也不配音。选中单句后可改为台词。">歌词</span>`}
             ${c.name_source === "ai" && html`<span class="pill blue" title=${"剧本分析依据：" + c.name_evidence}>剧本识别</span>
-              <button class="btn sm ghost" title="确认此名称" onClick=${() => patchChar(c.id, { confirm_name: true })}>确认</button>`}
+              <${IconButton} icon="check" class="sm" size="text" label="确认此名称" onClick=${() => patchChar(c.id, { confirm_name: true })}/>`}
           </div>
           ${c.ai_name && html`<div class="row hint" style="grid-column:2/4">
             <span title=${c.name_evidence}>建议名称：${c.ai_name}${c.name_evidence ? "。依据：" + c.name_evidence : ""}</span>
@@ -97,7 +97,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
           </div>
           ${savingChar === c.id && html`<${Wait} kind="save_char" label="正在存入声音库"/>`}
         </div>`)}
-        <button class="btn sm" style="align-self:flex-start" onClick=${async () => { await api.post(`${base}/characters`, { name: "新角色" }); load(); }}>＋ 添加角色</button>
+        <button class="btn sm" style="align-self:flex-start" onClick=${async () => { await api.post(`${base}/characters`, { name: "新角色" }); load(); }}><${Icon} name="plus" size="tag"/>添加角色</button>
       </div>
     </div>
     <div class="box">
@@ -253,10 +253,10 @@ export function ExportBox({ p, base }) {
         <span class=${"pill " + (f.current ? "ok" : "warn")} style="margin-left:6px">${f.current ? "最新" : "导出后有修改"}</span></div>
         <div class="path">${f.path}</div></span>
       <button class="btn sm" onClick=${() => openExport(base, f)}>${native() ? "播放" : "下载"}</button>
-      ${native() && html`<button class="btn sm" onClick=${() => revealExport(f)}>在文件夹中显示</button>`}</div>`)}
+      ${native() && html`<${IconButton} icon="folder" size="text" label="在文件夹中显示" onClick=${() => revealExport(f)}/>`}</div>`)}
     ${files && !files.files.length && html`<div class="hint">尚未导出。导出的视频将保存在 ${files.dir}。</div>`}
-    ${files && html`<div class="hint">本集的工作文件（台词、配音、音轨、预览视频）占用 ${fmtMB(files.work_size)}，删除本集时一并删除；导出的视频不受影响。
-      ${native() && html` <a href="#" onClick=${(e) => { e.preventDefault(); native().reveal(files.work_dir); }}>打开工作文件夹</a>`}</div>`}
+    ${files && html`<div class="row"><div class="hint grow">本集的工作文件（台词、配音、音轨、预览视频）占用 ${fmtMB(files.work_size)}，删除本集时一并删除；导出的视频不受影响。</div>
+      ${native() && html`<${IconButton} icon="folder" size="text" label="打开工作文件夹" onClick=${() => native().reveal(files.work_dir)}/>`}</div>`}
   </div>`;
 }
 
@@ -301,7 +301,7 @@ export function GlossaryButton({ p, base, setP, load, series }) {
           <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => setRows(rows.filter((_, j) => j !== i))}/>
         </div>`)}
         <div class="row">
-          <button class="btn sm" onClick=${() => setRows([...rows, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button>
+          <button class="btn sm" onClick=${() => setRows([...rows, { src: "", tgt: "", note: "" }])}><${Icon} name="plus" size="tag"/>添加术语</button>
           <button class="btn sm" disabled=${suggesting} onClick=${async () => {
             setSuggesting(true);
             try { const r = await api.post(`${base}/glossary/suggest`); setRows([...rows, ...r.terms]); toast(`已提取 ${r.terms.length} 个术语，请核对后保存`); } catch (e) { toast(e.message, true); }

@@ -42,18 +42,68 @@ def translates(cfg=None):
 
 # ---------------------------------------------------------------- account
 
-def _token():
-    """(token id, secret, workspace) from Modal's own file (the one its command line writes), or None."""
-    if os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"):
-        return os.environ["MODAL_TOKEN_ID"], os.environ["MODAL_TOKEN_SECRET"], ""
+NONE = "-"   # settings compute.account: signed out in DubDuo
+
+
+def _profiles():
+    """The accounts signed in on this computer, from Modal's own file (the one its command line writes)."""
     try:
         import tomllib
-        profiles = tomllib.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+        d = tomllib.loads(TOKEN_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return {}
+    return {n: p for n, p in d.items() if isinstance(p, dict) and p.get("token_id") and p.get("token_secret")}
+
+
+def _from_env():
+    return bool(os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"))
+
+
+def _token():
+    """(token id, secret, workspace) of the account chosen in the settings, or None."""
+    if _from_env():
+        return os.environ["MODAL_TOKEN_ID"], os.environ["MODAL_TOKEN_SECRET"], ""
+    all_, name = _profiles(), settings.load()["compute"]["account"]
+    if name == NONE:
         return None
-    name = next((n for n, p in profiles.items() if isinstance(p, dict) and p.get("active")), next(iter(profiles), None))
-    p = profiles.get(name) or {}
-    return (p["token_id"], p["token_secret"], name) if p.get("token_id") and p.get("token_secret") else None
+    if name not in all_:
+        name = next((n for n, p in all_.items() if p.get("active")), next(iter(all_), None))
+    p = all_.get(name)
+    return (p["token_id"], p["token_secret"], name) if p else None
+
+
+def choose(name):
+    """Use this account of the ones signed in on this computer; "" signs out. Modal's own file is left as it is."""
+    if name and name not in _profiles():
+        raise CloudError("此电脑上没有该账户，请重新添加。")
+    settings.save({"compute": {"account": name or NONE}})
+    _seen.clear()
+    if _deploy["state"] == "error":
+        _deploy.update(state="idle", error="")
+
+
+def _keep(token_id, secret, name):
+    """A new account goes into Modal's file next to the others; which one its command line uses stays as it was."""
+    from modal.config import _store_user_config
+    old = _profiles()
+    _store_user_config({"token_id": token_id, "token_secret": secret}, profile=name,
+                       active_profile=None if any(p.get("active") for p in old.values()) else name)
+    choose(name)
+
+
+def add_token(token_id, secret):
+    """An account by a token made on Modal's website, for a computer whose browser cannot sign in. Asked for its name first:
+    a token that does not work is not kept."""
+    import modal
+    if not token_id.startswith("ak-") or not secret.startswith("as-"):
+        raise CloudError("令牌格式不正确：Token ID 以 ak- 开头，Token Secret 以 as- 开头。")
+    try:
+        w = modal.Workspace.from_context(client=modal.Client.from_credentials(token_id, secret))
+        w.hydrate()
+        name = w.name or "default"
+    except Exception as e:  # noqa: BLE001
+        raise CloudError("Modal 未接受此令牌，请检查是否完整复制，或在 Modal 网站重新生成。" if isinstance(e, modal.exception.AuthError) else explain(e)) from e
+    _keep(token_id, secret, name)
 
 
 _client = {"id": None, "client": None}
@@ -104,7 +154,6 @@ def connect():
     def run():
         try:
             import modal
-            from modal.config import _store_user_config
             from modal.token_flow import TokenFlow
             with modal.Client.anonymous("https://api.modal.com") as c:
                 flow = TokenFlow(c)
@@ -117,9 +166,7 @@ def connect():
             if got is None:
                 _flow.update(state="idle" if _flow["state"] != "waiting" else "error", error="等待登录超时，请重新连接。")
                 return
-            name = got.workspace_username or "default"
-            _store_user_config({"token_id": got.token_id, "token_secret": got.token_secret}, profile=name, active_profile=name)
-            _seen.clear()
+            _keep(got.token_id, got.token_secret, got.workspace_username or "default")
             _flow.update(state="done")
         except Exception as e:  # noqa: BLE001  (shown in the settings window)
             _flow.update(state="error", error=explain(e))
@@ -155,7 +202,8 @@ def _account(fresh=False):
 def status(fresh=False):
     """For the settings window. Answers at once except for the account, which takes about a second."""
     t = _token()
-    out = {"connected": bool(t), "workspace": t[2] if t else "", "flow": dict(_flow), "deploy": deployment(), "credit": 30}
+    out = {"connected": bool(t), "workspace": t[2] if t else "", "flow": dict(_flow), "deploy": deployment(),
+           "limit": settings.load()["compute"]["limit"], "accounts": [] if _from_env() else list(_profiles()), "env": _from_env()}
     if t:
         a = _account(fresh)
         out.update(ok=a["ok"], error=a["error"], used=a["used"])
@@ -249,9 +297,18 @@ def _quiet(fn):
         print("cloud:", e)
 
 
+def within_limit():
+    """The user's own limit for the month (设置 › 模型). Modal's figure is some hours behind, so it can be passed a little."""
+    limit = settings.load()["compute"]["limit"]
+    used = _account()["used"] if limit else None
+    if used is not None and used >= limit:
+        raise CloudError(f"本月云端用量 {used:.2f} 美元，已达到设定的上限 {limit:g} 美元。可在「设置 › 模型」中调整上限，或将处理位置改为本机。")
+
+
 def ensure(say=lambda m: None):
     """Before work is sent: signed in, and the program there is the one this version of DubDuo expects."""
     client()
+    within_limit()
     state = deployment()["state"]
     if state == "ready":
         return

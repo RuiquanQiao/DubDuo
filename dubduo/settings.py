@@ -46,13 +46,17 @@ DEFAULTS = {
     "ui_lang": "zh",
     "style": "linear",     # themes.STYLES: the design (colours, corners, titles); "theme" of older versions is mapped once (_upgrade)
     "mode": "system",      # themes.MODES: system / light / dark
-    "editor_layout": "split",  # split: picture and line panel on the left; picture: a large picture, everything else on the right
+    "editor_layout": "stack",  # stack: picture, timeline and lines on the left, detail on the right; split: picture and detail on the left; picture: a large picture
+    "rev": 2,  # settings format: what _upgrade has already converted
     "ui_size": "standard",  # themes.SIZES: compact / standard / large (the type scale, web/style.css)
     "llm": {"provider": "ollama", "base_url": LLM_PRESETS["ollama"]["base_url"], "model": LLM_PRESETS["ollama"]["model"], "api_key": "",
             "via": "auto",        # auto: goes with the place (cloud: LLM_MODELS on Modal; this computer: Ollama); api: the service above
             "cloud": CLOUD_LLM},
-    "asr": {"backend": "local", "model": "litagin/anime-whisper"},
-    "compute": {"where": "local"},  # local: every model on this computer; cloud: every model on Modal (cloud.py). Never a mixture
+    "asr": {"backend": "local", "model": "litagin/anime-whisper", "multi": "openai/whisper-large-v3-turbo"},  # Japanese; every other language
+    # where: local (every model on this computer) or cloud (every model on Modal, cloud.py), never a mixture. account: which of the
+    # Modal accounts signed in on this computer, "" = the one its own command line uses, "-" = none. limit: US dollars a month
+    # after which no work is sent (0: no limit)
+    "compute": {"where": "local", "account": "", "limit": 30},
     "tts": {"backend": "local", "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
     "separator": {"model": "model_bs_roformer_ep_317_sdr_12.9755.ckpt", "overlap": 2},
     "watermark": True,
@@ -94,9 +98,12 @@ def _upgrade(d):
     if "theme" in d and "mode" not in d:
         d["mode"] = {"graphite": "dark", "midnight": "dark", "daylight": "light", "paper": "light"}.get(d["theme"], "system")
     d.pop("theme", None)
+    if d.get("rev", 1) < 2:  # 2026-12-30: the new layout is shown once to everybody; what is chosen afterwards stays
+        d.pop("editor_layout", None)
+        d["rev"] = 2
     # until 2026-12-30 the cloud could be chosen per step, and translation stayed with its own service whatever was chosen
     if isinstance(d.get("compute"), dict):
-        d["compute"] = {"where": d["compute"].get("where", "local")}
+        d["compute"] = {"where": "local", **{k: v for k, v in d["compute"].items() if k in ("where", "account", "limit")}}
     if isinstance(d.get("llm"), dict) and "via" not in d["llm"]:
         d["llm"]["via"] = "auto" if d["llm"].get("provider", "ollama") == "ollama" else "api"
     return d

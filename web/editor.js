@@ -93,7 +93,7 @@ export function useProject(pid) {
 export function Editor({ pid, openSettings }) {
   const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
   const [exporting, setExporting] = useState(false);
-  useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
+  useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", sid: series?.id || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
   const [putAway, setPutAway] = useState("");
   const [sel, setSel] = useState(null);
@@ -109,8 +109,11 @@ export function Editor({ pid, openSettings }) {
   const [now, setNow] = useState(0);
   const [paused, setPaused] = useState(true);
   // pane sizes the user dragged (remembered per machine); null = automatic
-  const [layout, setLayout] = useState(() => { try { return JSON.parse(localStorage.editorLayout || "{}"); } catch { return {}; } });
-  useEffect(() => { try { localStorage.editorLayout = JSON.stringify(layout); } catch {} }, [layout]);
+  // kept apart for each 编辑页布局: a height that suits one leaves no room in another
+  const [sizes, setSizes] = useState(() => { try { const s = JSON.parse(localStorage.editorLayout || "{}"); return s.stack || s.split || s.picture ? s : { split: s, picture: s }; } catch { return {}; } });
+  const layout = sizes[arrange] || {};
+  const setLayout = (f) => setSizes((s) => ({ ...s, [arrange]: f(s[arrange] || {}) }));
+  useEffect(() => { try { localStorage.editorLayout = JSON.stringify(sizes); } catch {} }, [sizes]);
   const editorRef = useRef();
   const playerRef = useRef();
   const controlsRef = useRef();
@@ -122,6 +125,8 @@ export function Editor({ pid, openSettings }) {
     return () => o.disconnect();
   }, [!!p]);
   const [dragging, setDragging] = useState(null);
+  const e0 = useRef({ top: 0, bottom: 0 }); // where the splitter and the picture's lower edge were when the drag began
+  const dragPlayer = (e) => { e.preventDefault(); e0.current = { top: e.currentTarget.getBoundingClientRect().top, bottom: playerRef.current.getBoundingClientRect().bottom }; setDragging("player"); };
   useEffect(() => {
     if (!dragging) return;
     const move = (e) => {
@@ -132,8 +137,9 @@ export function Editor({ pid, openSettings }) {
         const r = editorRef.current.querySelector(".right").getBoundingClientRect();
         setLayout((l) => ({ ...l, detail: Math.round(Math.min(Math.max(r.bottom - e.clientY, 160), r.height - 200)) }));
       } else {
-        const r = playerRef.current.getBoundingClientRect();
-        setLayout((l) => ({ ...l, player: Math.round(Math.min(Math.max(e.clientY - r.top, 90), innerHeight * 0.75)) })); // the inspector keeps ≥160px (CSS)
+        // the splitter may have the controls and the timeline between itself and the picture: it follows the pointer all the same
+        const r = playerRef.current.getBoundingClientRect(), rest = e0.current.top - e0.current.bottom;
+        setLayout((l) => ({ ...l, player: Math.round(Math.min(Math.max(e.clientY - r.top - rest, 90), innerHeight * 0.75)) })); // what is below keeps its least height (CSS)
       }
     };
     const up = () => setDragging(null);
@@ -305,13 +311,54 @@ export function Editor({ pid, openSettings }) {
     ${(subs === "both" || subs === "src") && html`<span class=${"srctext" + (subs === "both" ? " ja" : "")}>${playing.src}</span>`}</div>`;
 
   const detail = html`<div class="inspector" key="detail" style=${arrange === "picture" ? { flex: `0 0 ${layout.detail ? layout.detail + "px" : "46%"}` } : {}}>
-    ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited}
+    ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited} onClose=${() => setSel(null)}
             arousal=${arousal} versions=${versions}/>`
           : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
             onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
   </div>`;
 
-  return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} data-arrange=${arrange} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
+  const timeline = html`<${Timeline} key="timeline" p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
+      onSelect=${(id) => setSel(id)} patchSeg=${patchSeg} folded=${!!layout.timelineFolded} onFold=${(v) => setLayout((l) => ({ ...l, timelineFolded: v }))}/>`;
+  const linesFolded = arrange === "stack" && !!layout.linesFolded;
+  const lines = html`<div class="lines" key="lines">
+      <div class="listbar">
+        ${arrange === "stack" && html`<${IconButton} icon=${linesFolded ? "right" : "down"} size="text" class="sm" label=${linesFolded ? "展开台词" : "收起台词，画面占用其空间"} onClick=${() => setLayout((l) => ({ ...l, linesFolded: !linesFolded }))}/>`}
+        <button class="btn sm ${filter === "all" ? "on" : ""}" onClick=${() => setFilter("all")}>全部 ${counts.all}</button>
+        <button class="btn sm ${filter === "issues" ? "on" : ""}" onClick=${() => setFilter("issues")}>待处理 ${counts.issues}</button>
+        ${counts.untranslated > 0 && html`<button class="btn sm ${filter === "untranslated" ? "on" : ""}" onClick=${() => setFilter("untranslated")}>未翻译 ${counts.untranslated}</button>`}
+        ${oldIds.size > 0 && html`<button class="btn sm ${filter === "old" ? "on" : ""}" onClick=${() => setFilter("old")} title="由旧版本生成的翻译或配音">旧版本 ${oldIds.size}</button>`}
+        <div class="grow"></div>
+        ${p.characters.length > 0 && html`<label class="char-filter" title="只看某个角色的台词">
+          ${chars[filter] && html`<span class="dot" style=${{ background: chars[filter].color }}></span>`}
+          <${Select} class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
+            <option value="">全部角色</option>
+            ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
+          <//></label>`}
+        <${UndoRedo} hist=${hist} undoRedo=${undoRedo}/>
+      </div>
+      ${!linesFolded && html`<div class="list">
+        ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理。台词识别完成后将显示在此处。" : "没有符合条件的台词。"}</div>`}
+        ${shown.map((s) => html`<${LineRow} key=${s.id} s=${s} n=${segs.indexOf(s) + 1} c=${chars[s.speaker]} sel=${s.id === sel} playing=${playing && playing.id === s.id} follow=${!paused}
+          picked=${multi.includes(s.id)}
+          onClick=${(e) => {
+            if (e.shiftKey && sel) {
+              const a = shown.findIndex((x) => x.id === sel), b = shown.indexOf(s);
+              setMulti(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.id));
+              return;
+            }
+            if (e.ctrlKey) { setMulti((m) => (m.includes(s.id) ? m.filter((x) => x !== s.id) : [...m, s.id])); return; }
+            setMulti([]);
+            setSel(s.id === sel ? null : s.id); seek(s.start - 0.3);
+          }}/>`)}
+      </div>`}
+      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:var(--multi-bar);max-height:30vh;overflow-y:auto;flex:0 1 auto;min-height:2.6em">
+        <span>已选择 ${multi.length} 句，设为：</span>
+        ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
+        <div class="grow"></div><${IconButton} icon="close" size="text" class="sm" label="取消选择（Esc）" onClick=${() => setMulti([])}/>
+      </div>`}
+  </div>`;
+
+  return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} data-arrange=${arrange} data-lines=${linesFolded ? "folded" : "open"} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
     <div class="stagebar">
       ${STAGES.map(([st, label, stage], i) => {
         // projects from before script reading went straight past it
@@ -345,7 +392,7 @@ export function Editor({ pid, openSettings }) {
       <span>${oldNote}由旧版处理流程生成，当前为 ${verName(versions.current)}。</span>
       ${versions.old_voice.length > 0 && html`<button class="btn sm" disabled=${!!active} title="已锁定的台词不受影响。原配音版本保留，可在每句中切换对比。"
         onClick=${async () => (await ask(`使用 ${verName(versions.current)} 重新生成 ${versions.old_voice.length} 句配音？原配音版本将保留，可随时切换对比。`, { ok: "重新配音" })) && run("voice", { only: versions.old_voice.filter((id) => !p.segments.find((s) => s.id === id)?.locked) })}>重新配音</button>`}
-      <button class="btn sm ghost" aria-expanded=${showChanges} onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起更新内容" : "更新内容"}</button>
+      <button class="btn sm" aria-expanded=${showChanges} onClick=${() => setShowChanges(!showChanges)}>${showChanges ? "收起更新内容" : "更新内容"}</button>
       <div class="grow"></div><${IconButton} icon="close" size="text" label="关闭此提示。相关台词仍可通过「旧版本」筛选。" onClick=${() => { localStorage.setItem(oldKey, "1"); setPutAway(oldKey); }}/>
       ${showChanges && html`<div class="changes">${versions.changes.map((c) => html`<div><b>${verName(c.version)}</b><ul style="margin:2px 0 4px 18px;padding:0">${c.notes.map((n) => html`<li>${n}</li>`)}</ul></div>`)}</div>`}
     </div>`}
@@ -354,13 +401,13 @@ export function Editor({ pid, openSettings }) {
       <div class=${"vsplit" + (dragging === "cols" ? " on" : "")} title="拖动调整宽度，双击恢复默认"
         onPointerDown=${(e) => { e.preventDefault(); setDragging("cols"); }} onDblClick=${() => setLayout((l) => ({ ...l, left: null }))}></div>
       <div class=${"screen" + (quiet ? " quiet" : "")}>
-      <div class="player" ref=${playerRef} style=${layout.player && arrange === "split" ? { height: layout.player + "px" } : {}}>
+      <div class="player" ref=${playerRef} style=${layout.player && arrange !== "picture" && !linesFolded ? { height: layout.player + "px" } : {}}>
         ${p.stage !== "created" ? html`<video ref=${videoRef} src=${mediaV("video.mp4")} muted playsinline onClick=${playPause} onDblClick=${toggleFull}></video>` : html`<div class="empty-state">正在准备…</div>`}
         <audio ref=${audioRef} src=${audioSrc} preload="auto"></audio>
         ${cur}
       </div>
       <div class="transport" ref=${controlsRef}>
-        <${Slider} class="seek" label="播放位置" value=${now} max=${p.duration || 1} step=${5} text=${`${fmt(now)} / ${fmt(p.duration)}`} onChange=${(t) => { setNow(t); seek(t); }}/>
+        ${full && html`<${Slider} class="seek" label="播放位置" value=${now} max=${p.duration || 1} step=${5} text=${`${fmt(now)} / ${fmt(p.duration)}`} onChange=${(t) => { setNow(t); seek(t); }}/>`}
         <${IconButton} icon=${paused ? "play" : "pause"} label=${paused ? "播放（空格）" : "暂停（空格）"} onClick=${playPause}/>
         <span class="vol"><${IconButton} icon=${vol.muted || !vol.level ? "muted" : "volume"} label=${vol.muted ? "取消静音（M）" : "静音（M）"} onClick=${() => setVol((x) => ({ level: x.level || 1, muted: !x.muted && x.level > 0 }))}/>
         <${Slider} class="volume" label="音量" value=${vol.muted ? 0 : vol.level} text=${`${Math.round((vol.muted ? 0 : vol.level) * 100)}%`} onChange=${(v) => setVol({ level: v, muted: false })}/></span>
@@ -380,50 +427,18 @@ export function Editor({ pid, openSettings }) {
       </div>
       </div>
       ${arrange === "split" && html`<div class=${"hsplit" + (dragging === "player" ? " on" : "")} title="拖动调整画面高度，双击恢复默认"
-        onPointerDown=${(e) => { e.preventDefault(); setDragging("player"); }} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>${detail}`}
+        onPointerDown=${dragPlayer} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>${detail}`}
+      ${arrange === "stack" && html`${timeline}${!linesFolded && html`<div class=${"hsplit" + (dragging === "player" ? " on" : "")} title="拖动调整画面高度，双击恢复默认"
+        onPointerDown=${dragPlayer} onDblClick=${() => setLayout((l) => ({ ...l, player: null }))}></div>`}${lines}`}
     </div>
 
     <div class="right">
-      <div class="listbar">
-        <button class="btn sm ${filter === "all" ? "on" : ""}" onClick=${() => setFilter("all")}>全部 ${counts.all}</button>
-        <button class="btn sm ${filter === "issues" ? "on" : ""}" onClick=${() => setFilter("issues")}>待处理 ${counts.issues}</button>
-        ${counts.untranslated > 0 && html`<button class="btn sm ${filter === "untranslated" ? "on" : ""}" onClick=${() => setFilter("untranslated")}>未翻译 ${counts.untranslated}</button>`}
-        ${oldIds.size > 0 && html`<button class="btn sm ${filter === "old" ? "on" : ""}" onClick=${() => setFilter("old")} title="由旧版本生成的翻译或配音">旧版本 ${oldIds.size}</button>`}
-        <div class="grow"></div>
-        ${p.characters.length > 0 && html`<label class="char-filter" title="只看某个角色的台词">
-          ${chars[filter] && html`<span class="dot" style=${{ background: chars[filter].color }}></span>`}
-          <${Select} class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
-            <option value="">全部角色</option>
-            ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
-          <//></label>`}
-        <${UndoRedo} hist=${hist} undoRedo=${undoRedo}/>
-      </div>
-      <div class="list">
-        ${shown.length === 0 && html`<div class="empty-state">${p.stage === "created" || p.stage === "separated" ? "正在处理。台词识别完成后将显示在此处。" : "没有符合条件的台词。"}</div>`}
-        ${shown.map((s) => html`<${LineRow} key=${s.id} s=${s} n=${segs.indexOf(s) + 1} c=${chars[s.speaker]} sel=${s.id === sel} playing=${playing && playing.id === s.id}
-          picked=${multi.includes(s.id)}
-          onClick=${(e) => {
-            if (e.shiftKey && sel) {
-              const a = shown.findIndex((x) => x.id === sel), b = shown.indexOf(s);
-              setMulti(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.id));
-              return;
-            }
-            if (e.ctrlKey) { setMulti((m) => (m.includes(s.id) ? m.filter((x) => x !== s.id) : [...m, s.id])); return; }
-            setMulti([]);
-            setSel(s.id === sel ? null : s.id); seek(s.start - 0.3);
-          }}/>`)}
-      </div>
-      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:var(--multi-bar);max-height:30vh;overflow-y:auto;flex:0 1 auto;min-height:2.6em">
-        <span>已选择 ${multi.length} 句，设为：</span>
-        ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
-        <div class="grow"></div><button class="btn sm ghost" onClick=${() => setMulti([])} title="Esc">取消选择</button>
-      </div>`}
+      ${arrange === "stack" ? detail : lines}
       ${arrange === "picture" && html`<div class=${"hsplit" + (dragging === "detail" ? " on" : "")} title="拖动调整详情高度，双击恢复默认"
         onPointerDown=${(e) => { e.preventDefault(); setDragging("detail"); }} onDblClick=${() => setLayout((l) => ({ ...l, detail: null }))}></div>${detail}`}
     </div>
 
-    <${Timeline} p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
-      onSelect=${(id) => setSel(id)} patchSeg=${patchSeg} folded=${!!layout.timelineFolded} onFold=${(v) => setLayout((l) => ({ ...l, timelineFolded: v }))}/>
+    ${arrange !== "stack" && timeline}
     ${exporting && html`<${ExportDialog} p=${p} exports=${exports} onClose=${() => setExporting(false)} onExport=${(kind) => { setExporting(false); run("render", { kind }); }}/>`}
   </div>`;
 }
@@ -470,9 +485,10 @@ export function EmoTag({ d }) {
 }
 
 
-export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
+export function LineRow({ s, n, c, sel, playing, follow, picked, onClick }) {
   const ref = useRef();
   useEffect(() => { if (sel && ref.current) ref.current.scrollIntoView({ block: "nearest" }); }, [sel]);
+  useEffect(() => { if (playing && follow && ref.current) ref.current.scrollIntoView({ block: "nearest" }); }, [playing, follow]); // the list keeps up with the picture
   const kept = (c && !c.dub) || s.mode === "original";
   const st = s.fit && s.fit.status && STATUS_LABEL[s.fit.status];
   // the list shows the single most serious problem (+N more on hover); everything is in the inspector
@@ -486,7 +502,7 @@ export function LineRow({ s, n, c, sel, playing, picked, onClick }) {
   return html`<div ref=${ref} class=${["line", sel && "sel", picked && "picked", playing && "playing", s.locked && "locked", kept && "kept"].filter(Boolean).join(" ")} onClick=${onClick}>
     <div class="n">${n}</div>
     <div class="t">${fmt(s.start)}<br/><span class="who" style=${{ "--who": c ? c.color : "var(--faint)" }}>${c ? c.name : "?"}</span></div>
-    <div>
+    <div class="text">
       <div class="src srctext">${s.src || html`<span class="faint">无识别结果</span>`}</div>
       <div class=${"tgt" + (s.tgt ? "" : " empty")}>${s.flags.includes("song") ? html`<span class="faint">歌词 · 保留原唱</span>` : kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
       <div class="meta">

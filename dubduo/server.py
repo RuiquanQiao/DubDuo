@@ -175,6 +175,20 @@ def cloud_cancel():
     return {"ok": True}
 
 
+@app.put("/api/cloud/account")
+def cloud_account(data: dict = Body(...)):
+    """{name}: one of the accounts on this computer, "" to sign out; {id, secret}: a new one by its token."""
+    if cloud.on() and cloud._token() and any(_busy(x["id"]) for x in list_projects()):  # work under way belongs to the account
+        raise HTTPException(409, "有集正在处理，处理结束后才能更换账户。")
+    try:
+        cloud.add_token(data["id"].strip(), data["secret"].strip()) if "secret" in data else cloud.choose(data.get("name", ""))
+    except cloud.CloudError as e:
+        raise HTTPException(400, str(e))
+    if cloud.on():
+        cloud.deploy_later()
+    return cloud.status()
+
+
 @app.post("/api/cloud/deploy")
 def cloud_deploy():
     cloud.deploy_later()
@@ -202,6 +216,8 @@ def put_settings(data: dict = Body(...)):
     data.update(clean(data))
     if data.get("tts", {}).get("model", settings.QWEN) not in settings.TTS_MODELS:
         raise HTTPException(400, "没有此配音模型。")
+    if "limit" in data.get("compute", {}):
+        data["compute"]["limit"] = max(0, float(data["compute"]["limit"] or 0))
     saved = settings.save(data)
     if cloud.on(saved):
         cloud.deploy_later()
@@ -465,6 +481,19 @@ def version_report(p):
             "runs": p.runs[-12:]}
 
 
+@app.get("/api/projects/{pid}/cover")
+def cover(pid: str, w: int = 480):
+    """A picture of the episode for its project's card: a frame from a third of the way in."""
+    p = P(pid)
+    f = p.dir / "video.mp4"
+    if not f.exists():
+        raise HTTPException(404, "暂无画面。")
+    try:
+        return Response(media.frame(f, max(p.duration, 0) * 0.33, max(80, min(w, 960))), media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+    except Exception as e:  # noqa: BLE001  (a file without a picture)
+        raise HTTPException(404, "暂无画面。") from e
+
+
 @app.get("/api/projects/{pid}/history")
 def get_history(pid: str):
     return history.labels(pid)
@@ -536,7 +565,8 @@ def _series_json(s):
         except Exception:
             pass
     voices = [voicelib.public(v) for v in voicelib.library(s.id)]
-    return s.to_json() | {"episodes": sorted(eps, key=lambda x: (x["episode"], x["created"])), "voices": voices}
+    f = layout.series_file(s.id)
+    return s.to_json() | {"dir": str(f.parent) if f else "", "episodes": sorted(eps, key=lambda x: (x["episode"], x["created"])), "voices": voices}
 
 
 @app.get("/api/series")
@@ -581,9 +611,22 @@ def patch_series(sid: str, data: dict = Body(...)):
 
 
 @app.delete("/api/series/{sid}")
-def delete_series(sid: str):
+def delete_series(sid: str, episodes: bool = False):
     """Splits the project up: each of its episodes becomes a project of its own and takes the voices it
-    contributed to the voice library. Nothing is deleted; an empty project simply disappears."""
+    contributed to the voice library. Nothing is deleted; an empty project simply disappears.
+    episodes: delete the project with its episodes and voice library instead. Exported videos stay."""
+    if episodes:
+        mine = [x["id"] for x in list_projects() if x["series_id"] == sid]
+        if any(pipeline.active_for(x) for x in mine):
+            raise HTTPException(409, "项目中有集正在处理或排队，处理结束后才能删除。")
+        for x in mine:
+            delete_project(x)
+        lib = voicelib.folder(sid)
+        if lib and lib.is_dir():
+            shutil.rmtree(lib)
+        series_mod.delete(sid)
+        _sync()
+        return {"ok": True}
     lib = voicelib.folder(sid)
     for x in list_projects():
         if x["series_id"] == sid:

@@ -2,6 +2,7 @@
 // two handles to choose a range (default: the whole episode), mark stretches to skip (opening song,
 // next-episode preview …), and check any point by looking at the frame or listening to it.
 import { Icon } from "./icons.js";
+import { IconButton } from "./ui.js";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
@@ -85,7 +86,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
           <button class="btn sm" onClick=${() => set({ start: Math.min(cur, end - 5) })}>设为起点</button>
           <button class="btn sm" onClick=${() => set({ end: Math.max(cur, start + 5) })}>设为终点</button>
           <button class="btn sm" onClick=${() => addSkip(cur, cur + 90)} title="从当前位置排除一段（默认 90 秒，约一首片头曲长度），之后可拖动红色区域两端调整">排除一段</button>
-          <button class="btn sm ghost" disabled=${whole && !skip.length} onClick=${() => set({ start: 0, end: dur, skip: [] })}>重置为整集</button>
+          <button class="btn sm" disabled=${whole && !skip.length} onClick=${() => set({ start: 0, end: dur, skip: [] })}>重置为整集</button>
         </div>
         ${songs.length > 0 && html`<div class="row hint">视频章节：${songs.map((c) => html`<button class="btn sm" onClick=${() => addSkip(c.start, c.end)}>排除「${c.title}」${clock(c.start)}</button>`)}</div>`}
         <div class="hint">在下方时间条上移动鼠标可预览画面，拖动两端的白色手柄选择范围。排除的段落（红色）不识别、不配音，保留原声。</div>
@@ -109,8 +110,8 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
     </div>
     <div class="clip-ticks">${Array.from({ length: 7 }, (_, i) => html`<span style=${{ left: pct((i * dur) / 6) }}>${clock((i * dur) / 6)}</span>`)}</div>
     ${skip.length > 0 && html`<div class="chips">${skip.map(([a, b], i) => html`<span class="pill bad">排除 ${clock(a)}–${clock(b)}
-      <a href="#" aria-label="试听" title="试听" onClick=${(e) => { e.preventDefault(); setCur(a); listen(a); }}><${Icon} name="play" size="meta"/></a>
-      <a href="#" onClick=${(e) => { e.preventDefault(); set({ skip: skip.filter((_, j) => j !== i) }); }}>✕</a></span>`)}</div>`}
+      <${IconButton} icon="play" class="xs" size="tag" label="试听" onClick=${() => { setCur(a); listen(a); }}/>
+      <${IconButton} icon="close" class="xs" size="tag" label="取消排除此段" onClick=${() => set({ skip: skip.filter((_, j) => j !== i) })}/></span>`)}</div>`}
   </div>`;
 }
 

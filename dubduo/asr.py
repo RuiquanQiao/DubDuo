@@ -140,12 +140,18 @@ def _load_whisper(model_id):
 _REPEAT = re.compile(r"(.{2,}?)\1{3,}")
 
 
-MULTI = "openai/whisper-large-v3-turbo"  # MIT, ~100 languages, ~1.6 GB VRAM in fp16
+MULTI = "openai/whisper-large-v3-turbo"  # MIT, ~100 languages, ~1.6 GB VRAM in fp16; large-v3 can be chosen instead (设置 › 模型)
 JA_MODEL = "litagin/anime-whisper"
 
 
+def multi():
+    """The model for every language but Japanese, as chosen in the settings."""
+    from . import settings
+    return settings.load()["asr"].get("multi") or MULTI
+
+
 def model_for(lang, ja_model=JA_MODEL):
-    return (ja_model or JA_MODEL) if lang == "ja" else MULTI
+    return (ja_model or JA_MODEL) if lang == "ja" else multi()
 
 
 def on_model(what, model_id, clips, lang, batch=8, progress=None):
@@ -200,7 +206,7 @@ def detect(vocals, spans, n=24):
     pick = sorted(spans, key=lambda x: x[0] - x[1])[:n]
     if not pick:
         return "ja", 0.0
-    votes = Counter(run("detect", MULTI, _clips(vocals, pick), ""))
+    votes = Counter(run("detect", multi(), _clips(vocals, pick), ""))
     lang, k = votes.most_common(1)[0]
     return lang, k / sum(votes.values())
 

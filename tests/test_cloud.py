@@ -72,6 +72,38 @@ check(eta._key("voice") == "voice@cloud2" and eta._key("script") == "script@clou
 settings.save({"compute": {"where": "local"}})
 check(not cloud.on() and eta._key("voice") == "voice", "back to this computer")
 
+# ---- the account, chosen and limited in the settings
+def toml(**who):
+    cloud.TOKEN_FILE.write_text("".join(f'[{n}]\ntoken_id = "ak-{n}"\ntoken_secret = "as-{n}"\n' + ("active = true\n" if a else "") for n, a in who.items()), encoding="utf-8")
+
+
+toml(one=False, two=True)
+check(cloud._token()[2] == "two", "without a choice, the account Modal's own command line uses")
+cloud.choose("one")
+check(cloud._token()[2] == "one" and settings.load()["compute"]["where"] == "local", "another account of this computer can be chosen, the place stays")
+settings.save({"compute": {"where": "local"}})
+check(cloud._token()[2] == "one", "and is still chosen after another setting is saved")
+cloud.choose("")
+check(cloud._token() is None and len(cloud._profiles()) == 2, "signing out leaves Modal's own file as it is")
+check("重新添加" in refused(lambda: cloud.choose("three")), "an account that is not there is refused")
+check("格式" in refused(lambda: cloud.add_token("x", "y")) and len(cloud._profiles()) == 2, "something that is no token is not kept")
+cloud._keep("ak-new", "as-new", "new")
+import tomllib  # noqa: E402
+kept = tomllib.loads(cloud.TOKEN_FILE.read_text(encoding="utf-8"))
+check(cloud._token()[2] == "new" and kept["two"].get("active") and not kept["new"].get("active"), "a new account is used here; the command line keeps its own")
+real_account = cloud._account
+cloud._account = lambda fresh=False: {"used": 12.0}
+settings.save({"compute": {"limit": 10}})
+check("上限" in refused(cloud.within_limit), "no work is sent once the month's limit is reached")
+settings.save({"compute": {"limit": 0}})
+check(refused(cloud.within_limit) == "", "0: no limit")
+settings.save({"compute": {"limit": 30, "account": ""}})
+cloud._account = real_account
+cloud.TOKEN_FILE.unlink()
+settings.save({"asr": {"multi": "openai/whisper-large-v3"}})
+check(asr.model_for("en") == "openai/whisper-large-v3" and asr.model_for("ja") == asr.JA_MODEL, "the recognition model of the other languages is the chosen one")
+settings.save({"asr": {"multi": asr.MULTI}})
+
 # ---- voice models
 check(isinstance(tts.engine(settings.QWEN, "en") if tts.model.__name__ and setattr(tts, "model", lambda m: None) is None else None, tts.LocalQwen), "Qwen3-TTS runs on this computer")
 check("仅可在云端运行" in refused(lambda: tts.engine(INDEX, "en")), "a cloud-only model on this computer is refused with what to do, not quietly sent away")

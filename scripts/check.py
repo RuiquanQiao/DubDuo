@@ -95,6 +95,7 @@ def check_units():
                        ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
                        ("test_analysis.py", "cloud mode measures on this computer, or a soundtrack separated in pieces is not whole"),
                        ("test_models_folder.py", "the models are lost, or downloaded again, when they leave .cache"),
+                       ("test_series.py", "deleting a project: exported videos are lost, a working episode is deleted, or splitting deletes something"),
                        ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
     for f in (ROOT / "tests").glob("test_*.py"):  # test_control once wrote made-up tasks into the user's own usage record
         text = f.read_text(encoding="utf-8")
@@ -142,6 +143,16 @@ def check_copy():
                 if hit:
                     line = src.count("\n", 0, m.start()) + 1
                     fail(f"{rel}:{line}", f"{why}: …{s[max(0, hit.start() - 12):hit.end() + 12]}…")
+
+
+def check_actions():
+    """An action looks like a button: bordered, or an icon with its name in a tooltip, or an entry of a ⋯ menu; never a bare
+    coloured word (docs/ui-guidelines.md §控件). Links are for places: a web page, or a project in the top bar."""
+    say("1b'  text buttons")
+    for f in sorted((ROOT / "web").glob("*.js")):
+        for n, x in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r'<a href="#"[^>]*onClick', x) or re.search(r'class=.{0,12}btn[^>]{0,20}\bghost\b', x):
+                fail(f"web/{f.name}:{n}", "a text button: use a bordered button, an IconButton or a MoreButton menu")
 
 
 # ---------------------------------------------------------------- 1c. css
@@ -350,7 +361,42 @@ def ui_lane(base, fx, jobs):
 
     def home(b):
         b.goto(base + "/")
-        b.until("document.querySelectorAll('.card').length > 3")
+        b.until("document.querySelectorAll('.card.project').length > 0")
+
+    def project(b):  # one project and its episodes
+        b.goto(f"{base}/#s/{fx['series']}")
+        b.until("document.querySelectorAll('[data-episode]').length > 3")
+
+    def home_cards(b):  # 2026-12-30: a project looked like a heading the program had put there: it is a card with a menu of its own
+        home(b)
+        b.until("[...document.querySelectorAll('.card.project .cover img')].some((e) => e.complete && e.naturalWidth)", 15)
+        for want in ("排队中", "47%"):  # what is at work is seen without opening the project
+            if want not in b.js("document.querySelector('.home').innerText"):
+                raise AssertionError(f"home page lacks 「{want}」")
+        b.js("document.querySelector('.card.project').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 300, clientY: 200}))")
+        b.until("document.querySelector('.menu-root')")
+        text = b.js("document.querySelector('.menu-root').innerText")
+        for want in ("打开", "添加一集", "重命名", "项目设置", "删除项目"):
+            if want not in text:
+                raise AssertionError(f"a project's menu lacks 「{want}」")
+        b.shot(str(SHOTS / f"{b.js('innerWidth')}x{b.js('innerHeight')}_home_menu_open.png"))
+        b.js("dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+        b.until("!document.querySelector('.menu-root')")
+        b.js("document.querySelector('.card.project .more-btn').click()")  # the same menu, without opening the project
+        b.until("document.querySelector('.menu-root')")
+        if b.js("location.hash"):
+            raise AssertionError("the ⋯ of a project opens the project")
+        b.js("dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+        b.wait(0.3)
+
+    def home_all(b):  # the projects with their episodes below them, as before 2026-12-30
+        home(b)
+        b.js("document.querySelectorAll('.home-head [role=radio]')[1].click()")
+        try:
+            b.until("document.querySelectorAll('.series [data-episode]').length > 3")
+            b.wait(0.3)
+        finally:
+            b.js("localStorage.removeItem('homeView')")
 
     def entry(b, title, ok=None, forbid=()):
         """A button and the window it opens must speak of the same thing (docs/ui-guidelines.md §2.9):
@@ -382,20 +428,20 @@ def ui_lane(base, fx, jobs):
         entry(b, "新建项目", "创建项目", forbid=("视频", "集数", "字幕", "配音", "敬称", "背景说明", "用途"))
 
     def add_episode(b):
-        home(b)
+        project(b)
         b.js(click("添加一集", ".card.new"))
         pick_video(b)
         entry(b, "添加一集", "添加", forbid=("新建项目", "创建项目", "项目名称", "所属"))
 
     def series_panel(b):
-        home(b)
+        project(b)
         b.js(click("项目设置"))
         b.until("document.querySelector('.modal')")
         b.wait(0.5)
         entry(b, "项目设置")
 
     def episode_menu(b):  # right-click on the last card, near the window's edge: the menu stays inside the window
-        home(b)
+        project(b)
         b.js("[...document.querySelectorAll('.card:not(.new)')].filter(c => !c.querySelector('.card-job')).pop().scrollIntoView({block: 'end'})")
         b.wait(0.3)  # the scroll event has fired (it would close an open menu)
         b.js("(() => { const c = [...document.querySelectorAll('.card:not(.new)')].filter(c => !c.querySelector('.card-job')).pop(); const r = c.getBoundingClientRect(); c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, "
@@ -414,7 +460,7 @@ def ui_lane(base, fx, jobs):
                 raise AssertionError(f"episode menu lacks 「{want}」")
 
     def rename_episode(b):
-        home(b)
+        project(b)
         b.js("document.querySelector('.card:not(.new)').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 200, clientY: 200}))")
         b.until("document.querySelector('.menu-root')")
         b.js(click("重命名", ".menu-item > button"))
@@ -475,7 +521,46 @@ def ui_lane(base, fx, jobs):
             finally:
                 req(base, "PUT", "/api/settings", back)
         return f
-    models_cloud = models_with({"compute": {"where": "cloud"}}, {"compute": {"where": "local"}}, {"Gemma 4 31B": True, "使用此电脑上 Ollama": False, "API Key": True, "接口地址": False, "Fish Audio Drama 3": True, "所需显存": False, "连接账户": True})
+    def settings_account(b):  # an account at work: changed, signed out and limited here (2026-12-30: it looked wired into the program)
+        req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}})
+        answer = {"connected": True, "workspace": "studio-one", "accounts": ["studio-one", "studio-two"], "env": False, "ok": True, "error": "",
+                  "used": 12.4, "limit": 30, "flow": {"state": "idle", "url": "", "code": "", "error": ""}, "deploy": {"state": "ready"}}
+        try:
+            home(b)
+            b.js(f"window.__fetch = window.fetch; window.fetch = (u, o) => u.startsWith('/api/cloud') ? Promise.resolve(new Response(JSON.stringify({json.dumps(answer)}), {{status: 200}})) : window.__fetch(u, o)")
+            b.js("document.querySelector('.settings-btn').click()")
+            b.until("document.querySelector('[data-settings-page=models]')")
+            b.js("document.querySelector('[data-settings-page=models]').click()")
+            b.until("document.querySelector('.modal').innerText.includes('studio-one')")
+            text = b.js("document.querySelector('.modal').innerText")
+            for want in ("已连接", "添加账户", "每月用量上限", "Modal 控制台", "$12.40 / $30"):
+                if want not in text:
+                    raise AssertionError(f"the account section lacks 「{want}」")
+            b.js("[...document.querySelectorAll('.modal .select')].find((e) => e.innerText.includes('studio-one')).click()")
+            b.until("document.querySelector('.select-list')")
+            if "断开连接" not in b.js("document.querySelector('.select-list').innerText") or "studio-two" not in b.js("document.querySelector('.select-list').innerText"):
+                raise AssertionError("no way to change the account or to sign out")
+            b.shot(str(SHOTS / f"{b.js('innerWidth')}x{b.js('innerHeight')}_account_open.png"))
+            b.js("[...document.querySelectorAll('.modal .select')].find((e) => e.innerText.includes('studio-one')).click()")
+        finally:
+            req(base, "PUT", "/api/settings", {"compute": {"where": "local"}})
+
+    def settings_token(b):  # a new account by its token: a form on the page; a wrong token is refused with the reason and not kept
+        req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}})
+        try:
+            settings("models", "document.querySelector('.modal').innerText.includes('使用令牌')")(b)
+            b.js(click("使用令牌", ".modal .btn"))
+            b.until("document.querySelector('.token-form')")
+            b.js("document.querySelectorAll('.token-form input').forEach((e, i) => { e.value = ['x', 'y'][i]; e.dispatchEvent(new Event('input', {bubbles: true})); })")
+            b.wait(0.2)
+            b.js("document.querySelector('.token-form .btn').click()")
+            b.until("document.body.innerText.includes('令牌格式不正确')")
+            b.errors = [e for e in b.errors if not (e[0] == "http-400" and e[1].endswith("/api/cloud/account"))]  # the refusal asked for
+            b.js("document.querySelector('.token-form').scrollIntoView({block: 'center'})")
+        finally:
+            req(base, "PUT", "/api/settings", {"compute": {"where": "local"}})
+
+    models_cloud = models_with({"compute": {"where": "cloud"}}, {"compute": {"where": "local"}}, {"Gemma 4 31B": True, "使用此电脑上 Ollama": False, "API Key": True, "接口地址": False, "Fish Audio Drama 3": True, "所需显存": False, "浏览器登录": True, "使用令牌": True, "每月用量上限": True, "其他语言识别模型": True, "分离精度": True})
     models_local = models_with({"compute": {"where": "local"}}, {}, {"使用此电脑上 Ollama": True, "Gemma 4 31B": False, "还可选用 IndexTTS-2.5、Fish Audio Drama 3": True, "语速偏慢": False, "所需显存": True, "连接账户": False})
     models_api = models_with({"llm": {"via": "api", "provider": "deepseek"}}, {"llm": {"via": "auto", "provider": "ollama"}}, {"接口地址": True, "DeepSeek": True})
 
@@ -520,6 +605,37 @@ def ui_lane(base, fx, jobs):
         b.js("document.querySelector('video').pause(); document.querySelector('video').currentTime = 0")
         b.wait(0.4)
 
+    def editor_seek(b):  # one progress control: the whole episode above the timeline jumps, and the timeline below follows
+        editor("long_names_s1")(b)
+        if b.js("!!document.querySelector('.transport .seek')"):
+            raise AssertionError("a second progress bar under the picture")
+        b.js("(() => { const e = document.querySelector('.tl-whole'), r = e.getBoundingClientRect(); e.setPointerCapture = () => {}; "
+             "e.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerId: 1, clientX: r.left + r.width / 2, clientY: r.top + 8})); })()")
+        b.wait(0.6)
+        at, total, left = b.js("[+document.querySelector('.tl-whole').getAttribute('aria-valuenow'), +document.querySelector('.tl-whole').getAttribute('aria-valuemax'), document.querySelector('.tl-scroll').scrollLeft]")
+        if abs(at / total - 0.5) > 0.02 or left < 100:
+            raise AssertionError(f"a click in the middle went to {at:.0f} of {total:.0f} s, the timeline to {left:.0f} px")
+
+    def editor_folded(b):  # 收起台词: only their bar stays, the picture takes the room
+        editor("long_names_s1")(b)
+        h = "document.querySelector('.player').getBoundingClientRect().height"
+        before = b.js(h)
+        b.js("document.querySelector('.listbar .icon-btn').click()")
+        b.wait(0.3)
+        try:
+            if b.js(h) < before + 60 or b.js("!!document.querySelector('.list')"):
+                raise AssertionError(f"folding the lines leaves the picture at {b.js(h):.0f} px (before: {before:.0f})")
+        finally:
+            b.shot(str(SHOTS / f"{b.js('innerWidth')}x{b.js('innerHeight')}_editor_folded_open.png"))
+            b.js("document.querySelector('.listbar .icon-btn').click()")
+
+    def editor_split(b):  # 编辑页布局：并排, the default until 2026-12-30
+        req(base, "PUT", "/api/settings", {"editor_layout": "split"})
+        try:
+            editor_line(0)(b)
+        finally:
+            req(base, "PUT", "/api/settings", {"editor_layout": "stack"})
+
     def editor_picture(b):  # 编辑页布局：画面优先
         req(base, "PUT", "/api/settings", {"editor_layout": "picture"})
         try:
@@ -527,7 +643,7 @@ def ui_lane(base, fx, jobs):
             if b.js("document.querySelector('.player').getBoundingClientRect().width / innerWidth") < 0.5:
                 raise AssertionError("画面优先, but the picture has less than half of the window")
         finally:
-            req(base, "PUT", "/api/settings", {"editor_layout": "split"})
+            req(base, "PUT", "/api/settings", {"editor_layout": "stack"})
 
     def editor(p):
         def f(b):
@@ -566,12 +682,12 @@ def ui_lane(base, fx, jobs):
         if shown != new or saved != new:
             raise AssertionError(f"inspector kept stale text: field shows {shown!r}, saved {saved!r}, expected {new!r}")
 
-    def home_jobs(b):
-        home(b)
+    def project_jobs(b):
+        project(b)
         text = b.js("document.querySelector('.home').innerText")
-        for want in ("排队中", "47%", "剩余约"):
+        for want in ("47%", "剩余约"):
             if want not in text:
-                raise AssertionError(f"home page lacks 「{want}」 for episodes being processed")
+                raise AssertionError(f"project page lacks 「{want}」 for episodes being processed")
 
     def editor_line(n):
         def f(b):
@@ -622,7 +738,9 @@ def ui_lane(base, fx, jobs):
 
     def ask_dialog(b):  # 删除 on a line asks in a DubDuo window whose button names the action
         editor_line(0)(b)
-        b.js("[...document.querySelectorAll('.inspector .btn')].find(e => e.textContent.trim() === '删除').click()")
+        b.js("document.querySelector('.inspector .more-btn').click()")
+        b.until("document.querySelector('.menu-root')")
+        b.js(click("删除", ".menu-item > button"))
         b.until("document.querySelector('.ask-scrim')")
         b.wait(0.3)
         btns = b.js("[...document.querySelectorAll('.ask footer .btn')].map((e) => e.innerText.trim())")
@@ -667,13 +785,13 @@ def ui_lane(base, fx, jobs):
         home(b)
         b.js("dispatchEvent(new KeyboardEvent('keydown', {code: 'Space', key: ' ', altKey: true}))")
         b.until("document.querySelector('.win-menu')")
-    views = {"home": home_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
+    views = {"home": home_cards, "home_all": home_all, "project": project_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
              "episode_menu": episode_menu, "rename_episode": rename_episode,
-             "settings_look": settings("look"), "settings_cloud": settings_cloud, "settings_place": settings_place, "settings_models": models_local, "settings_models_api": models_api, "settings_models_cloud": models_cloud,
+             "settings_look": settings("look"), "settings_cloud": settings_cloud, "settings_place": settings_place, "settings_models": models_local, "settings_models_api": models_api, "settings_models_cloud": models_cloud, "settings_token": settings_token, "settings_account": settings_account,
              "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
-             "settings_usage": settings("usage", "document.querySelectorAll('.use-table').length === 2"), "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
+             "settings_usage": settings("usage", "document.querySelectorAll('.use-table').length === 2"), "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor_split": editor_split, "editor_seek": editor_seek, "editor_folded": editor_folded, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
@@ -870,6 +988,7 @@ def main():
     if not quick and "--no-units" not in sys.argv and "--syntax" not in sys.argv:
         check_units()
     check_copy()
+    check_actions()
     check_css()
     if "--syntax" in sys.argv:
         return finish(t0)
