@@ -9,9 +9,11 @@ Full PyInstaller builds take minutes (torch is huge). Most commits only touch ou
 Anything else (requirements, spec, launcher) triggers a full rebuild. It is built beside the program (dist/new/DubDuo) and
 put in its place when DubDuo is closed: replacing the files of a running program would break it (it loads parts of itself
 as it goes). A small process waits for that; the next commit does it too.
+The same goes for an update that is held back (see held): a small process without a window waits and then does it.
 
 Usage: python scripts/sync_exe.py [--full]
 """
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +27,8 @@ STAMP = DIST / ".built_from"
 NEW = ROOT / "dist" / "new" / "DubDuo"   # a finished full build that waits for the program to be closed
 READY = NEW / ".built_from"               # written last: the build is complete
 LOG = ROOT / ".cache" / "build_exe.log"
+WAITING = ROOT / ".cache" / "sync_waiting"  # locked by the one process that waits for a held update
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0  # a console that flashes up would push a full-screen program aside
 FULL_TRIGGERS = ("DubDuo.spec", "launcher.py", "requirements.txt", "scripts/build_exe.bat")
 
 
@@ -112,17 +116,58 @@ def fast_sync(internal=INTERNAL):
 
 def held():
     """Not now: a command of the developer's own says so (git config dubduo.hold-sync "<command>"; exit code other than 0),
-    for example while a full-screen program must not be disturbed. The next run catches up."""
+    for example while a full-screen program must not be disturbed. A waiting process catches up (catch_up)."""
     cmd = git("config", "--get", "dubduo.hold-sync")
-    return bool(cmd) and subprocess.run(cmd, shell=True, capture_output=True).returncode != 0
+    return bool(cmd) and subprocess.run(cmd, shell=True, capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).returncode != 0
+
+
+def only_one():
+    """Take the place of the process that waits. None: another one has it. The lock goes with the process, however it ends."""
+    import msvcrt
+    WAITING.parent.mkdir(exist_ok=True)
+    f = os.open(WAITING, os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(f, msvcrt.LK_NBLCK, 1)
+        return f
+    except OSError:
+        os.close(f)
+        return None
+
+
+def catch_up(update, every=60, sure=2):
+    """Wait until the update is no longer held back, then do it. `sure` free answers in a row: a full-screen program is
+    briefly not full-screen while it starts, or between two rounds."""
+    lock = only_one()
+    if lock is None:
+        return False
+    free = 0
+    while free < sure:
+        time.sleep(every)
+        free = 0 if held() else free + 1
+    os.close(lock)  # a commit made while this one updates may leave a new one waiting
+    update()
+    return True
+
+
+def later(arg):
+    """Run this script again on its own: no window, its own group."""
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), arg], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=NO_WINDOW | 0x00000200 if NO_WINDOW else 0)
 
 
 def main():
     if "--wait" in sys.argv:
         return wait_and_install()
+    if "--catch-up" in sys.argv:
+        return catch_up(sync)
     if held():
-        print("[DubDuo] exe NOT updated: held back by dubduo.hold-sync; the next commit or `python scripts/sync_exe.py` does it")
+        later("--catch-up")
+        print("[DubDuo] exe not updated yet: held back by dubduo.hold-sync. It is updated on its own as soon as that ends")
         return
+    sync()
+
+
+def sync():
     install()  # a build left waiting by an earlier commit
     head = git("rev-parse", "HEAD")
     at = READY if READY.exists() else STAMP
@@ -139,8 +184,7 @@ def main():
         (at.parent / "_internal" / "dubduo" / "_build.txt").write_text(git("rev-parse", "--short", "HEAD"), encoding="utf-8")
         at.write_text(head)
     if not install():
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--wait"], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, creationflags=0x08000000 | 0x00000200 if sys.platform == "win32" else 0)  # no window, its own group
+        later("--wait")
         print("[DubDuo] DubDuo is open: the new build takes its place as soon as it is closed")
 
 

@@ -65,5 +65,17 @@ for code, want in ((1, True), (0, False)):
     check(s.held() is want, f"the developer's own check answers {code}: the update {'waits' if want else 'goes on'}")
 s.git = lambda *a: ""
 check(not s.held(), "without such a check the update goes on")
+# an update that is held back is done on its own once it may be (before, it was left for the next commit)
+s.WAITING = home / "waiting"
+answers, done = iter([True, False, True, False, False]), []
+s.held = lambda: next(answers)
+check(s.catch_up(lambda: done.append(next(answers, "end")), every=0) and done == ["end"], "held back: it waits, is sure that it is over, then updates once")
+lock = s.only_one()
+check(lock is not None and not s.catch_up(lambda: done.append("twice"), every=0) and len(done) == 1, "only one process waits, however many commits")
+s.os.close(lock)
+started = []
+s.held, s.later, s.sync, sys.argv = lambda: True, started.append, lambda: done.append("now"), ["sync_exe.py"]
+s.main()
+check(started == ["--catch-up"] and len(done) == 1, "a commit made meanwhile updates nothing and leaves a process waiting")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
