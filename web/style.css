@@ -159,6 +159,7 @@ textarea { resize: vertical; width: 100%; line-height: 1.45; height: auto; min-h
 textarea::-webkit-resizer { background: linear-gradient(135deg, transparent 50%, var(--line-strong) 50%, var(--line-strong) 58%, transparent 58%, transparent 72%, var(--line-strong) 72%, var(--line-strong) 80%, transparent 80%); }
 textarea.autogrow { field-sizing: content; resize: none; }
 label.field { display: flex; flex-direction: column; gap: 5px; color: var(--dim); font-size: var(--fs-small); min-width: 0; max-width: 100%; white-space: nowrap; }
+.row > label.field { align-self: flex-start; } /* beside a taller field: the names stay on one line */
 label.field > * { color: var(--text); font-size: var(--fs-body); white-space: normal; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } /* wrap instead of spilling out of the box */
 .col { display: flex; flex-direction: column; gap: 8px; }
