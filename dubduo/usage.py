@@ -12,7 +12,7 @@ import time
 from . import paths
 
 FILE = paths.WORKSPACE / "usage.jsonl"
-PRICE = {"L4": 0.80, "H100": 3.95}   # US dollars per hour, modal.com/pricing 2026-12
+PRICE = {"L4": 0.74, "L40S": 1.99, "RTX-PRO-6000": 3.39, "H100": 4.29, "CPU": 0.45}   # US dollars per hour, modal.com/pricing 2026-12-30
 STEP = {"separate": "prepare", "whisper": "transcribe"}   # the work a card does (cloud_app.GPU) → its step; the rest is voice
 _lock = threading.Lock()
 _paid = {}   # machine → until when it has been charged to a task
@@ -39,12 +39,12 @@ class Meter:
             if end + idle <= until:
                 return
             _paid[machine] = end + idle
-        with self.lock:
-            k = (work, gpu)
+        with self.lock:  # the language model and the measurements serve several steps: their time goes to the one that asked
+            k = (STEP.get(work, "voice") if work not in ("llm", "tools", "speech") else self.step(), gpu)
             self.cards[k] = self.cards.get(k, 0.0) + end + idle - until
 
     def record(self, status):
-        cloud = [{"step": STEP.get(w, "voice"), "gpu": g, "seconds": round(sec), "usd": round(sec / 3600 * PRICE[g], 4)} for (w, g), sec in self.cards.items()]
+        cloud = [{"step": w, "gpu": g, "seconds": round(sec), "usd": round(sec / 3600 * PRICE[g], 4)} for (w, g), sec in self.cards.items()]
         llm = [{"step": s, "model": m, "prompt": r[0], "completion": r[1], "calls": r[2]} for (s, m), r in self.llm.items()]
         return {"at": round(self.at), "seconds": round(time.time() - self.at), "kind": self.kind, "pid": self.pid, "status": status, "llm": llm, "cloud": cloud}
 

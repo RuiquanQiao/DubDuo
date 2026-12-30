@@ -21,7 +21,7 @@ The interface is in Chinese for now.
 - **Keeps music and effects.** Dialogue is separated from the soundtrack, and only the dialogue is replaced.
 - **Uses subtitles when there are any.** Embedded, separate, or burned into the picture.
 - **Exports** MKV with both sound tracks and selectable subtitles, or MP4 with burned-in bilingual subtitles.
-- **Runs here or in your own cloud account.** Each heavy step can run on your graphics card or in your own [Modal](https://modal.com) account. Tokens, graphics-card time and estimated cost of every task are recorded.
+- **Runs here or in your own cloud account.** One switch runs every model, translation included, on your graphics card or in your own [Modal](https://modal.com) account. The cloud needs neither Ollama nor an API key. Tokens, graphics-card time and estimated cost of every task are recorded.
 - **Eight looks**, light and dark.
 
 | | |
@@ -59,7 +59,7 @@ Without the interface: `python -m dubduo dub "video.mkv" --format mkv`
 | Separating dialogue from music | BS-RoFormer (audio-separator) | MIT |
 | Japanese speech recognition | [litagin/anime-whisper](https://huggingface.co/litagin/anime-whisper) | MIT |
 | Speaker voiceprints | WeSpeaker ResNet293 | CC-BY-4.0 |
-| Script reading, translation | any OpenAI-compatible model: Ollama, DeepSeek, OpenAI, OpenRouter … | — |
+| Script reading, translation | Gemma 4 31B in the cloud; any OpenAI-compatible model: Ollama, DeepSeek, OpenAI, OpenRouter … | — |
 | Voices | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) 1.7B or 0.6B | Apache-2.0 |
 | Voices, cloud only | IndexTTS-2.5, Fish Audio Drama 3 | their own licences, see [voice-models.md](docs/voice-models.md) |
 | Listening back | Whisper small.en | MIT |

@@ -1,8 +1,9 @@
-"""The part of DubDuo that runs on Modal (设置 › 处理位置 › 云端): the three jobs that load the graphics card.
+"""The part of DubDuo that runs on Modal (设置 › 处理位置 › 云端): everything that loads a graphics card.
 
 - Separate   voices out of the soundtrack          the same code as on this computer (separate.py)
 - Whisper    speech recognition and listening back  the same code (asr.py)
-- Qwen / Index / Drama   one voice model each       one line per call; several containers run side by side
+- tools      the small measurements                the same code (analysis.py)
+- Qwen / Index / Drama   one voice model each       one line per call; several run side by side
 
 Deployed into the user's own Modal account by cloud.py; nothing here is shared with anyone. At the top only modal and
 the standard library: this file is imported on this computer (to deploy) and in every container, and the voice models'
@@ -13,14 +14,15 @@ without use) and every line names the hash, so a whole episode does not send the
 """
 import os
 import time
-import uuid
 
 import modal
 
-BORN, MACHINE = time.time(), os.environ.get("MODAL_TASK_ID") or uuid.uuid4().hex   # of this container
+from .cloud_machine import _metered, _metered_each, _once, _ready, awake
+
 NAME = "dubduo"
 IDLE = 120          # seconds a container waits for more work before it stops
-GPU = {"separate": "L4", "whisper": "L4", "qwen": "L4", "index": "L4", "drama": "H100"}
+SHORT = 5           # the same for the separation: an episode needs its machines once
+GPU = {"separate": "L4", "whisper": "L4", "qwen": "L40S", "index": "L4", "drama": "H100", "llm": "H100", "speech": "L4", "tools": "CPU"}
 
 app = modal.App(NAME)
 models_volume = modal.Volume.from_name("dubduo-hf-cache", create_if_missing=True)
@@ -37,6 +39,7 @@ base_image = (
     .pip_install("qwen-tts==0.1.1", "transformers==4.57.3", "accelerate==1.12.0", "audio-separator[gpu]==0.47.0", "librosa", "soundfile", "audioread")
     .env(ENV)
 )
+tools_image = base_image.pip_install("audioseal==0.2.0", "rapidocr==3.10.0", "opencv-python-headless").env({"NUMBA_CACHE_DIR": "/cache/numba"})  # librosa is compiled once, not by every machine
 # the two images below are the ones of the listening test (docs/voice-models.md): same steps, so Modal does not build them again
 index_image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -61,39 +64,6 @@ fetch_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggin
 
 class VoiceGone(Exception):
     """The reference audio under this hash has expired: send it again."""
-
-
-def _metered(work):
-    """The result and (machine, when it started, when this call ended), from which usage.py works out the cost: the caller
-    cannot tell the minutes it waited for a free machine, which cost nothing, from the ones that are paid."""
-    import functools
-
-    @functools.wraps(work)
-    def run(*args, **kwargs):
-        out = work(*args, **kwargs)
-        return out, (MACHINE, BORN, time.time())
-    return run
-
-
-def _once(load):
-    """A model that does not start fails the lines that wait for it. Left to Modal, a container that fails while starting is
-    started again and again, each time on a paid graphics card, while the caller waits (2026-12-06 and 12-30)."""
-    import functools
-
-    @functools.wraps(load)
-    def run(self):
-        self.broken = ""
-        try:
-            load(self)
-        except Exception as e:  # noqa: BLE001
-            self.broken = f"{type(e).__name__}: {e}"[-1500:]
-            print("model did not start:", self.broken)
-    return run
-
-
-def _ready(self):
-    if self.broken:
-        raise RuntimeError("model did not start: " + self.broken)
 
 
 def _voice(key, seen):
@@ -125,10 +95,10 @@ def _flac(x, sr):
 
 # ---------------------------------------------------------------- voices out of the soundtrack
 
-@app.function(image=base_image, gpu=GPU["separate"], volumes={"/cache": models_volume}, timeout=3600, scaledown_window=IDLE)
+@app.function(image=base_image, gpu=GPU["separate"], volumes={"/cache": models_volume}, timeout=3600, scaledown_window=SHORT, max_containers=6)
 @_metered
 def separate(audio: bytes, model: str, overlap: int) -> dict:
-    """The original soundtrack (FLAC) → {"vocals.flac": bytes, "bgm.peaks50.json": bytes}."""
+    """A piece of the soundtrack (FLAC) → {"vocals.flac": bytes}. Cut and joined by cloud.separate."""
     import tempfile
     from pathlib import Path
 
@@ -137,7 +107,7 @@ def separate(audio: bytes, model: str, overlap: int) -> dict:
         d = Path(t)
         (d / "audio.flac").write_bytes(audio)
         sep.run(d / "audio.flac", d, model, overlap, log=print)
-        out = {n: (d / n).read_bytes() for n in ("vocals.flac", "bgm.peaks50.json")}
+        out = {"vocals.flac": (d / "vocals.flac").read_bytes()}
     models_volume.commit()
     return out
 
@@ -154,12 +124,62 @@ def whisper(what: str, model: str, clips: list, lang: str) -> list:
     return out
 
 
+# ---------------------------------------------------------------- the small measurements (analysis.py)
+
+def _measure(what, clips, sr):
+    from dubduo import analysis
+    out = analysis.here(what, [_array(c)[0] if sr else c for c in clips], sr)
+    models_volume.commit()
+    return out
+
+
+# Loading the libraries takes a machine 15 seconds: it is stored as it is afterwards (memory snapshot) and started from there.
+@app.cls(image=tools_image, cpu=8, memory=8192, volumes={"/cache": models_volume}, timeout=1800, scaledown_window=60, max_containers=6, enable_memory_snapshot=True)
+@modal.concurrent(max_inputs=4)
+class Tools:
+    @modal.enter(snap=True)
+    @_once
+    def load(self):
+        import numpy as np
+
+        from dubduo import analysis
+        x = np.sin(np.arange(32000) / 12, dtype=np.float32) * 0.2
+        for what in ("take", "emotion"):
+            analysis.here(what, [x], 16000)
+        models_volume.commit()
+
+    @modal.enter(snap=False)
+    def wake(self):
+        awake()
+
+    @modal.method()
+    @_metered
+    def measure(self, what: str, clips: list, sr: int) -> list:
+        _ready(self)
+        return _measure(what, clips, sr)
+
+
+@app.function(image=tools_image, volumes={"/cache": models_volume}, timeout=3600)
+def fetch_small() -> None:
+    from dubduo import dialogue
+    dialogue._download(None)
+    models_volume.commit()
+
+
+@app.function(image=tools_image, gpu=GPU["speech"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=60, max_containers=4)
+@_metered
+def tools_gpu(what: str, clips: list, sr: int) -> list:
+    return _measure(what, clips, sr)
+
+
 # ---------------------------------------------------------------- voice models. speak(line) → FLAC
 # line: {"text", "lang", "voice": hash of the character's reference audio, "voice_text", "act": FLAC of this line's
 #        original performance or None (then a calm reading), "act_context": (FLAC, text) or None, "act_text",
 #        "direction": "angry, shouting", "max_seconds"}
 
-@app.cls(image=base_image, gpu=GPU["qwen"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=IDLE, max_containers=4)
+# Lines are voiced sixteen at a time. One by one the card mostly waits: 5.7 s a line on an L4, 2.0 s on an L40S; in batches of
+# 16 on the L40S 0.25 s, at an eighth of the price per line (2026-12-30). Modal gathers the calls of a moment into a batch.
+@app.cls(image=base_image, gpu=GPU["qwen"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=IDLE, max_containers=2)
 class Qwen:
     model_id: str = modal.parameter()
 
@@ -172,23 +192,35 @@ class Qwen:
         self.seen, self.timbre = {}, {}
         models_volume.commit()
 
-    @modal.method()
-    @_metered
-    def speak(self, line: dict) -> bytes:
-        _ready(self)
-        import torch
+    def _prompt(self, line):
         key = line["voice"]
         if key not in self.timbre:
             self.timbre[key] = self.tts.create_voice_clone_prompt(ref_audio=_array(_voice(key, self.seen)), x_vector_only_mode=True)
-        prompt = self.timbre[key]
-        if line.get("act"):
-            prompt = self.tts.create_voice_clone_prompt(ref_audio=_array(line["act"]), ref_text=line["act_text"], x_vector_only_mode=False)
-            prompt[0].ref_spk_embedding = self.timbre[key][0].ref_spk_embedding  # the timbre of the character, the performance of the line
-        if line.get("seed") is not None:
-            torch.manual_seed(line["seed"])
-        wavs, sr = self.tts.generate_voice_clone(text=line["text"], language=line["lang"], voice_clone_prompt=prompt,
-                                                 max_new_tokens=int(line["max_seconds"] * 12))
-        return _flac(wavs[0], sr)
+        if not line.get("act"):
+            return self.timbre[key][0]
+        p = self.tts.create_voice_clone_prompt(ref_audio=_array(line["act"]), ref_text=line["act_text"], x_vector_only_mode=False)[0]
+        p.ref_spk_embedding = self.timbre[key][0].ref_spk_embedding  # the timbre of the character, the performance of the line
+        return p
+
+    @modal.batched(max_batch_size=16, wait_ms=150)
+    @_metered_each
+    def speak(self, line: list) -> list:
+        _ready(self)
+        import torch
+        out = [b""] * len(line)   # None: only to be there (cloud.ahead)
+        at = [i for i, x in enumerate(line) if x is not None]
+        # together, except a line with a seed: it must come out the same whoever its neighbours are
+        for part in [[i for i in at if line[i].get("seed") is None]] + [[i] for i in at if line[i].get("seed") is not None]:
+            if not part:
+                continue
+            rows = [line[i] for i in part]
+            if rows[0].get("seed") is not None:
+                torch.manual_seed(rows[0]["seed"])
+            wavs, sr = self.tts.generate_voice_clone(text=[r["text"] for r in rows], language=[r["lang"] for r in rows], voice_clone_prompt=[self._prompt(r) for r in rows],
+                                                     max_new_tokens=int(max(r["max_seconds"] for r in rows) * 12))
+            for i, r, w in zip(part, rows, wavs):
+                out[i] = _flac(w[:int(r["max_seconds"] * sr)], sr)
+        return out
 
 
 INDEX_RUNNER = r'''
@@ -208,7 +240,7 @@ for row in sys.stdin:
 '''
 
 
-@app.cls(image=index_image, gpu=GPU["index"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=IDLE, max_containers=4)
+@app.cls(image=index_image, gpu=GPU["index"], volumes={"/cache": models_volume}, timeout=1800, scaledown_window=IDLE, max_containers=7)
 class Index:
     @modal.enter()
     @_once
@@ -235,6 +267,8 @@ class Index:
     @_metered
     def speak(self, line: dict) -> bytes:
         _ready(self)
+        if line is None:  # only to be there (cloud.ahead)
+            return b""
         import json
         from pathlib import Path
         voice, act, out = Path(f"/tmp/{line['voice']}.flac"), Path("/tmp/act.flac"), Path("/tmp/out.wav")
@@ -290,6 +324,8 @@ class Drama:
     @_metered
     def speak(self, line: dict) -> bytes:
         _ready(self)
+        if line is None:  # only to be there (cloud.ahead)
+            return b""
         import base64
         import json
         import urllib.request

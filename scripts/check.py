@@ -1,7 +1,7 @@
-"""DubDuo self-check. Run before every commit (the pre-commit hook does) and before handing work over.
+"""DubDuo self-check. GitHub runs all of it after every push, the pre-commit hook the fast part.
 
   python scripts/check.py            everything
-  python scripts/check.py --fast     skip the UI audit (syntax + API only)
+  python scripts/check.py --fast     skip the UI audit (syntax, unit tests, API)
   python scripts/check.py --no-units --no-looks --size=1366x768   one part of the screen audit, as GitHub runs it
   python scripts/check.py --keep     keep the fixture and server logs for inspection
   python scripts/check.py --accept   (post-commit hook) record the last full clean run's screenshots as the last commit's
@@ -92,6 +92,7 @@ def check_units():
                        ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a style / text size not applied"),
                        ("test_usage.py", "what a task used: tokens or rented seconds are lost, counted twice or booked on another task"),
                        ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
+                       ("test_analysis.py", "cloud mode measures on this computer, or a soundtrack separated in pieces is not whole"),
                        ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
     for f in (ROOT / "tests").glob("test_*.py"):  # test_control once wrote made-up tasks into the user's own usage record
         text = f.read_text(encoding="utf-8")
@@ -459,6 +460,22 @@ def ui_lane(base, fx, jobs):
         finally:
             req(base, "PUT", "/api/settings", {"compute": {"where": "local"}})
 
+    def models_with(part, back, wants):
+        """设置 › 模型 with other choices made: what it offers must fit them."""
+        def f(b):
+            req(base, "PUT", "/api/settings", part)
+            try:
+                settings("models")(b)
+                text = b.js("document.querySelector('.modal').innerText")
+                for want, there in wants.items():
+                    if (want in text) != there:
+                        raise AssertionError(f"{want!r} {'is missing' if there else 'must not be'} on the page")
+            finally:
+                req(base, "PUT", "/api/settings", back)
+        return f
+    models_cloud = models_with({"compute": {"where": "cloud"}}, {"compute": {"where": "local"}}, {"Gemma 4 31B": True, "使用此电脑上 Ollama": False, "API Key": True, "接口地址": False})
+    models_api = models_with({"llm": {"via": "api", "provider": "deepseek"}}, {"llm": {"via": "auto", "provider": "ollama"}}, {"接口地址": True, "DeepSeek": True})
+
     def fullscreen(b):
         """The player fills the screen, the controls leave while it plays, and leaving gives the page back (2026-12-30)."""
         editor("long_names_s1")(b)
@@ -631,8 +648,8 @@ def ui_lane(base, fx, jobs):
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
              "episode_menu": episode_menu, "rename_episode": rename_episode,
-             "settings_look": settings("look"), "settings_compute": settings("compute"), "settings_cloud": settings_cloud, "settings_voice": settings("voice"), "settings_llm": settings("llm"),
-             "settings_asr": settings("asr"), "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
+             "settings_look": settings("look"), "settings_compute": settings("compute"), "settings_cloud": settings_cloud, "settings_models": settings("models"), "settings_models_api": models_api, "settings_models_cloud": models_cloud,
+             "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
              "settings_usage": settings("usage", "document.querySelectorAll('.use-table').length === 2"), "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
@@ -691,7 +708,7 @@ def ui_lane(base, fx, jobs):
 # ---------------------------------------------------------------- 4a. themes and text sizes (设置 › 外观, 2026-11-10)
 
 LOOK_VIEWS = ["home", "settings_look", "editor_line_full"]   # in every look
-MORE_VIEWS = LOOK_VIEWS + ["window_menu", "settings_voice", "series_panel", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop", "editor_picture"]
+MORE_VIEWS = LOOK_VIEWS + ["window_menu", "settings_models", "series_panel", "editor_whole_episode", "dropdown", "ask_dialog", "color_pop", "editor_picture"]
 STYLES = ["linear", "notion", "github", "things", "pi", "classic", "midnight", "paper"]  # dubduo/themes.py (tests/test_appearance.py keeps them in step with the CSS)
 # (style, mode, size, views): every look at the standard size; the other sizes in two unlike looks
 LOOK_RUNS = [(st, m, "standard", LOOK_VIEWS) for m in ("dark", "light") for st in STYLES] + \

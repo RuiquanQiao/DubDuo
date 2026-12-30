@@ -27,6 +27,15 @@ def _load():
 
 def embed(wav, sr):
     """L2-normalised embedding of a mono float waveform."""
+    return embed_all([wav], sr)[0]
+
+
+def embed_all(wavs, sr, progress=None):
+    from . import analysis
+    return analysis.run("voiceprint", wavs, sr, progress)
+
+
+def measure(wav, sr):
     import librosa
     import torch
     import torchaudio

@@ -21,6 +21,15 @@ FS = 16000
 
 
 def features(wav, sr=SR):
+    return features_all([wav], sr)[0]
+
+
+def features_all(wavs, sr=SR, progress=None):
+    from . import analysis
+    return analysis.run("prosody", wavs, sr, progress)
+
+
+def measure(wav, sr):
     import librosa
     x = np.asarray(wav, dtype=np.float32)
     if sr != FS:
@@ -65,7 +74,7 @@ SCALE = {"pitch": 2.0, "range": 3.0, "bright": 0.25}
 
 def baseline(feats):
     """Average delivery of one character (list of feature dicts) → dict, or None if too few lines."""
-    feats = [f for f in feats if f]
+    feats = [f for f in feats if f and "pitch" in f]  # a line without a voice to measure is kept as {"none": True}
     if len(feats) < 3:
         return None
     return {k: float(np.median([f[k] for f in feats])) for k in KEYS}
@@ -73,7 +82,7 @@ def baseline(feats):
 
 def relative(f, base):
     """Feature deltas of one line against its character's baseline, in 'audible units'."""
-    if not f or not base:
+    if not f or "pitch" not in f or not base:
         return None
     return {k: (f[k] - base[k]) / SCALE[k] for k in KEYS}
 

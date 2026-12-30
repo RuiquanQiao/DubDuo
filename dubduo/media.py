@@ -175,7 +175,7 @@ def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
     hw = nvenc()
     enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"] if hw else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
-    head = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn", "-vf", f"scale=-2:{height},format=yuv420p"]
+    head = ["ffmpeg", "-v", "error", "-y", "-hwaccel", "auto", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn", "-vf", f"scale=-2:{height},format=yuv420p"]
     tail = ["-g", "48", "-movflags", "+faststart"]
     try:
         _run_to(head + enc + tail, dst)
@@ -183,6 +183,22 @@ def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
         if not hw:
             raise
         _run_to(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + tail, dst)
+
+
+def small_copy(src, fps, w, h, duration, part=120):
+    """[bytes] of a silent miniature of the video, one per `part` seconds, for finding heads (mouth.py)."""
+    import tempfile
+    n = max(round(duration / part), 1)
+    enc = ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "30", "-forced-idr", "1"] if nvenc() else ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"]
+    with tempfile.TemporaryDirectory(dir=Path(src).parent) as d:
+        cut = f"expr:gte(t,n_forced*{duration / n:.6f})"
+        head = ["ffmpeg", "-v", "error", "-y", "-hwaccel", "auto", "-i", str(src), "-an", "-vf", f"fps={fps},scale={w}:{h},format=yuv420p"]
+        tail = ["-force_key_frames", cut, "-f", "segment", "-segment_time", f"{duration / n:.6f}", "-reset_timestamps", "1", str(Path(d) / "%03d.mp4")]
+        try:
+            _run(head + enc + tail)
+        except RuntimeError:
+            _run(head + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"] + tail)
+        return [f.read_bytes() for f in sorted(Path(d).glob("*.mp4"))]
 
 
 def extract_audio(src, dst, start=0.0, dur=0.0, stream=0):

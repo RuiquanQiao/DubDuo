@@ -69,8 +69,14 @@ def dub(a):
 
     job = Job(p.id, "auto", None)
     job.status, job.started = "running", time.time()
-    pipeline.stage_all(Project.load(p.id), job)
-    pipeline.stage_render(Project.load(p.id), job, kind=a.format)
+    from . import usage
+    meter, status = usage.begin("auto", p.id, step=lambda: job.steps[job.step][0] if job.steps else "", job=True), "error"
+    try:
+        pipeline.stage_all(Project.load(p.id), job)
+        pipeline.stage_render(Project.load(p.id), job, kind=a.format)
+        status = "done"
+    finally:
+        usage.finish(meter, status)
     print(f"已完成。可在 DubDuo 的项目「{series.load(sid).name}」中打开本集，逐句修改。")
 
 

@@ -29,11 +29,8 @@ MELODIC = (0.72, 1.2)  # steadiness, held notes per second: sounds sung
 def measure(project, vocals, progress=None):
     """Delivery features (incl. steadiness) for lines that lack them. Returns the number measured."""
     todo = [s for s in project.segments if s.dur >= 0.4 and "steady" not in (s.prosody or {})]
-    for n, s in enumerate(todo):
-        f = prosody.features(vocals[int(s.start * SR):int(s.end * SR)])
+    for s, f in zip(todo, prosody.features_all([vocals[int(s.start * SR):int(s.end * SR)] for s in todo], SR, progress)):
         s.prosody = f or {"none": True, "steady": 0.0}
-        if progress and n % 10 == 0:
-            progress(n / len(todo))
     return len(todo)
 
 

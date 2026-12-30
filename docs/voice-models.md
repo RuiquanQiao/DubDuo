@@ -1,11 +1,11 @@
 # 配音模型
 
-在 设置 › 配音模型 中选择。模型清单在 `dubduo/settings.py` 的 `TTS_MODELS`，本机执行的代码在 `dubduo/tts.py`，云端执行的代码在 `dubduo/cloud_app.py`。
+在 设置 › 模型 的「配音」一节中选择。模型清单在 `dubduo/settings.py` 的 `TTS_MODELS`，本机执行的代码在 `dubduo/tts.py`，云端执行的代码在 `dubduo/cloud_app.py`。
 
 | 模型 | 运行位置 | 声线相似度 | 误读率 | 语速（1.00 为与原句等长） | 许可 |
 |---|---|---|---|---|---|
-| Qwen3-TTS 1.7B（默认） | 本机（约 4.2 GB 显存）或云端 L4 | 0.58 | 12% | 1.01 | Apache 2.0，可商用 |
-| Qwen3-TTS 0.6B | 本机（约 2.3 GB 显存）或云端 L4 | 未测 | 未测 | 未测 | Apache 2.0，可商用 |
+| Qwen3-TTS 1.7B（默认） | 本机（约 4.2 GB 显存）或云端 L40S | 0.58 | 12% | 1.01 | Apache 2.0，可商用 |
+| Qwen3-TTS 0.6B | 本机（约 2.3 GB 显存）或云端 L40S | 未测 | 未测 | 未测 | Apache 2.0，可商用 |
 | IndexTTS-2.5 | 仅云端 L4 | 0.56 | 15% | 0.99 | bilibili 模型使用许可，商用前须查阅条款 |
 | Fish Audio Drama 3 | 仅云端 H100 | 0.47 | 2% | 1.38 | 社区许可：未经本人同意，不得克隆可辨识的真人声音 |
 

@@ -137,7 +137,8 @@ def system(full: bool = False):
     gpu = models.gpu_info_now()
     cfg = settings.load()
     return {"version": __version__, "build": versions.build(), "gpu": gpu, "ffmpeg": media.ffmpeg_ok(), "nvenc": media.nvenc() if full else media._nvenc,
-            "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"], "compute": cfg["compute"]["where"]}
+            "recommend": settings.recommend(gpu), "llm_ok": cfg.get("llm_ok"), "llm": cfg["llm"]["provider"], "compute": cfg["compute"]["where"],
+            "llm_cloud": cloud.translates(cfg), "cloud_account": bool(cloud._token())}
 
 
 @app.get("/api/langs")
@@ -153,7 +154,7 @@ def version():
 
 @app.get("/api/settings")
 def get_settings():
-    return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS,
+    return {"settings": settings.public(settings.load()), "llm_presets": settings.LLM_PRESETS, "tts_models": settings.TTS_MODELS, "llm_models": settings.LLM_MODELS,
             "data_dir": str(paths.data())}
 
 
@@ -202,7 +203,7 @@ def put_settings(data: dict = Body(...)):
     if data.get("tts", {}).get("model", settings.QWEN) not in settings.TTS_MODELS:
         raise HTTPException(400, "没有此配音模型。")
     saved = settings.save(data)
-    if cloud.uses("voice", saved) or cloud.uses("asr", saved) or cloud.uses("separate", saved):
+    if cloud.on(saved):
         cloud.deploy_later()
     return {"settings": settings.public(saved), "data_dir": str(paths.data())}
 
@@ -965,7 +966,7 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
         kwargs["mode"] = data["mode"]
     n = int(data.get("n", 1))
     model_id = settings.load()["tts"]["model"]
-    away = cloud.uses("voice")
+    away = cloud.on()
     cold = not away and models.gpu_info().get("loaded") != f"tts:{model_id}"
     plan = ([("voice_load", eta.action("voice_load"))] if cold else []) + [("voice_line", eta.action("voice_line" + ("_cloud" if away else "")) * n)]
 

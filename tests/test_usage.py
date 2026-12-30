@@ -89,7 +89,7 @@ m.ran("qwen", "L4", 120, "a", 1000, 1080)   # answers may arrive out of order
 m.ran("separate", "L4", 120, "c", 1000, 1030)
 got, other = m.record("done")["cloud"]
 want = (1090 + 120 - 1000) + (1100 + 120 - 1010)
-ok(got["seconds"] == want and got["usd"] == round(want / 3600 * 0.80, 4), f"machine seconds {got}, expected {want}")
+ok(got["seconds"] == want and got["usd"] == round(want / 3600 * usage.PRICE["L4"], 4), f"machine seconds {got}, expected {want}")
 ok(other["step"] == "prepare" and other["seconds"] == 150, f"separation runs on a machine of its own: {other}")
 n = usage.Meter("voice")
 n.ran("qwen", "L4", 120, "a", 1000, 1200)   # the next task on a machine that is still up: only what is new

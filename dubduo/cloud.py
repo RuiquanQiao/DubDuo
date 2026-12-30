@@ -2,11 +2,13 @@
 
 The user's own Modal account does the work: 30 dollars of computing a month are free, and with the spend limit at 0 it
 simply refuses when they are used up. What runs there is cloud_app.py; this file signs in, puts it there, sends the
-work and brings back the results. The voices, the lines and the sound go to that account, the picture never does.
+work and brings back the results. The voices, the lines and the sound go to that account, and of the picture a silent miniature
+with three pictures a second (mouth.py) and the strip with burned-in subtitles (proofread.py).
 
 Nothing here falls back to the other place by itself: a step the user sent to the cloud either runs there or fails with
 a sentence that says why, and the user decides.
 """
+import functools
 import hashlib
 import io
 import json
@@ -17,8 +19,8 @@ from pathlib import Path
 
 from . import control, paths, settings, usage
 
-STEPS = ("separate", "asr", "voice")
-WORKERS = 4       # voice containers side by side (cloud_app max_containers)
+SEPARATORS = 6    # pieces of a soundtrack separated side by side
+WORKERS = {"qwen": 32, "index": 7, "drama": 4}   # lines under way at once: two batches of Qwen, or one line per machine
 TOKEN_FILE = Path(os.environ.get("MODAL_CONFIG_PATH") or Path.home() / ".modal.toml")
 CLASSES = {"qwen": "Qwen", "index": "Index", "drama": "Drama"}
 
@@ -27,10 +29,15 @@ class CloudError(RuntimeError):
     """A sentence for the user."""
 
 
-def uses(step, cfg=None):
-    """Whether this step runs in the cloud with the current settings."""
-    c = (cfg or settings.load())["compute"]
-    return c["where"] == "cloud" and bool(c.get(step, True))
+def on(cfg=None):
+    """Whether the models run in the cloud. All of them or none: who chose the cloud wants it fast and this computer cool."""
+    return (cfg or settings.load())["compute"]["where"] == "cloud"
+
+
+def translates(cfg=None):
+    """Whether the language model runs in the cloud account too: yes with the cloud, unless a service with its own key is chosen."""
+    cfg = cfg or settings.load()
+    return on(cfg) and cfg["llm"].get("via") != "api"
 
 
 # ---------------------------------------------------------------- account
@@ -158,17 +165,28 @@ def status(fresh=False):
 # ---------------------------------------------------------------- putting cloud_app.py there
 
 MEMO = paths.WORKSPACE / "cloud.json"
-SHIPPED = ("cloud_app.py", "separate.py", "asr.py", "media.py", "models.py", "paths.py", "control.py", "lazy.py")
+SHIPPED = ("cloud_app.py", "cloud_machine.py", "separate.py", "asr.py", "media.py", "models.py", "paths.py", "control.py", "lazy.py",
+           "analysis.py", "voiceprint.py", "prosody.py", "emotion.py", "mouth.py", "watermark.py", "dialogue.py", "proofread.py")
+SHIPPED_LLM = ("cloud_llm.py", "cloud_machine.py")
 _deploy = {"state": "idle", "error": "", "since": 0.0, "log": ""}
 _deploying = threading.Lock()
 
 
-def _version():
+@functools.lru_cache  # as this program was started: with files changed since, it would put its old code there under the new number
+def _version(files=SHIPPED):
     here = Path(__file__).parent
     h = hashlib.sha256()
-    for n in SHIPPED:
+    for n in files:
         h.update((here / n).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
+
+
+def _remember(d):
+    MEMO.parent.mkdir(parents=True, exist_ok=True)
+    MEMO.write_text(json.dumps(d), encoding="utf-8")
+
+
+_version(), _version(SHIPPED_LLM)
 
 
 def _memo():
@@ -185,11 +203,12 @@ def deployment():
     t, m = _token(), _memo()
     if not t or m.get("account") != t[0]:
         return {"state": "missing"}
-    return {"state": "ready" if m.get("version") == _version() else "outdated"}
+    llm = not translates() or m.get("llm") == _version(SHIPPED_LLM)
+    return {"state": "ready" if m.get("version") == _version() and llm else "outdated"}
 
 
 def deploy():
-    """Put the current cloud_app.py into the account. The first time Modal builds the three environments (about ten
+    """Put the current cloud_app.py into the account. The first time Modal builds the environments (about ten
     minutes, on its machines); afterwards seconds."""
     with _deploying:
         if deployment()["state"] == "ready":
@@ -197,10 +216,17 @@ def deploy():
         t = _token()
         _deploy.update(state="working", error="", since=time.time())
         try:
-            from . import cloud_app
-            cloud_app.app.deploy(client=client(), tag=_version())
-            MEMO.parent.mkdir(parents=True, exist_ok=True)
-            MEMO.write_text(json.dumps({"account": t[0], "version": _version(), "built": True, "at": round(time.time())}), encoding="utf-8")
+            from . import cloud_app, cloud_llm
+            old = _memo() if _memo().get("account") == t[0] else {}
+            new = {"account": t[0], "built": True, "fetched": old.get("fetched", []), "llm": old.get("llm")}
+            if old.get("version") != _version():
+                cloud_app.app.deploy(client=client(), tag=_version())
+            _remember({**new, "version": _version(), "at": round(time.time())})
+            _function("fetch_small").spawn()   # weights from slower sources: not while a graphics card waits for them (430 MB, 5 minutes)
+            if translates() and old.get("llm") != _version(SHIPPED_LLM):
+                cloud_llm.app.deploy(client=client(), tag=_version(SHIPPED_LLM))
+                _remember({**_memo(), "llm": _version(SHIPPED_LLM)})
+                _llm(settings.load()["llm"]["cloud"]).chat.spawn(None)  # its first start is long and is stored: now, not when an episode waits
             _deploy.update(state="idle")
         except Exception as e:  # noqa: BLE001
             _deploy.update(state="error", error=explain(e))
@@ -270,7 +296,7 @@ def _wait(call):
 
 def _call(fn, *args, gpu=""):
     """gpu: the kind of work (cloud_app.GPU), to record the card it uses."""
-    from .cloud_app import GPU, IDLE, VoiceGone
+    from .cloud_app import GPU, IDLE, SHORT, VoiceGone
     meter = usage.current() if gpu else None
     for attempt in range(3):
         try:
@@ -280,7 +306,7 @@ def _call(fn, *args, gpu=""):
             # right after an update a machine with the previous version may still answer: it does not report its times
             out, machine = out if isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], tuple) else (out, None)
             if meter and machine:
-                meter.ran(gpu, GPU[gpu], IDLE, *machine)
+                meter.ran(gpu, GPU[gpu], SHORT if gpu == "separate" else 60 if gpu in ("tools", "speech") else IDLE, *machine)
             return out
         except VoiceGone:
             raise
@@ -293,37 +319,121 @@ def _call(fn, *args, gpu=""):
             raise CloudError(explain(e)) from e
 
 
-def _function(name):
+def _llm_name():
+    from .cloud_llm import NAME
+    return NAME
+
+
+def _function(name, app=None):
     import modal
-    return modal.Function.from_name(_name(), name, client=client())
+    return modal.Function.from_name(app or _name(), name, client=client())
 
 
-def _flac(x, sr):
+def _flac(x, sr, depth=16):
     import numpy as np
     import soundfile as sf
     b = io.BytesIO()
-    sf.write(b, np.clip(np.asarray(x, dtype=np.float32), -1, 1), sr, format="FLAC")
+    sf.write(b, np.clip(np.asarray(x, dtype=np.float32), -1, 1), sr, format="FLAC", subtype=f"PCM_{depth}")
     return b.getvalue()
 
 
-def separate(audio, out_dir, model, overlap, say=lambda m: None):
-    """The same files separate.run leaves behind, made in the cloud. vocals.flac last: its existing means it is done."""
+def separate(audio, out_dir, model, overlap, say=lambda m: None, first=lambda: None):
+    """The same files separate.run leaves behind, made in the cloud. vocals.flac last: its existing means it is done.
+
+    One card takes almost half the video's length (12 minutes: 5.5, 2026-12-30). So the soundtrack is cut into pieces of about
+    two minutes and several cards work side by side: the same card time, hardly dearer, and done as soon as one piece is."""
+    import numpy as np
+    import soundfile as sf
+
     from . import media
     from . import separate as sep
     ensure(say)
-    audio, out_dir = Path(audio), Path(out_dir)
-    data = audio.read_bytes() if audio.suffix == ".flac" else _as_flac(audio)
-    got = _call(_function("separate"), data, model, overlap, gpu="separate")
-    media.write_atomic(out_dir / "bgm.peaks50.json", got["bgm.peaks50.json"])
-    media.write_atomic(out_dir / "vocals.flac", got["vocals.flac"])
+    out_dir, fn = Path(out_dir), _function("separate")
+    x, sr = sf.read(str(audio), dtype="float32", always_2d=True)
+    cuts = pieces(len(x), sr)
+    jobs = [functools.partial(_piece, fn, x[max(a - MARGIN * sr, 0): b + MARGIN * sr], sr, model, overlap) for a, b in cuts]
+    vocals, fade = np.zeros_like(x), FADE * sr
+    began = threading.Event()
+
+    def noted(job):
+        out = job()
+        if not began.is_set():
+            began.set()
+            first()  # the first piece is back: the others follow within seconds
+        return out
+    jobs = [functools.partial(noted, j) for j in jobs]
+    for (a, b), v in zip(cuts, side_by_side(jobs)):
+        lo = max(a - MARGIN * sr, 0)
+        a0, b1 = max(a - fade, 0), min(b + fade, len(x), lo + len(v))  # neighbours overlap by 2 * fade and are blended there
+        w = np.ones(b1 - a0, np.float32)
+        if a:
+            w[:2 * fade] = np.linspace(0, 1, 2 * fade, dtype=np.float32)
+        if b < len(x):
+            w[-2 * fade:] = np.linspace(1, 0, 2 * fade, dtype=np.float32)
+        vocals[a0:b1] += v[a0 - lo:b1 - lo] * w[:, None]
+    sf.write(str(out_dir / "bgm.part.flac"), x - vocals, sr, subtype="PCM_16")
+    (out_dir / "bgm.peaks50.json").unlink(missing_ok=True)
+    media.peaks(out_dir / "bgm.part.flac", cache=out_dir / "bgm.peaks50.json")
+    (out_dir / "bgm.part.flac").unlink()
+    # like audio-separator for a whole file: lowered as a whole when it is too loud for the file; sep.scale measures by how much
+    vocals *= min(1.0, 0.9 / max(float(np.abs(vocals).max()), 1e-9))
+    tmp = out_dir / "vocals.part.flac"
+    sf.write(str(tmp), vocals, sr, subtype="PCM_24")
+    paths.replace(tmp, out_dir / "vocals.flac")
     sep.scale(out_dir)
     return out_dir / "vocals.flac"
 
 
-def _as_flac(f):
+PIECE, MARGIN, FADE = 120, 4, 1   # seconds: one piece, what it hears beyond its ends, half of the blend between two
+
+
+def pieces(n, sr):
+    """Where to cut n samples: at most SEPARATORS pieces, none much shorter than PIECE seconds."""
+    k = min(max(round(n / sr / PIECE), 1), SEPARATORS)
+    edges = [n * i // k for i in range(k + 1)]
+    return list(zip(edges, edges[1:]))
+
+
+def _piece(fn, x, sr, model, overlap):
+    """The voices of one piece, as loud as they are in the soundtrack: each piece may have been lowered by its own factor."""
+    import numpy as np
+    v, _ = _read(_call(fn, _flac(x, sr), model, overlap, gpu="separate")["vocals.flac"])
+    n = min(len(x), len(v))
+    x, v = x[:n], v[:n]
+    if float(np.abs(v).max(initial=0)) > 0.89:
+        v = v * min(max(float(np.sum(x * v)) / float(np.sum(v * v)), 1.0), 2.0)
+    return v
+
+
+def _read(data):
     import soundfile as sf
-    x, sr = sf.read(str(f), dtype="float32")
-    return _flac(x, sr)
+    return sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
+
+
+def side_by_side(jobs, at_once=10):
+    """The results of several cloud calls made at once, in order. Stopping the job, or one that fails, ends them all."""
+    from concurrent.futures import ThreadPoolExecutor
+    outer, over = control.current(), threading.Event()
+
+    def check(pause=True):
+        if over.is_set():
+            raise control.Stopped()
+        if outer:
+            outer(pause)
+
+    def run(job):
+        control.bind(check)
+        try:
+            return job()
+        except BaseException:
+            over.set()
+            raise
+    with ThreadPoolExecutor(min(len(jobs), at_once), thread_name_prefix="dubduo-cloud") as pool:
+        done = [pool.submit(run, j) for j in jobs]
+    failed = [f.exception() for f in done if f.exception()]
+    if failed:  # the reason, not the calls that were ended because of it
+        raise next((e for e in failed if not isinstance(e, control.Stopped)), failed[0])
+    return [f.result() for f in done]
 
 
 def whisper(what, model, clips, lang, progress=None, batch=64):
@@ -337,6 +447,103 @@ def whisper(what, model, clips, lang, progress=None, batch=64):
     return out
 
 
+def _tools():
+    import modal
+    return modal.Cls.from_name(_name(), "Tools", client=client())()
+
+
+def tools(what, clips, sr, batch, progress=None):
+    """analysis.here in the cloud: the same list out. Several machines at once when there is much to measure."""
+    from . import analysis
+    ensure()
+    card = what in analysis.GPU
+    fn, kind = (_function("tools_gpu"), "speech") if card else (_tools().measure, "tools")
+    done = [0]
+
+    def some(part):  # 24 bits: in 16, the quiet parts of a clip are rounded so far that its voiceprint changes (0.97 alike)
+        got = _call(fn, what, [_flac(c, sr, 24) for c in part] if sr else part, sr, gpu=kind)
+        done[0] += len(part)
+        if progress:
+            progress(done[0] / len(clips))
+        return got
+    return [r for part in side_by_side([functools.partial(some, clips[i:i + batch]) for i in range(0, len(clips), batch)], 16) for r in part]
+
+
+_warm = {"at": 0.0}
+
+
+def warm(cfg=None):
+    """Start the language model's machine ahead of the first question: it needs a while, and other steps are at work meanwhile."""
+    if not translates(cfg) or time.time() - _warm["at"] < 60:
+        return
+    _warm["at"] = time.time()
+
+    def run():
+        try:
+            ensure()
+            _llm((cfg or settings.load())["llm"]["cloud"]).chat.spawn(None)
+        except Exception as e:  # noqa: BLE001  (only a head start; the question itself reports what is wrong)
+            print("cloud:", repr(e)[:300])
+    threading.Thread(target=run, daemon=True, name="dubduo-llm-warm").start()
+
+
+def ahead(step, cfg=None):
+    """Start the machines of a step to come while the one before it is at work: each start is about 40 seconds of waiting."""
+    cfg = cfg or settings.load()
+    if not on(cfg):
+        return
+
+    def run():
+        try:
+            if step == "transcribe":
+                _function("whisper").spawn("transcribe", cfg["asr"]["model"], [], "ja")
+            elif step == "qc":
+                from . import qc
+                _function("whisper").spawn("listen", qc.ASR_MODEL, [], "en")
+            elif step == "mix" and cfg.get("watermark", True):
+                _function("tools_gpu").spawn("mark", [], 16000)
+            elif step == "voice" and settings.TTS_MODELS[cfg["tts"]["model"]]["engine"] != "drama":  # that one has a single, dear machine
+                v = Voice(cfg["tts"]["model"])
+                for _ in range(1 if v.kind == "qwen" else WORKERS[v.kind]):
+                    v.obj.speak.spawn(None)
+        except Exception as e:  # noqa: BLE001  (only a head start)
+            print("cloud:", repr(e)[:300])
+    threading.Thread(target=run, daemon=True, name="dubduo-ahead").start()
+
+
+def _fetched(fn, model):
+    """The big models are fetched into the account once, without a graphics card waiting for them."""
+    if model not in _memo().get("fetched", []):
+        _call(_function(fn, _llm_name() if fn == "fetch_llm" else None), *([model] if fn == "fetch_llm" else []))
+        _remember({**_memo(), "fetched": [*_memo().get("fetched", []), model]})
+
+
+def _llm(model):
+    import modal
+    _fetched("fetch_llm", model)
+    return modal.Cls.from_name(_llm_name(), "Llm", client=client())(model_id=model)
+
+
+def chat(model, body):
+    """One question to the language model in the cloud: an OpenAI request in, the answer in the same form out."""
+    ensure()
+    k = object()
+    _asked[k] = time.time()
+    try:
+        return _call(_llm(model).chat, body, gpu="llm")
+    finally:
+        del _asked[k]
+
+
+_asked = {}   # questions under way → since when
+
+
+def starting():
+    """What to tell the user when an answer takes longer than any question needs: the machine is still starting."""
+    first = min(list(_asked.values()), default=None)
+    return "云端翻译模型正在启动，首次使用约需 8 分钟，之后约需半分钟" if first and time.time() - first > 45 else ""
+
+
 class Voice:
     """One voice model in the cloud. speak() may be called from several threads: each call gets a container."""
 
@@ -345,9 +552,8 @@ class Voice:
         self.info = settings.TTS_MODELS[model_id]
         self.kind = self.info["engine"]
         ensure()
-        if self.kind == "drama" and not _memo().get("drama"):
-            _call(_function("fetch_drama"))
-            MEMO.write_text(json.dumps({**_memo(), "drama": True}), encoding="utf-8")
+        if self.kind == "drama":
+            _fetched("fetch_drama", model_id)
         cls = modal.Cls.from_name(_name(), CLASSES[self.kind], client=client())
         self.obj = cls(model_id=model_id) if self.kind == "qwen" else cls()
         self.dict = modal.Dict.from_name("dubduo-voices", create_if_missing=True, client=client())

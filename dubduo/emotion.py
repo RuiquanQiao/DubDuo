@@ -47,7 +47,7 @@ QUESTION = ("?", "？", "か", "の", "かい", "かな")
 
 # ---------------------------------------------------------------- frames
 
-def frames(wav, sr=SR):
+def measure(wav, sr=SR):
     """Raw per-frame measurements (20 ms): semitones above 55 Hz (nan when unvoiced), voicing
     probability, loudness dB, spectral tilt dB (1–4 kHz against 0–1 kHz). None when too short."""
     import librosa
@@ -279,15 +279,9 @@ def analyze(project, vocals, progress=None):
     """Measure every line (≥ 0.4 s): frames → character baselines → encode → intonation templates →
     scene arcs. Writes seg.emotion and the curves for display (curves.npz). Returns lines measured."""
     segs = [s for s in project.segments if s.dur >= 0.4 and s.src and "song" not in s.flags]
-    fr = {}
-    from . import control
-    for n, s in enumerate(segs):
-        control.check()
-        f = frames(vocals[int(s.start * SR):int(s.end * SR)])
-        if f:
-            fr[s.id] = f
-        if progress and n % 10 == 0:
-            progress(0.8 * n / max(len(segs), 1))
+    from . import analysis
+    got = analysis.run("emotion", [vocals[int(s.start * SR):int(s.end * SR)] for s in segs], SR, progress and (lambda f: progress(0.8 * f)))
+    fr = {s.id: f for s, f in zip(segs, got) if f}
     raws = {sid: raw(f) for sid, f in fr.items()}
     bases = {}
     for s in segs:

@@ -109,5 +109,11 @@ check([r["ep"] for r in g1["refs"]] == ["j1"] and (voicelib.folder(s1) / "v_gojo
       and not (voicelib.folder(s1) / "v_gojo" / "j2.wav").exists(), "and only its own clips")
 check(g1["emb"] == vec(0), "its voiceprint is its own episode's")
 
+# ---- a clip without a measurable voice (a gasp) in the library
+from dubduo import prosody  # noqa: E402
+gasp, said = {"none": True, "steady": 0.0}, [{"pitch": 20.0 + i, "range": 4.0, "bright": 1.0} for i in range(3)]
+base = prosody.baseline([gasp, *said])
+check(base and base["pitch"] == 21.0 and prosody.arousal(prosody.relative(gasp, base)) is None, "is left out of the character's usual delivery: the next episode can be voiced")
+
 print(f"\n{len(fails)} failed" if fails else "\nall ok")
 sys.exit(1 if fails else 0)

@@ -73,7 +73,7 @@ check(len(q.segments) == 2, "redo deletes the line again")
 for i in range(history.MAX + 10):
     edit(f"修改译文 {i}", lambda q, i=i: setattr(q.segments[0], "tgt", f"v{i}"))
 files = list((p.dir / "history").glob("*.json.gz"))
-check(len(history._st("ep1")["undo"]) == history.MAX and len(files) == history.MAX, f"at most {history.MAX} steps on disk ({len(files)} files)")
+check(len(history._st("ep1")["undo"]) == history.MAX and len(files) == history.MAX, f"at most {history.MAX} steps on disk ({len(files)} files, {len(history._st('ep1')['undo'])} steps)")
 
 if fails:
     print(f"\n{len(fails)} failed")

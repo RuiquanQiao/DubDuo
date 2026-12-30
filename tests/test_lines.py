@@ -261,8 +261,8 @@ f0 = 180 * 2 ** ((t_ / 1.5) ** 2 * 10 / 12)                     # pitch rises 10
 amp = 0.05 + 0.3 * (t_ / 1.5) ** 2                               # and gets louder
 sig = (amp * np.sin(2 * np.pi * np.cumsum(f0) / SR)).astype(np.float32)
 calm = (0.1 * np.sin(2 * np.pi * 180 * t_)).astype(np.float32)
-fr = emotion.frames(sig)
-base = emotion.baseline([emotion.raw(emotion.frames(calm))] * 3)
+fr = emotion.measure(sig)
+base = emotion.baseline([emotion.raw(emotion.measure(calm))] * 3)
 e = emotion.encode(fr, base, "同化はなし")
 check(e is not None and e["shape"][0] > 0.3 and e["level"] > 0, f"a voice rising to a shout builds up: {e and (e['level'], e['shape'])}")
 top = max(e["peaks"], key=lambda x: x[2]) if e and e["peaks"] else None

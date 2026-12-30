@@ -15,16 +15,23 @@ LLM_PRESETS = {
     "custom": {"label": "自定义 OpenAI 兼容接口", "base_url": "", "model": ""},
 }
 
-# The voice models to choose from (设置 › 配音模型). engine: which code speaks (tts.py on this computer, cloud_app.py on
+# The language models that run in the user's cloud account (cloud_app.py); they read the script and translate.
+LLM_MODELS = {
+    "RedHatAI/gemma-4-31B-it-FP8-block": {"name": "Gemma 4 31B", "gpu": "H100", "license": "Apache 2.0，可商用",
+                                          "summary": "Google 的开源模型，译文准确自然。在云端显卡上运行，无需 Ollama 或 API Key。"},
+}
+CLOUD_LLM = "RedHatAI/gemma-4-31B-it-FP8-block"
+
+# The voice models to choose from (设置 › 模型 › 配音). engine: which code speaks (tts.py on this computer, cloud_app.py on
 # Modal); local: runs on this computer too; langs: dub languages it speaks. Similarity, misread rate and pace were
 # measured on 14 lines of Jujutsu Kaisen, Japanese to English, 2026-12 (docs/voice-models.md).
 _ALL = ["en", "zh", "ja", "ko", "fr", "de", "es", "it", "pt", "ru"]
 QWEN, QWEN_SMALL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 TTS_MODELS = {
-    QWEN: {"name": "Qwen3-TTS 1.7B", "engine": "qwen", "local": True, "vram": 4.2, "gpu": "L4", "langs": _ALL,
+    QWEN: {"name": "Qwen3-TTS 1.7B", "engine": "qwen", "local": True, "vram": 4.2, "gpu": "L40S", "langs": _ALL,
            "summary": "声线与原角色最接近，并沿用原句的表演。", "note": "", "license": "Apache 2.0，可商用",
            "measured": {"similarity": 0.58, "wer": 0.12, "pace": 1.01}},
-    QWEN_SMALL: {"name": "Qwen3-TTS 0.6B", "engine": "qwen", "local": True, "vram": 2.3, "gpu": "L4", "langs": _ALL,
+    QWEN_SMALL: {"name": "Qwen3-TTS 0.6B", "engine": "qwen", "local": True, "vram": 2.3, "gpu": "L40S", "langs": _ALL,
                  "summary": "速度较快，显存占用较低，音质略逊于 1.7B。", "note": "", "license": "Apache 2.0，可商用", "measured": None},
     "IndexTeam/IndexTTS-2.5": {"name": "IndexTTS-2.5", "engine": "index", "local": False, "vram": None, "gpu": "L4", "langs": ["en", "zh", "ja", "es"],
                                "summary": "音色与情绪分别取自两段参考音频，情绪起伏较明显。", "note": "",
@@ -41,9 +48,11 @@ DEFAULTS = {
     "mode": "system",      # themes.MODES: system / light / dark
     "editor_layout": "split",  # split: picture and line panel on the left; picture: a large picture, everything else on the right
     "ui_size": "standard",  # themes.SIZES: compact / standard / large (the type scale, web/style.css)
-    "llm": {"provider": "ollama", "base_url": LLM_PRESETS["ollama"]["base_url"], "model": LLM_PRESETS["ollama"]["model"], "api_key": ""},
+    "llm": {"provider": "ollama", "base_url": LLM_PRESETS["ollama"]["base_url"], "model": LLM_PRESETS["ollama"]["model"], "api_key": "",
+            "via": "auto",        # auto: goes with the place (cloud: LLM_MODELS on Modal; this computer: Ollama); api: the service above
+            "cloud": CLOUD_LLM},
     "asr": {"backend": "local", "model": "litagin/anime-whisper"},
-    "compute": {"where": "local", "separate": True, "asr": True, "voice": True},  # "cloud": the ticked steps run on Modal (cloud.py)
+    "compute": {"where": "local"},  # local: every model on this computer; cloud: every model on Modal (cloud.py). Never a mixture
     "tts": {"backend": "local", "model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
     "separator": {"model": "model_bs_roformer_ep_317_sdr_12.9755.ckpt", "overlap": 2},
     "watermark": True,
@@ -85,6 +94,11 @@ def _upgrade(d):
     if "theme" in d and "mode" not in d:
         d["mode"] = {"graphite": "dark", "midnight": "dark", "daylight": "light", "paper": "light"}.get(d["theme"], "system")
     d.pop("theme", None)
+    # until 2026-12-30 the cloud could be chosen per step, and translation stayed with its own service whatever was chosen
+    if isinstance(d.get("compute"), dict):
+        d["compute"] = {"where": d["compute"].get("where", "local")}
+    if isinstance(d.get("llm"), dict) and "via" not in d["llm"]:
+        d["llm"]["via"] = "auto" if d["llm"].get("provider", "ollama") == "ollama" else "api"
     return d
 
 

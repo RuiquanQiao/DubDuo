@@ -86,6 +86,7 @@ def _load():
 
 def speech(x, sr=SR):
     """The spoken part of a stereo (n, 2) or mono stem excerpt, same shape and rate."""
+    _download(None)
     import librosa
     import torch
     x = np.asarray(x, dtype=np.float32)
@@ -117,19 +118,22 @@ def run(project, log=None):
     """Write songsep.npz: the speech of the dialogue stem inside every song span (+ PAD). Returns the spans."""
     import soundfile as sf
 
-    from . import songs
+    from . import cloud, songs
     spans = [(max(a - PAD, 0.0), b + PAD) for a, b in songs.spans(project)]
     if not spans:
         (project.dir / "songsep.npz").unlink(missing_ok=True)
         return []
-    _download(log)
-    data = {}
+    if not cloud.on():
+        _download(log)
+    clips = []
     with sf.SoundFile(str(media.stem(project.dir, "audio"))) as vf:  # the mix: what the model was trained on
         for a, b in spans:
             vf.seek(int(a * SR))
             x = vf.read(int((b - a) * SR), dtype="float32", always_2d=True)
             # float16 keeps the error around -66 dB below the speech, inaudible once subtracted; half the space
-            data[f"{a:.3f}_{b:.3f}"] = speech(x).astype(np.float16)
+            clips.append(x)
+    from . import analysis
+    data = {f"{a:.3f}_{b:.3f}": y.astype(np.float16) for (a, b), y in zip(spans, analysis.run("speech", clips, SR))}
     models.release()
     tmp = project.dir / "songsep.part.npz"
     np.savez_compressed(tmp, **data)

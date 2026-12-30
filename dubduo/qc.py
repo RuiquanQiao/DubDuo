@@ -86,7 +86,7 @@ def listen(project, segs, progress=None, batch=8):
     mid = ASR_MODEL if lang == "en" else asr.MULTI
     out = {}
     names = names_of(project)
-    if cloud.uses("asr"):
+    if cloud.on():
         batch = 64  # one upload instead of eight; the container batches by itself
     for i in range(0, len(segs), batch):
         part = segs[i:i + batch]

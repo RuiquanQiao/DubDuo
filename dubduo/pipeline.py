@@ -105,6 +105,8 @@ class Job:
         out["step"] = self.step
         if self.status in ("running", "paused"):
             out["elapsed"] = round((self.paused_at or time.time()) - self.started)
+            if self.status == "running" and cloud.starting():
+                out["message"] = cloud.starting() + "…"
             rem = self.remaining()
             out["eta"] = None if rem is None else round(rem)
         elif self.status == "queued":
@@ -303,6 +305,11 @@ def _need_source(p, job):
         download.ensure(p, say=lambda m, x=None: job.say(m))
 
 
+def job_is_whole(job):
+    """Whether further steps follow this one in the same run."""
+    return isinstance(job, _SubJob)
+
+
 def stage_prepare(p: Project, job: Job):
     inp = _inputs(p)
     cfg = settings.load()
@@ -313,7 +320,7 @@ def stage_prepare(p: Project, job: Job):
         media.extract_audio(p.source, p.dir / "audio.flac", p.clip_start, p.clip_dur, inp.get("audio_stream", 0))
     # Two independent chains run side by side, each about as long as the video: the preview video and
     # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
-    away = cloud.uses("separate", cfg)
+    away = cloud.on(cfg)
     state = {"video": 0.0, "error": None, "note": ""}
     check = functools.partial(control.current(), main=False) if control.current() else None
 
@@ -340,7 +347,8 @@ def stage_prepare(p: Project, job: Job):
                 from . import separate
                 a, m, o = media.stem(p.dir, "audio"), cfg["separator"]["model"], cfg["separator"]["overlap"]
                 if away:
-                    cloud.separate(a, p.dir, m, o, say=lambda t: state.update(note=t))
+                    cloud.separate(a, p.dir, m, o, say=lambda t: state.update(note=t),
+                                   first=lambda: cloud.ahead("transcribe", cfg) if job_is_whole(job) else None)
                 else:
                     separate.run(a, p.dir, m, o, log=lambda m: None)
                     models.release()
@@ -355,9 +363,9 @@ def stage_prepare(p: Project, job: Job):
     t0 = time.time()
     try:
         while any(t.is_alive() for t in chains):
-            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU, 0.15× in the cloud
-            # plus starting the machine and sending the sound
-            took = 60 + 0.15 * p.duration if away else 0.75 * max(p.duration, 1)
+            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU, 0.5× the length
+            # of one piece in the cloud plus starting the machines and sending the sound
+            took = 75 + 0.5 * p.duration / len(cloud.pieces(int(p.duration), 1)) if away else 0.75 * max(p.duration, 1)
             sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / took)
             vid = state["video"]
             if state["note"] and cloud.deployment()["state"] == "working":
@@ -412,8 +420,9 @@ def _ref_lines(p):
 
 def stage_transcribe(p: Project, job: Job):
     inp = _inputs(p)
-    vocals, _ = stems(p)
     cfg = settings.load()
+    cloud.warm(cfg)  # needed after the recognition, about as long from now as it takes to start (any sooner is paid waiting)
+    vocals, _ = stems(p)
     keep = {s.id: s for s in p.segments if s.locked}
     skip = inp.get("skip") or []
 
@@ -931,6 +940,8 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
         todo = [s for s in todo if not s.tgt]
     if not todo:
         return
+    if job_is_whole(job) and only is None:
+        cloud.ahead("voice")
     rate = calibrated_rate(p)
     job.say(f"正在翻译，共 {len(todo)} 句…", 0.05)
     if fix:
@@ -1037,7 +1048,7 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
     spoken.prepare(p, [(s, (text or s.tgt).strip()) for s in todo])  # numbers written out in a few calls, not one per line
     if not todo:
         speaker = None
-    elif cloud.uses("voice", cfg):
+    elif cloud.on(cfg):
         cloud.ensure(lambda m: job.say(m, 0.02))
         job.say("正在启动云端配音模型…", 0.02)
         speaker = tts.engine(cfg["tts"]["model"], p.tgt_lang)
@@ -1081,6 +1092,8 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
             if note:
                 job.say(note)
     else:
+        if job_is_whole(job) and only is None:
+            cloud.ahead("qc")
         _side_by_side(job, [s.id for s in todo], voice, speaker.workers)
 
     def finish(fresh):
@@ -1146,6 +1159,8 @@ def mark_emotion(p: Project):
 
 def stage_qc(p: Project, job: Job):
     """Listen back to every dubbed line that hasn't been checked yet and flag misreads."""
+    if job_is_whole(job):
+        cloud.ahead("mix")
     from . import qc
     todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original"]
     if todo:
@@ -1182,7 +1197,8 @@ def measure_takes(p: Project, job=None):
         job.say(f"正在校验 {len(todo)} 句配音的情绪…", 0.98)
     vocals, _ = stems(p)
     script.measure(p, vocals)
-    feats = {s.id: (p.take(s).id, prosody.features(media.read_mono(p.dir / p.take(s).file))) for s in todo}
+    got = prosody.features_all([media.read_mono(p.dir / p.take(s).file) for s in todo])
+    feats = {s.id: (p.take(s).id, f) for s, f in zip(todo, got)}
     prosody_of = {s.id: s.prosody for s in p.segments}
 
     def commit(fresh):

@@ -30,27 +30,33 @@ def apply(wav, sr):
     """Add the watermark (computed at 16 kHz, upsampled and added back at the original rate), chunk by
     chunk. Silent stretches of the dub track (no English line) carry nothing to mark and are skipped."""
     import librosa
-    import torch
+
+    from . import analysis
     if len(wav) < sr // 4:
         return wav
-    gen, _ = _load()
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    gen = gen.to(dev)
     out = np.asarray(wav, dtype=np.float32).copy()
     step = int(CHUNK * sr)
-    for a in range(0, len(out), step):
+    at = [a for a in range(0, len(out), step) if len(out[a:a + step]) >= sr // 4 and np.any(np.abs(out[a:a + step]) > 1e-4)]
+    x16 = [librosa.resample(out[a:a + step], orig_sr=sr, target_sr=WM_SR) for a in at]
+    for a, wm in zip(at, analysis.run("mark", x16, WM_SR)):
         part = out[a:a + step]
-        if len(part) < sr // 4 or not np.any(np.abs(part) > 1e-4):
-            continue
-        x16 = librosa.resample(part, orig_sr=sr, target_sr=WM_SR)
-        with torch.no_grad():
-            wm = gen.get_watermark(torch.from_numpy(x16)[None, None].to(dev), WM_SR)[0, 0].float().cpu().numpy()
-        wm = librosa.resample(wm, orig_sr=WM_SR, target_sr=sr)[: len(part)]
+        wm = librosa.resample(wm.astype(np.float32), orig_sr=WM_SR, target_sr=sr)[: len(part)]
         out[a:a + len(wm)] += wm * _active(part, sr)[: len(wm)]
-    if dev == "cuda":
-        gen.to("cpu")
-        torch.cuda.empty_cache()
+    if _gen is not None:
+        import torch
+        _gen.to("cpu")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     return out
+
+
+def measure(x16):
+    """What to add to 16 kHz sound to mark it."""
+    import torch
+    gen, _ = _load()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    with torch.no_grad():
+        return gen.to(dev).get_watermark(torch.from_numpy(np.ascontiguousarray(x16, dtype=np.float32))[None, None].to(dev), WM_SR)[0, 0].float().cpu().numpy()
 
 
 def _active(x, sr, pad=0.1):

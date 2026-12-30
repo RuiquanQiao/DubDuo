@@ -64,7 +64,7 @@ def _save(pid):
 
 
 def _put(pid, text):
-    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.json.gz"
+    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.json.gz"
     d = _dir(pid)
     d.mkdir(exist_ok=True)
     (d / name).write_bytes(gzip.compress(text.encode("utf-8"), 6))

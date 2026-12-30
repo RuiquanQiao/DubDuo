@@ -68,13 +68,13 @@ def _load():
 
 
 # the same steps with their work sent to Modal (cloud.py): learned apart, so switching does not spoil either estimate
-CLOUD = {"prepare": 45, "transcribe": 7, "voice": 45, "qc": 2}
-_WHERE = {"prepare": "separate", "transcribe": "asr", "qc": "asr", "voice": "voice"}
+# ("@cloud2": what was learned before the lines were voiced in batches, 2026-12-30, is several times too long)
+CLOUD = {"prepare": 13, "transcribe": 17, "diarize": 5, "script": 6, "translate": 4, "voice": 9, "qc": 2, "mix": 4}   # 12 minutes of anime, every machine started cold (2026-12-30)
 
 
 def _key(step):
     from . import cloud
-    return step + "@cloud" if step in _WHERE and cloud.uses(_WHERE[step]) else step
+    return step + "@cloud2" if step in CLOUD and cloud.on() else step
 
 
 def rate(step):

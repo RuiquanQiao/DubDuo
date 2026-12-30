@@ -19,6 +19,7 @@ picture (fansubs: Chinese + Japanese), which read both lines exactly.
 """
 import json
 import re
+import threading
 
 import numpy as np
 
@@ -31,6 +32,9 @@ SAMPLE = 6           # dialogue frames read to decide whether the picture carrie
 _TEXT = re.compile(r"[぀-ヿ一-鿿A-Za-z]")
 
 
+_reading = threading.Lock()  # one picture at a time: the reader is not made for several
+
+
 def _engine():
     from rapidocr import RapidOCR
 
@@ -38,15 +42,25 @@ def _engine():
     return models.get("ocr:rapidocr", lambda: RapidOCR(params={"Global.log_level": "error"}))
 
 
-def screen_text(project: Project, t):
-    """Text in the bottom of the picture at t seconds (episode time): [lines], top to bottom."""
+def screen_text(project: Project, times, progress=None):
+    """Text in the bottom of the picture at each of the times (seconds of the episode): [[lines], …], top to bottom."""
+    from . import analysis, control
+    pngs = []
+    for t in times:
+        control.check()
+        # the source, not the 720p preview copy: at 720p 「黒井さんじゃ」 was read as 「黒井からじゃ」
+        pngs.append(media.subtitle_band(project.source, project.clip_start + t, BOTTOM) or b"")
+    return analysis.run("read", pngs, progress=progress)
+
+
+def read(png):
+    """The lines of text in one picture."""
     import cv2
-    # the source, not the 720p preview copy: at 720p 「黒井さんじゃ」 was read as 「黒井からじゃ」
-    png = media.subtitle_band(project.source, project.clip_start + t, BOTTOM)
     img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR) if png else None
     if img is None:
         return []
-    r = _engine()(img)
+    with _reading:
+        r = _engine()(img)
     if not r.txts:
         return []
     # reading order: rows top to bottom, boxes on one row left to right
@@ -60,7 +74,7 @@ def has_subtitles(project: Project, lines):
     if len(pool) < 3:
         return False
     pick = [pool[int(i)] for i in np.linspace(0, len(pool) - 1, min(SAMPLE, len(pool)))]
-    hits = sum(bool(screen_text(project, s.start + s.dur / 2)) for s in pick)
+    hits = sum(bool(x) for x in screen_text(project, [s.start + s.dur / 2 for s in pick]))
     return hits >= max(2, len(pick) // 2)
 
 
@@ -150,8 +164,11 @@ def decide(project: Project, lines, todo, guesses, screen):
         items.append({"before": [x.src for x in lines[max(0, n0 - 2):n0]], "lines": rows,
                       "after": [x.src for x in lines[g[-1] + 1:g[-1] + 3]]})
     out = {}
-    for i in range(0, len(items), CHUNK):
-        out.update(_decide(project, items[i:i + CHUNK]))
+    from . import cloud
+    parts = [items[i:i + CHUNK] for i in range(0, len(items), CHUNK)]
+    ask = [lambda x=x: _decide(project, x) for x in parts]   # none needs another's answer
+    for got in cloud.side_by_side(ask, 6) if parts and cloud.translates() else (f() for f in ask):
+        out.update(got)
     return verify(lines, todo, screen, out)
 
 
@@ -254,14 +271,13 @@ def run(project: Project, use_screen=True, progress=None, log=None):
             if log:
                 log(f"未能读取画面字幕，仅按上下文校对：{type(e).__name__}: {e}")
         if burned:
-            for n, s in enumerate(s for s in lines if s.id in todo):
-                seen = []
-                for t in ((s.start + 0.35 * s.dur, s.start + 0.75 * s.dur) if s.dur >= 2.0 else (s.start + 0.5 * s.dur,)):
-                    seen += [x for x in screen_text(project, t) if x not in seen]
-                if seen:
-                    screen[s.id] = seen
-                if progress:
-                    progress(0.3 + 0.5 * (n + 1) / len(todo))
+            at = [(s.id, t) for s in lines if s.id in todo
+                  for t in ((s.start + 0.35 * s.dur, s.start + 0.75 * s.dur) if s.dur >= 2.0 else (s.start + 0.5 * s.dur,))]
+            for (sid, _), seen in zip(at, screen_text(project, [t for _, t in at], progress and (lambda f: progress(0.3 + 0.5 * f)))):
+                for x in seen:
+                    if x not in screen.setdefault(sid, []):
+                        screen[sid].append(x)
+            screen = {k: v for k, v in screen.items() if v}
     if not todo:
         return {}, burned
     return decide(project, lines, todo, guesses, screen), burned

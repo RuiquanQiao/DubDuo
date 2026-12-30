@@ -35,6 +35,44 @@ def run(responses, **kw):
         return e, len(calls)
 
 
+def own_ollama():
+    """Windows had reserved Ollama's port, so it could not start and every translation failed (2026-12-30): DubDuo starts it
+    on a free port, once, however many questions come together; one that is running is used as it is."""
+    import shutil
+    import socket
+    import subprocess
+    import threading
+    real_which, real_popen, started = shutil.which, subprocess.Popen, []
+    serve = "import os,socket,time; h,p=os.environ['OLLAMA_HOST'].split(':'); s=socket.create_server((h,int(p))); time.sleep(60)"
+
+    def popen(cmd, **kw):
+        started.append(cmd)
+        return real_popen([sys.executable, "-c", serve], **kw)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    cfg = {"provider": "ollama", "base_url": f"http://localhost:{closed}/v1"}
+    shutil.which, subprocess.Popen, got = lambda n: "ollama", popen, []
+    try:
+        ts = [threading.Thread(target=lambda: got.append(llm._base(cfg))) for _ in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        port = int(got[0].split(":")[2].split("/")[0])
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        llm._own["proc"].kill()
+        llm._own.update(url="", proc=None)
+        with socket.create_server(("127.0.0.1", 0)) as up:
+            there = {**cfg, "base_url": f"http://127.0.0.1:{up.getsockname()[1]}/v1"}
+            same = llm._base(there) == there["base_url"]
+    finally:
+        shutil.which, subprocess.Popen = real_which, real_popen
+        if llm._own["proc"]:
+            llm._own["proc"].kill()
+    if len(started) != 1 or len(set(got)) != 1 or port == closed or not same:
+        return [f"own Ollama: started {len(started)} times, addresses {set(got)}, a running one kept: {same}"]
+    return []
+
+
 def main():
     time.sleep = lambda s: None  # no real waiting in the test
     bad = []

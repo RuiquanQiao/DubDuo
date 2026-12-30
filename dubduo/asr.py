@@ -182,7 +182,7 @@ def run(what, model_id, clips, lang, progress=None):
     if not clips:
         return []
     from . import cloud
-    if cloud.uses("asr"):
+    if cloud.on():
         return cloud.whisper(what, model_id, clips, lang, progress=progress)
     return on_model(what, model_id, clips, lang, progress=progress)
 

@@ -27,13 +27,10 @@ DELIVERIES = ["normal", "soft", "whisper", "shout", "scream", "sobbing", "laughi
 
 def measure(project, vocals):
     """Fill seg.prosody for lines that don't have it. Returns the number measured."""
-    n = 0
-    for s in project.segments:
-        if s.prosody or s.dur < 0.4:
-            continue
-        s.prosody = prosody.features(vocals[int(s.start * SR):int(s.end * SR)]) or {"none": True}
-        n += 1
-    return n
+    todo = [s for s in project.segments if not s.prosody and s.dur >= 0.4]
+    for s, f in zip(todo, prosody.features_all([vocals[int(s.start * SR):int(s.end * SR)] for s in todo])):
+        s.prosody = f or {"none": True}
+    return len(todo)
 
 
 def baselines(project):

@@ -21,7 +21,7 @@ import threading
 import numpy as np
 from .lazy import torch
 
-from . import langs, models, prosody, versions, voiceprint
+from . import analysis, langs, models, prosody, versions, voiceprint
 from .media import SR, write
 from .project import Take, new_id
 
@@ -128,7 +128,7 @@ class VoiceBank:
                 fallback = [s for s in self.p.segments if s.speaker == char.id][:3]
                 audio = np.concatenate([np.concatenate([self.clip(s), gap]) for s in fallback]) if fallback else np.zeros(SR, dtype=np.float32)
                 text = "　".join(s.src for s in fallback)
-            embs = [voiceprint.embed(self.audio(c), SR) for c in refs if c["dur"] >= 1.0] or [voiceprint.embed(audio, SR)]
+            embs = voiceprint.embed_all([self.audio(c) for c in refs if c["dur"] >= 1.0] or [audio], SR)
             self.centroid[char.id] = np.mean(embs, axis=0)
             self._timbre[char.id] = (audio, text)
         return self._timbre[char.id]
@@ -161,10 +161,9 @@ class VoiceBank:
             self._take_base[char.id] = prosody.baseline(feats)
         return self._take_base[char.id] or self.base.get(char.id)
 
-    def judge(self, char, wav):
+    def judge(self, char, f):
         """(features, arousal) of a generated take: how worked-up it is against the character's other takes,
         only used to warn when a strongly emotional line came out flat (pipeline.mark_emotion)."""
-        f = prosody.features(wav)
         if not f:
             return {}, None
         return f, prosody.arousal(prosody.relative(f, self.take_base(char)))
@@ -195,17 +194,17 @@ class LocalQwen:
 
 
 def engine(model_id, lang):
-    """The chosen voice model where the user wants it to run (设置 › 配音模型, 处理位置). Says why when it can't."""
+    """The chosen voice model where the user wants it to run (设置 › 模型, 处理位置). Says why when it can't."""
     from . import cloud, settings
     info = settings.TTS_MODELS.get(model_id)
     if info and lang not in info["langs"]:
-        raise RuntimeError(f"{info['name']} 不支持{langs.label(lang)}配音，请在「设置 › 配音模型」中选择其他模型。")
-    if info and cloud.uses("voice"):
+        raise RuntimeError(f"{info['name']} 不支持{langs.label(lang)}配音，请在「设置 › 模型」中选择其他配音模型。")
+    if info and cloud.on():
         v = cloud.Voice(model_id)
-        v.workers = cloud.WORKERS
+        v.workers = cloud.WORKERS[info["engine"]]
         return v
     if info and not info["local"]:
-        raise RuntimeError(f"{info['name']} 仅可在云端运行，请在「设置 › 处理位置」中将配音设为云端处理，或选择其他模型。")
+        raise RuntimeError(f"{info['name']} 仅可在云端运行，请在「设置 › 处理位置」中改为云端，或在「设置 › 模型」中选择其他配音模型。")
     return LocalQwen(model_id)
 
 
@@ -263,12 +262,12 @@ def generate(project, seg, bank: VoiceBank, speaker, text=None, mode=None, seed=
     best = None
 
     def score(wav, kind):
+        # measured outside the lock: with each take waiting for its answer from the cloud in turn, seven machines voiced
+        # 8 lines in two minutes (2026-12-30)
+        (print_, f), = analysis.run("take", [wav], SR)
         with bank.lock:
-            return _score(wav, kind)
-
-    def _score(wav, kind):
-        sim = voiceprint.cos(voiceprint.embed(wav, SR), bank.centroid[char.id]) if char.id in bank.centroid else 0.0
-        feats, aro = bank.judge(char, wav)
+            sim = voiceprint.cos(print_, bank.centroid[char.id]) if char.id in bank.centroid else 0.0
+            feats, aro = bank.judge(char, f)
         return {"wav": wav, "kind": kind, "sim": sim, "feats": feats, "aro": aro, "score": sim}
 
     from . import control

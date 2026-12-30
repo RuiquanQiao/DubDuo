@@ -8,9 +8,7 @@ import { toast, html, Wait, native, ask, askText, Select, Icon, Switch, Segments
 const PAGES = [
   { id: "look", label: "外观", icon: "look" },
   { id: "compute", label: "处理位置", icon: "cloud" },
-  { id: "voice", label: "配音模型", icon: "voice" },
-  { id: "llm", label: "翻译模型", icon: "languages" },
-  { id: "asr", label: "语音识别", icon: "mic" },
+  { id: "models", label: "模型", icon: "voice" },
   { id: "output", label: "导出与下载", icon: "output" },
   { id: "usage", label: "用量", icon: "usage" },
   { id: "storage", label: "存储空间", icon: "disk" },
@@ -55,11 +53,6 @@ function Look({ s, save }) {
 
 // ======================================================================= 处理位置
 
-const STEPS = [
-  { id: "separate", label: "人声分离", help: "从原声中分离人声与背景音乐。" },
-  { id: "asr", label: "语音识别", help: "识别原声台词，并复核配音的发音。" },
-  { id: "voice", label: "配音生成", help: "以角色声音生成译文配音，耗时最长。" },
-];
 const cloudOnly = (d) => d.tts_models[d.settings.tts.model] && !d.tts_models[d.settings.tts.model].local;
 
 function useCloud() {
@@ -107,30 +100,27 @@ function Compute({ d, s, save, sys }) {
   const cloud = s.compute.where === "cloud";
   const g = sys?.gpu;
   const place = async (where) => { await save({ compute: { where }, ...(where === "local" && cloudOnly(d) ? localVoice(d, sys) : {}) }); load(); };
-  const step = (id, v) => save({ compute: { [id]: v }, ...(id === "voice" && !v && cloudOnly(d) ? localVoice(d, sys) : {}) });
   return html`
     <div class="choice-grid two" role="radiogroup" aria-label="处理位置">
-      <${Choice} on=${!cloud} name="本机" onPick=${() => place("local")}>使用此电脑的显卡处理，免费，音频不离开本机。处理时显卡满载，机身温度与风扇噪声会升高。${g && html`<span class="choice-meta">${g.cuda ? `${g.name}，${g.total_gb} GB 显存` : "未检测到 NVIDIA 显卡"}</span>`}<//>
-      <${Choice} on=${cloud} name="云端" onPick=${() => place("cloud")}>使用 Modal 的云端显卡处理，此电脑几乎不发热，并可使用更多配音模型。需要联网，音频将上传至你的 Modal 账户。<span class="choice-meta">每月赠送 30 美元额度</span><//>
+      <${Choice} on=${!cloud} name="本机" onPick=${() => place("local")}>全部模型在此电脑上运行，免费，音频不离开本机。处理时显卡满载，机身温度与风扇噪声会升高。${g && html`<span class="choice-meta">${g.cuda ? `${g.name}，${g.total_gb} GB 显存` : "未检测到 NVIDIA 显卡"}</span>`}<//>
+      <${Choice} on=${cloud} name="云端" onPick=${() => place("cloud")}>全部模型在 Modal 的云端显卡上运行，包括翻译、语音识别与配音，速度较快，并可使用更大的模型。需要联网，音频与台词将上传至你的 Modal 账户。<span class="choice-meta">每月赠送 30 美元额度</span><//>
     </div>
-    ${cloud && html`<${Account} c=${c} load=${load}/>
-      <${Section} title="在云端执行的步骤" help="关闭的步骤仍在本机执行。"><div class="set-group">${STEPS.map((t) => html`
-        <${Item} key=${t.id} label=${t.label} help=${t.help}><${Switch} label=${t.label} checked=${s.compute[t.id]} onChange=${(v) => step(t.id, v)}/><//>`)}</div><//>`}
-    <p class="set-help">画面分析、混音与导出始终在本机执行，占用较低。视频画面不会上传。更改对之后开始的处理生效。</p>`;
+    ${cloud && html`<${Account} c=${c} load=${load}/>`}
+    <p class="set-help">选择云端后，本机仅负责读取视频、合成音轨与导出。原视频不会上传，仅发送声音、台词和用于检测人物的低清画面。更改对之后开始的处理生效。</p>`;
 }
 
-// ======================================================================= 配音模型
+// ======================================================================= 模型: everything that is a model, one section each
 
 const LANG = { en: "英语", zh: "中文", ja: "日语", ko: "韩语", fr: "法语", de: "德语", es: "西班牙语", it: "意大利语", pt: "葡萄牙语", ru: "俄语" };
 
 function Voice({ d, s, save, sys }) {
-  const inCloud = s.compute.where === "cloud" && s.compute.voice;
+  const inCloud = s.compute.where === "cloud";
   const pick = async (id, m) => {
     if (m.local || inCloud) return save({ tts: { model: id } });
-    if (!(await ask(`${m.name} 仅可在云端运行。选用后，配音生成将改为云端处理，其他步骤保持不变。`, { ok: "选用并改为云端" }))) return;
-    save({ tts: { model: id }, compute: s.compute.where === "cloud" ? { voice: true } : { where: "cloud", separate: false, asr: false, voice: true } });
+    if (!(await ask(`${m.name} 仅可在云端运行。选用后，处理位置将改为云端，全部模型均在云端运行。`, { ok: "选用并改为云端" }))) return;
+    save({ tts: { model: id }, compute: { where: "cloud" } });
   };
-  return html`<p class="set-help">当前配音在${inCloud ? "云端" : "本机"}生成。更换模型后，新生成的配音使用新模型，已有配音保留。</p>
+  return html`<${Section} title="配音" help="以角色的声音生成译文配音。更换模型后，新生成的配音使用新模型，已有配音保留。">
     <div class="choice-grid one" role="radiogroup" aria-label="配音模型">${Object.entries(d.tts_models).map(([id, m]) => html`
       <${Choice} key=${id} on=${s.tts.model === id} name=${m.name} onPick=${() => pick(id, m)} class="model"
         tags=${html`${sys?.recommend?.tts === id && html`<${Tag} kind="ok">推荐<//>`}<${Tag}>${m.local ? "本机或云端" : "仅云端"}<//>`}>
@@ -139,36 +129,49 @@ function Voice({ d, s, save, sys }) {
           ${m.measured && html`<span><b>${Math.round(m.measured.similarity * 100)}%</b>声线相似度</span><span><b>${Math.round(m.measured.wer * 100)}%</b>误读率</span><span><b>${m.measured.pace.toFixed(2)}</b>时长比</span>`}
           ${m.vram && html`<span><b>${m.vram} GB</b>本机显存</span>`}<span><b>${m.langs.length} 种</b>配音语言</span></span>
         <span class="choice-meta">${m.langs.map((l) => LANG[l]).join("、")}。许可：${m.license}。</span><//>`)}</div>
-    <p class="set-help">声线相似度、误读率与时长比以 14 句日译英动画台词测得，仅供参考。时长比为配音时长与原句时长之比，1.00 表示等长。</p>`;
+    <p class="set-help">声线相似度、误读率与时长比以 14 句日译英动画台词测得，仅供参考。时长比为配音时长与原句时长之比，1.00 表示等长。</p><//>`;
 }
-
-// ======================================================================= 翻译模型
 
 function Llm({ d, s, save }) {
   const [test, setTest] = useState(null);
+  const cloud = s.compute.where === "cloud", api_ = s.llm.via === "api";
   const preset = (k) => { const p = d.llm_presets[k]; setTest(null); save({ llm: { provider: k, ...(p.base_url ? { base_url: p.base_url } : {}), ...(p.model ? { model: p.model } : {}) } }); };
   const run = async () => {
     setTest({ busy: true });
     try { await save({}); setTest(await api.post("/api/settings/test-llm")); } catch (e) { setTest({ ok: false, error: e.message }); }
   };
   const field = (k) => (v) => { setTest(null); save({ llm: { [k]: v } }); };
-  return html`<p class="set-help">用于翻译台词，以及通读剧本并标注每句的情绪与表达方式。</p>
+  const via = (v) => { const k = v === "api" ? "deepseek" : "ollama", p = d.llm_presets[k]; setTest(null);
+    save({ llm: { via: v, ...((s.llm.provider === "ollama") === (v === "api") ? { provider: k, base_url: p.base_url, model: p.model } : {}) } }); };
+  const useCloudModel = (id) => { setTest(null); save({ llm: { via: "auto", cloud: id } }); };
+  return html`<${Section} title="翻译与剧本分析" help="通读剧本、判断每句的情绪与表达方式，并翻译台词。">
+    <div class="choice-grid one" role="radiogroup" aria-label="翻译与剧本分析模型">
+      ${cloud ? Object.entries(d.llm_models).map(([id, m]) => html`<${Choice} key=${id} on=${!api_ && s.llm.cloud === id} name=${m.name} onPick=${() => useCloudModel(id)} class="model" tags=${html`<${Tag}>云端<//>`}>
+          ${m.summary}<span class="choice-meta">许可：${m.license}。</span><//>`)
+        : html`<${Choice} on=${!api_} name="Ollama" onPick=${() => via("auto")} class="model" tags=${html`<${Tag}>本机<//>`}>使用此电脑上 Ollama 中的模型，无需联网。翻译质量取决于所选模型的大小。<//>`}
+      <${Choice} on=${api_} name="API 服务" onPick=${() => via("api")} class="model" tags=${html`<${Tag}>需要 API Key<//>`}>使用 DeepSeek、OpenAI 等付费服务，费用由服务方按 token 收取。<//>
+    </div>
     <div class="set-group form">
-      <${Item} label="服务"><${Select} value=${s.llm.provider} onChange=${(e) => preset(e.target.value)}>${Object.entries(d.llm_presets).map(([k, p]) => html`<option value=${k} disabled=${k === "dubduo"}>${p.label}</option>`)}<//><//>
+      ${api_ && html`<${Item} label="服务"><${Select} value=${s.llm.provider} onChange=${(e) => preset(e.target.value)}>${Object.entries(d.llm_presets).filter(([k]) => k !== "ollama").map(([k, p]) => html`<option value=${k} disabled=${k === "dubduo"}>${p.label}</option>`)}<//><//>`}
+      ${(api_ || !cloud) && html`
       <${Item} label="接口地址"><${Text} label="接口地址" value=${s.llm.base_url} onSave=${field("base_url")}/><//>
       <${Item} label="模型名称"><${Text} label="模型名称" value=${s.llm.model} onSave=${field("model")}/><//>
-      <${Item} label="API Key" help="仅保存在本机。"><${Text} label="API Key" type="password" value=${s.llm.api_key} placeholder=${s.llm.provider === "ollama" ? "本地 Ollama 无需填写" : "sk-…"} onSave=${field("api_key")}/><//>
-      <${Item} label="连接测试" help=${test && !test.busy ? html`<span class=${test.ok ? "ok-text" : "bad-text"}>${test.ok ? "连接正常，模型可用。" : "连接失败：" + test.error}</span>` : "发送一句示例台词，检查上述设置是否可用。"}>
+`}
+      ${api_ && html`<${Item} label="API Key" help="仅保存在本机。"><${Text} label="API Key" type="password" value=${s.llm.api_key} placeholder="sk-…" onSave=${field("api_key")}/><//>`}
+      <${Item} label="连接测试" help=${test && !test.busy ? html`<span class=${test.ok ? "ok-text" : "bad-text"}>${test.ok ? "连接正常，模型可用。" : "连接失败：" + test.error}</span>` : cloud && !api_ ? "发送一句示例台词，显卡启动需数分钟。" : "发送一句示例台词，检查上述设置是否可用。"}>
         ${test?.busy ? html`<${Wait} kind="test_llm" label="正在测试"/>` : html`<button class="btn" onClick=${run}>测试连接</button>`}<//>
-    </div>`;
+    </div><//>`;
 }
 
-// ======================================================================= 语音识别
-
-const Asr = ({ s, save }) => html`<div class="set-group form">
+const Asr = ({ s, save }) => html`<${Section} title="语音识别" help="识别原声台词，并回听配音以检查误读。"><div class="set-group form">
     <${Item} label="日语识别模型" help="默认为 litagin/anime-whisper，以动画与游戏台词训练，识别喊叫、喘息和口癖的准确率高于通用 Whisper。"><${Text} label="日语识别模型" value=${s.asr.model} onSave=${(v) => save({ asr: { model: v || "litagin/anime-whisper" } })}/><//>
     <${Item} label="其他语言" help="支持约 100 种语言，并在原声语言设为「自动识别」时判断视频的语言。"><span class="mono">whisper-large-v3-turbo</span><//>
-  </div>`;
+  </div><//>
+  <${Section} title="人声分离" help="从原声中分离人声与背景音乐。"><div class="set-group form">
+    <${Item} label="分离模型"><span class="mono">BS-RoFormer</span><//></div><//>`;
+
+const Models = (x) => html`<p class="set-help">处理位置为${x.s.compute.where === "cloud" ? "云端" : "本机"}，以下模型均在${x.s.compute.where === "cloud" ? "云端显卡" : "此电脑"}上运行${x.s.llm.via === "api" ? "，翻译除外" : ""}。</p>
+  <${Llm} ...${x}/><${Voice} ...${x}/><${Asr} ...${x}/>`;
 
 // ======================================================================= 导出与下载
 
@@ -307,7 +310,7 @@ export function Settings({ page: first = "look", onClose }) {
     }
     return queue.current;
   };
-  const Page = { look: Look, compute: Compute, voice: Voice, llm: Llm, asr: Asr, output: Output, usage: Usage, storage: Storage, about: About }[page];
+  const Page = { look: Look, compute: Compute, models: Models, output: Output, usage: Usage, storage: Storage, about: About }[page];
   // a field still being edited is saved by leaving it
   const close = () => { document.activeElement?.blur?.(); queue.current.then(onClose); };
   return html`<${PagedDialog} title="设置" pages=${PAGES} page=${page} onPage=${setPage} onClose=${close}>

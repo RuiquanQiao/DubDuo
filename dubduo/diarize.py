@@ -31,15 +31,9 @@ LOW_CONF = 0.10           # best-minus-second similarity margin under this → "
 
 
 def embed_segments(vocals, segments):
-    from . import control
-    embs = {}
-    for s in segments:
-        control.check()
-        a, b = int(s.start * SR), int(s.end * SR)
-        if b - a < SR * 0.25:
-            continue
-        embs[s.id] = voiceprint.embed(vocals[a:b], SR)
-    return embs
+    cut = [(s.id, int(s.start * SR), int(s.end * SR)) for s in segments]
+    cut = [(i, a, b) for i, a, b in cut if b - a >= SR * 0.25]
+    return dict(zip([i for i, _, _ in cut], voiceprint.embed_all([vocals[a:b] for _, a, b in cut], SR)))
 
 
 def _norm(C):
@@ -189,16 +183,18 @@ def pauses(x, min_len=0.12):
 def find_splits(vocals, segments, centroids: dict):
     """centroids: {char_id: emb} of the episode's characters. Returns [(seg_id, cut time, left char, right char)]."""
     C = {k: v / (np.linalg.norm(v) + 1e-9) for k, v in centroids.items()}
-    out = []
+    out, cuts, sides = [], {}, []
     for s in segments:
         if s.dur < 2 * SPLIT_MIN_SIDE + 0.2:
             continue
         x = vocals[int(s.start * SR):int(s.end * SR)]
+        cuts[s.id] = [c for c in pauses(x) if SPLIT_MIN_SIDE <= c <= s.dur - SPLIT_MIN_SIDE]
+        sides += [part for c in cuts[s.id] for part in (x[:int(c * SR)], x[int(c * SR):])]
+    prints = iter(voiceprint.embed_all(sides, SR))
+    for s in segments:
         best = None
-        for c in pauses(x):
-            if c < SPLIT_MIN_SIDE or s.dur - c < SPLIT_MIN_SIDE:
-                continue
-            a, b = voiceprint.embed(x[:int(c * SR)], SR), voiceprint.embed(x[int(c * SR):], SR)
+        for c in cuts.get(s.id, []):
+            a, b = next(prints), next(prints)
             sim = float(a @ b)
             if sim >= SPLIT_SIDE_SIM:
                 continue
