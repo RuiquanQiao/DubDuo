@@ -194,7 +194,7 @@ class LocalQwen:
 
 
 def engine(model_id, lang):
-    """The chosen voice model where the user wants it to run (设置 › 模型, 处理位置). Says why when it can't."""
+    """The chosen voice model where the user wants it to run (设置 › 模型). Says why when it can't."""
     from . import cloud, settings
     info = settings.TTS_MODELS.get(model_id)
     if info and lang not in info["langs"]:
@@ -204,7 +204,7 @@ def engine(model_id, lang):
         v.workers = cloud.WORKERS[info["engine"]]
         return v
     if info and not info["local"]:
-        raise RuntimeError(f"{info['name']} 仅可在云端运行，请在「设置 › 处理位置」中改为云端，或在「设置 › 模型」中选择其他配音模型。")
+        raise RuntimeError(f"{info['name']} 仅可在云端运行，请在「设置 › 模型」中将处理位置改为云端，或选择其他配音模型。")
     return LocalQwen(model_id)
 
 

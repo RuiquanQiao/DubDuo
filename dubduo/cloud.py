@@ -1,4 +1,4 @@
-"""Running the heavy steps on Modal instead of this computer's graphics card (设置 › 处理位置).
+"""Running the heavy steps on Modal instead of this computer's graphics card (设置 › 模型).
 
 The user's own Modal account does the work: 30 dollars of computing a month are free, and with the spend limit at 0 it
 simply refuses when they are used up. What runs there is cloud_app.py; this file signs in, puts it there, sends the
@@ -63,7 +63,7 @@ _lock = threading.RLock()
 def client():
     t = _token()
     if not t:
-        raise CloudError("尚未连接 Modal 账号，请在「设置 › 处理位置」中连接。")
+        raise CloudError("尚未连接 Modal 账号，请在「设置 › 模型」中连接。")
     with _lock:
         if _client["id"] != t[0]:
             import modal
@@ -79,11 +79,11 @@ def explain(e):
     text = " ".join(str(e).split())
     low = text.lower()
     if isinstance(e, m.AuthError):
-        return "Modal 拒绝了登录信息，令牌可能已撤销。请在「设置 › 处理位置」中重新连接账号。"
+        return "Modal 拒绝了登录信息，令牌可能已撤销。请在「设置 › 模型」中重新连接账号。"
     if any(w in low for w in ("spend limit", "spending limit", "budget", "billing", "out of credit", "insufficient credit")):
-        return "Modal 本月的免费额度已用完，或已达到账号的消费上限。可等待下月额度恢复，或在「设置 › 处理位置」中改为本机处理。"
+        return "Modal 本月的免费额度已用完，或已达到账号的消费上限。可等待下月额度恢复，或在「设置 › 模型」中将处理位置改为本机。"
     if isinstance(e, (m.ConnectionError, ConnectionError, TimeoutError)) and not isinstance(e, m.FunctionTimeoutError):
-        return "无法连接 Modal，请检查网络后重试，或在「设置 › 处理位置」中改为本机处理。"
+        return "无法连接 Modal，请检查网络后重试，或在「设置 › 模型」中将处理位置改为本机。"
     if isinstance(e, m.ImageBuildError):
         return f"云端环境未能建立：{text[:300]}"
     if isinstance(e, m.FunctionTimeoutError):

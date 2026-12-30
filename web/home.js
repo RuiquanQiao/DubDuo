@@ -123,8 +123,8 @@ export function SetupCheck({ openSettings }) {
   if (!s) return null;
   const items = [
     [s.ffmpeg, "FFmpeg", s.ffmpeg ? "已安装" : html`未找到。请安装 <a href="https://www.gyan.dev/ffmpeg/builds/" target="_blank">FFmpeg</a> 并加入 PATH（或在命令行运行 <span class="path">winget install Gyan.FFmpeg</span>），然后重启 DubDuo。`],
-    [s.compute !== "cloud" || s.cloud_account, "云端", html`尚未连接 Modal 账户，云端处理无法开始。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("compute"); }}>打开设置</a>`],
-    [s.gpu.cuda || s.compute === "cloud", "显卡", html`${s.recommend.text}也可<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("compute"); }}>改用云端处理</a>，无需本机显卡。`],
+    [s.compute !== "cloud" || s.cloud_account, "云端", html`尚未连接 Modal 账户，云端处理无法开始。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>`],
+    [s.gpu.cuda || s.compute === "cloud", "显卡", html`${s.recommend.text}也可<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>改用云端处理</a>，无需本机显卡。`],
     [s.llm_ok === true || s.llm_cloud, "翻译模型", s.llm_ok === true ? "连接正常" : s.llm_ok === false ? html`上次连接测试未通过。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>` : html`尚未配置。<a href="#" onClick=${(e) => { e.preventDefault(); openSettings("models"); }}>打开设置</a>，选择一个服务（本地 Ollama、DeepSeek、OpenAI 等）并测试连接。`],
   ];
   const todo = items.filter((i) => !i[0]);

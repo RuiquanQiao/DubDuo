@@ -456,7 +456,7 @@ def ui_lane(base, fx, jobs):
     def settings_cloud(b):  # 云端 chosen without an account: what to do next is on the page
         req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}})
         try:
-            settings("compute", "document.querySelector('.modal').innerText.includes('Modal 账户')")(b)
+            settings("models", "document.querySelector('.modal').innerText.includes('Modal 账户')")(b)
             if "连接" not in b.js("document.querySelector('.modal').innerText"):
                 raise AssertionError("no way to connect an account")
         finally:
@@ -475,8 +475,29 @@ def ui_lane(base, fx, jobs):
             finally:
                 req(base, "PUT", "/api/settings", back)
         return f
-    models_cloud = models_with({"compute": {"where": "cloud"}}, {"compute": {"where": "local"}}, {"Gemma 4 31B": True, "使用此电脑上 Ollama": False, "API Key": True, "接口地址": False})
+    models_cloud = models_with({"compute": {"where": "cloud"}}, {"compute": {"where": "local"}}, {"Gemma 4 31B": True, "使用此电脑上 Ollama": False, "API Key": True, "接口地址": False, "Fish Audio Drama 3": True, "所需显存": False, "连接账户": True})
+    models_local = models_with({"compute": {"where": "local"}}, {}, {"使用此电脑上 Ollama": True, "Gemma 4 31B": False, "还可选用 IndexTTS-2.5、Fish Audio Drama 3": True, "语速偏慢": False, "所需显存": True, "连接账户": False})
     models_api = models_with({"llm": {"via": "api", "provider": "deepseek"}}, {"llm": {"via": "auto", "provider": "ollama"}}, {"接口地址": True, "DeepSeek": True})
+
+    def settings_place(b):  # 处理位置 decides what the page below offers, at once, and a voice that cannot run there is replaced
+        req(base, "PUT", "/api/settings", {"compute": {"where": "cloud"}, "tts": {"model": "fishaudio/drama-3"}})
+        try:
+            settings("models")(b)
+            pick = lambda name: b.js("[...document.querySelectorAll('[aria-label=\"处理位置\"] [role=radio]')].find((e) => e.querySelector('.choice-name').textContent === '%s').click()" % name)
+            names = lambda: b.js("[...document.querySelectorAll('[aria-label=\"配音模型\"] .choice-name')].map((e) => e.textContent)")
+            cloud = names()
+            pick("本机")
+            b.wait(0.8)
+            local, stored = names(), b.js("fetch('/api/settings').then((r) => r.json()).then((r) => r.settings.tts.model)")
+            chosen = b.js("document.querySelectorAll('[aria-label=\"配音模型\"] [aria-checked=true]').length")
+            if len(cloud) != 4 or local != ["Qwen3-TTS 1.7B", "Qwen3-TTS 0.6B"] or not stored.startswith("Qwen/") or chosen != 1:
+                raise AssertionError(f"cloud offers {cloud}, this computer {local}, stored {stored}, {chosen} chosen")
+            pick("云端")
+            b.wait(0.8)
+            if len(names()) != 4:
+                raise AssertionError("back in the cloud its voices are missing")
+        finally:
+            req(base, "PUT", "/api/settings", {"compute": {"where": "local"}, "tts": {"model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"}})
 
     def fullscreen(b):
         """The player fills the screen, the controls leave while it plays, and leaving gives the page back (2026-12-30)."""
@@ -650,7 +671,7 @@ def ui_lane(base, fx, jobs):
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
              "episode_menu": episode_menu, "rename_episode": rename_episode,
-             "settings_look": settings("look"), "settings_compute": settings("compute"), "settings_cloud": settings_cloud, "settings_models": settings("models"), "settings_models_api": models_api, "settings_models_cloud": models_cloud,
+             "settings_look": settings("look"), "settings_cloud": settings_cloud, "settings_place": settings_place, "settings_models": models_local, "settings_models_api": models_api, "settings_models_cloud": models_cloud,
              "settings_output": settings("output"), "settings_storage": settings("storage", "document.querySelector('.modal').innerText.includes('各集工作文件')"),
              "settings_usage": settings("usage", "document.querySelectorAll('.use-table').length === 2"), "settings_about": settings("about"), "settings_apply": settings_apply, "fullscreen": fullscreen, "editor_picture": editor_picture, "editor": editor("long_names_s1"), "editor_whole_episode": editor("whole_episode_s2"),
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),

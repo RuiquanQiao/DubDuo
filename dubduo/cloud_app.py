@@ -1,4 +1,4 @@
-"""The part of DubDuo that runs on Modal (设置 › 处理位置 › 云端): everything that loads a graphics card.
+"""The part of DubDuo that runs on Modal (设置 › 模型 › 云端): everything that loads a graphics card.
 
 - Separate   voices out of the soundtrack          the same code as on this computer (separate.py)
 - Whisper    speech recognition and listening back  the same code (asr.py)

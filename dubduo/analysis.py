@@ -1,4 +1,4 @@
-"""The small measurements on sound and picture, here or in the cloud, whichever 设置 › 处理位置 says.
+"""The small measurements on sound and picture, here or in the cloud, whichever 设置 › 模型 says.
 
 Each is a function of one clip. Together they are most of what a computer still had to do when every model was in the
 cloud: finding heads in the picture alone kept all processor cores at work for 8 minutes of a 12-minute video (2026-12-30).

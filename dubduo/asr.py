@@ -178,7 +178,7 @@ def on_model(what, model_id, clips, lang, batch=8, progress=None):
 
 
 def run(what, model_id, clips, lang, progress=None):
-    """on_model where the user wants recognition to run (设置 › 处理位置)."""
+    """on_model where the user wants recognition to run (设置 › 模型)."""
     if not clips:
         return []
     from . import cloud

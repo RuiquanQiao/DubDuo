@@ -1,4 +1,4 @@
-"""With 设置 › 处理位置 on 云端 this computer measures nothing itself (2026-12-30: the search for heads in the picture kept all its
+"""With 设置 › 模型 on 云端 this computer measures nothing itself (2026-12-30: the search for heads in the picture kept all its
 processor cores busy although the cloud was chosen), and a soundtrack separated in pieces is one soundtrack again.
 The cloud is a stand-in: no account, no network. Run: python tests/test_analysis.py"""
 import io

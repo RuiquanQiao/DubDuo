@@ -1,4 +1,4 @@
-"""Local or cloud (设置 › 处理位置, 2026-12-30; dubduo/cloud.py): which step runs where, what a voice model that only runs in
+"""Local or cloud (设置 › 模型, 2026-12-30; dubduo/cloud.py): which step runs where, what a voice model that only runs in
 the cloud does on this computer, several lines at once, stopping, and a model that fails. The cloud is replaced by a stand-in:
 no account, no network, no graphics card. Run: python tests/test_cloud.py"""
 import atexit
