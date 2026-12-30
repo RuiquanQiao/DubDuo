@@ -19,6 +19,54 @@ CHUNK = 40
 _cache = {}
 
 
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def number(n):
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else "")
+    for size, name in ((10 ** 9, "billion"), (10 ** 6, "million"), (1000, "thousand"), (100, "hundred")):
+        if n >= size:
+            return f"{number(n // size)} {name}" + (f" {number(n % size)}" if n % size else "")
+
+
+def _year(n):
+    if n // 100 % 10 and n % 100 == 0:
+        return f"{number(n // 100)} hundred"
+    if 2000 <= n < 2010 or n % 1000 == 0:
+        return number(n)
+    return f"{number(n // 100)} " + (f"oh {number(n % 100)}" if n % 100 < 10 else number(n % 100))
+
+
+_ORDINAL = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}
+
+
+def _ordinal(n):
+    head, sep, last = re.match(r"(.*?)([ -]?)([a-z]+)$", number(n)).groups()
+    return head + sep + (_ORDINAL.get(last) or (last[:-1] + "ieth" if last.endswith("y") else last + "th"))
+
+
+def plain(text):
+    """English numbers and symbols written out by rule, for when the language model gives no usable answer. Plainer than
+    its reading ("211" is a number here, not a name), but English: digits left in are read in the original's language."""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text)
+    t = re.sub(r"(?<=\d),(?=\d{3})", "", t)
+    t = re.sub(r"([$€£¥])\s?(\d+(?:\.\d+)?)(\s?[kKmM]\b)?", lambda m: f"{m[2]}{m[3] or ''} " + {"$": "dollars", "€": "euros", "£": "pounds", "¥": "yuan"}[m[1]], t)
+    t = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])(?!st\b|nd\b|rd\b|th\b|s\b)", " ", t)
+    t = re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", lambda m: _ordinal(int(m[1])), t)
+    t = re.sub(r"\b(\d{2}|[12]\d{3})s\b", lambda m: re.sub(r"y$", "ie", _year(int(m[1])) if len(m[1]) == 4 else number(int(m[1]))) + "s", t)
+    t = re.sub(r"(\d+)\.(\d+)", lambda m: f"{number(int(m[1]))} point " + " ".join(number(int(d)) for d in m[2]), t)
+    t = re.sub(r"\b(1[1-9]\d\d|20\d\d)\b(?!\s*(?:[kKmM]\b|%))", lambda m: _year(int(m[1])), t)
+    t = re.sub(r"\d+", lambda m: number(int(m[0])) if len(m[0]) < 13 else " ".join(number(int(d)) for d in m[0]), t)
+    for a, b in (("%", " percent"), ("&", " and "), ("@", " at "), ("+", " plus "), ("=", " equals "), ("/", " or "), ("#", " number ")):
+        t = t.replace(a, b)
+    return re.sub(r" +([,.!?;:])", r"\1", re.sub(r"\s+", " ", t)).strip()
+
+
 def needs(text):
     return bool(NEEDS.search(text or ""))
 
@@ -29,13 +77,18 @@ def _key(project, text):
 
 def prepare(project, items):
     """Write out the lines that need it, in a few calls. items: [(segment, text)]. Fills the cache;
-    a failed call leaves those lines as written (the voice model then reads them as before)."""
+    a line without a usable answer is asked for once more, then say() writes it out by rule where there is one."""
     todo, seen = [], set()
     for s, t in items:
         k = _key(project, t)
         if needs(t) and k not in _cache and k not in seen:
             seen.add(k)
             todo.append((s, t))
+    _ask(project, todo)
+    _ask(project, [(s, t) for s, t in todo if _key(project, t) not in _cache])
+
+
+def _ask(project, todo):
     lang = langs.name(project.tgt_lang)
     for i in range(0, len(todo), CHUNK):
         part = todo[i:i + CHUNK]
@@ -72,4 +125,4 @@ def say(project, seg, text):
     k = _key(project, text)
     if k not in _cache:
         prepare(project, [(seg, text)])
-    return _cache.get(k, text)
+    return _cache.get(k) or (plain(text) if project.tgt_lang == "en" else text)

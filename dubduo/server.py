@@ -459,7 +459,7 @@ def get_project(pid: str):
     s = series_mod.of(p)
     bases = script.baselines(p)
     arousal = {x.id: script.line_arousal(x, bases) for x in p.segments if x.prosody}
-    return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p),
+    return {"project": p.to_json(), "jobs": pipeline.jobs_for(pid), "rate": pipeline.calibrated_rate(p), "merge": pipeline.merge_suggestions(p), "same": pipeline.same_person(p),
             "arousal": {k: v for k, v in arousal.items() if v is not None},
             "report": qc.report(p),
             "history": history.labels(pid),
@@ -1098,14 +1098,14 @@ def add_character(pid: str, data: dict = Body(...)):
 
 @app.post("/api/projects/{pid}/characters/{cid}/merge")
 def merge_character(pid: str, cid: str, data: dict = Body(...)):
+    """Merge this character (or several: `also`) into another."""
     into = data["into"]
     history.record(pid, "合并角色")
 
     def fn(p):
-        for s in p.segments:
-            if s.speaker == cid:
-                s.speaker = into
-        p.characters = [c for c in p.characters if c.id != cid]
+        if not p.char(into):
+            raise HTTPException(404, "该角色不存在，可能已被合并或删除。")
+        pipeline.merge_characters(p, [cid, *data.get("also", [])], into)
     return {"project": update(pid, fn).to_json()}
 
 

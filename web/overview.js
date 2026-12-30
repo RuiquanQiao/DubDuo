@@ -1,10 +1,10 @@
 // Episode overview (no line selected): status, characters, project, export, glossary.
 import { Icon } from "./icons.js";
 import { useEffect, useState } from "preact/hooks";
-import { api, fmt, verName, hasIssue, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
-import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select, CloseButton, IconButton } from "./ui.js";
+import { api, fmt, verName, FLAG_LABEL, INFO_FLAGS, langLabel, langText, SRC_LANGS, DUB_LANGS } from "./api.js";
+import { toast, native, html, takeStale, takeUnspoken, Wait, KIND_LABEL, openExport, revealExport, ask, askText, ColorField, Select, CloseButton, IconButton, MoreButton, Switch } from "./ui.js";
 
-export function Overview({ p, base, load, setFilter, busy, merge, report, setP, onJump, series, versions, run }) {
+export function Overview({ p, base, load, setFilter, busy, merge, same = [], report, setP, onJump, series, versions, run }) {
   const [lib, setLib] = useState([]);
   const [savingChar, setSavingChar] = useState("");
   // the voices of this episode's project only: each project has its own voice library
@@ -12,94 +12,87 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
   useEffect(() => { p.series_id ? api.get(`/api/series/${p.series_id}/voices`).then(setLib) : setLib([]); }, [p.series_id, saved]);
   const segsOf = (cid) => p.segments.filter((s) => s.speaker === cid);
   const patchChar = async (cid, data) => { try { await api.patch(`${base}/characters/${cid}`, data); load(); } catch (e) { toast(e.message, true); } };
-  const issues = p.segments.filter(hasIssue);
-  const stale = p.segments.filter((s) => takeStale(s));
-  const unspoken = p.segments.filter((s) => !takeStale(s) && takeUnspoken(s) && s.mode !== "original");
-  const guesses = p.segments.filter((s) => s.flags.includes("speaker_guess"));
-  const st = (k) => p.segments.filter((s) => s.fit && s.fit.status === k).length;
+  const live = (s) => s.mode !== "original" && !s.locked && (segChar(s)?.dub ?? true);
+  const segChar = (s) => p.characters.find((c) => c.id === s.speaker);
+  const run_ = async (stage, data) => { try { await api.post(`${base}/run/${stage}`, data || {}); load(); } catch (e) { toast(e.message, true); } };
+  // takes that are out of date or read wrong: one list, one button, each line counted once under its first reason;
+  // a misread line drawn three times already will not come out better by another draw
+  const old = [["说话人或台词已更改", takeStale], ["数字可能按原声的语言读出", takeUnspoken], ["读音与台词不符", (s) => s.flags.includes("misread") && s.takes.length < 3]];
+  const why = {}, again = [];
+  for (const s of p.segments.filter(live)) { const r = old.find(([, is]) => is(s)); if (r) { why[r[0]] = (why[r[0]] || 0) + 1; again.push(s.id); } }
+  // what needs a look, by reason: click to list those lines
+  const looks = Object.entries(FLAG_LABEL).filter(([k]) => !INFO_FLAGS.has(k)).map(([k, [label]]) => [k, label, p.segments.filter((s) => s.flags.includes(k)).length])
+    .filter(([, , n]) => n > 0).sort((a, b) => b[2] - a[2]);
   const voiced = p.segments.filter((s) => s.take_id).length;
+  const sameIds = new Set(same.flat());
+  const nameOf = (id) => p.characters.find((c) => c.id === id)?.name || "";
+  const merge_ = async (ids, into, revoice) => {
+    try {
+      const r = await api.post(`${base}/characters/${ids[0]}/merge`, { into, also: ids.slice(1) });
+      const stale = r.project.segments.filter((s) => takeStale(s) && s.mode !== "original" && !s.locked).map((s) => s.id);
+      if (revoice && stale.length) await api.post(`${base}/run/voice`, { only: stale });
+      toast(`已合并为「${nameOf(into)}」。` + (!stale.length ? "" : revoice ? `正在重新配音 ${stale.length} 句。` : `${stale.length} 句配音仍为合并前的声音，可在「概览」中重新配音。`));
+      load();
+    } catch (e) { toast(e.message, true); }
+  };
+  const saveVoice = async (c) => {
+    setSavingChar(c.id);
+    try { await api.post(`${base}/characters/${c.id}/save-to-library`); toast(`「${c.name}」已存入声音库`); load(); } catch (e) { toast(e.message, true); }
+    setSavingChar("");
+  };
+  const charMenu = (c) => {
+    const others = p.characters.filter((x) => x.id !== c.id), near = merge.filter((m) => m.a === c.id || m.b === c.id).map((m) => (m.a === c.id ? m.b : m.a));
+    others.sort((a, b) => near.includes(b.id) - near.includes(a.id));
+    return [
+      ...(c.name_source === "ai" ? [{ label: "确认此名称", title: "剧本分析依据：" + c.name_evidence, fn: () => patchChar(c.id, { confirm_name: true }) }, "-"] : []),
+      { label: "合并至", disabled: !others.length, sub: others.map((x) => ({ label: x.name + (near.includes(x.id) ? "（声音相近）" : ""), title: "台词归入该角色，其声音从合并后的全部台词中重新选取。", fn: () => merge_([c.id], x.id) })) },
+      ...(c.name_source !== "song" ? [{ label: "存入声音库", disabled: !!savingChar, title: "存入项目声音库，项目中的其他集可按声音自动识别该角色", fn: () => saveVoice(c) }] : []),
+    ];
+  };
   return html`
     <div class="box">
-      <h4>概览</h4>
-      <div class="row" style="flex-wrap:wrap;gap:6px">
-        <span class="pill">共 ${p.segments.length} 句</span>
-        <span class="pill">已配音 ${voiced} 句</span>
-        ${voiced > 0 && html`<span class="pill ok">时长吻合 ${st("ok") + st("stretched")}</span>
-        <span class="pill warn">语速偏快 ${st("tight")}</span>
-        <span class="pill bad">超出时长 ${st("overflow")}</span>
-        <span class="pill blue">明显偏短 ${st("short")}</span>`}
-      </div>
+      <h4>概览 <span class="faint">${p.segments.length} 句，已配音 ${voiced} 句</span></h4>
       ${report.lines > 0 && html`<div class="qc">
         <div title="配音在原句时长内且未明显加速的比例"><b>${Math.round(report.fit_ok * 100)}%</b>时长吻合</div>
-        <div title="加速超过 1.2 倍的台词比例，越低越自然"><b class=${report.fast > 0.15 ? "warn" : ""}>${Math.round(report.fast * 100)}%</b>加速超过 1.2 倍</div>
+        <div title="加速超过 1.2 倍的台词比例，越低越自然"><b class=${report.fast > 0.15 ? "warn" : ""}>${Math.round(report.fast * 100)}%</b>明显加速</div>
         <div title="配音与原声说话时段的重合度。人工配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
-        <div title="经语音识别回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
-      </div>
-      ${report.emo_checked > 0 && html`<div class="row hint"><span>情绪校验：已检查 ${report.emo_checked} 句，其中 <b style=${{ color: report.emo_flat ? "var(--warn)" : "inherit" }}>${report.emo_flat}</b> 句原句情绪强烈而配音明显平淡。</span>
-        ${report.emo_flat > 0 && html`<button class="btn sm" onClick=${() => setFilter("issues")}>查看</button>`}</div>`}
-      <div class="row hint">
-        ${report.checked < report.lines && html`<button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/qc`); load(); }}>回听校验其余 ${report.lines - report.checked} 句</button>`}
-        <span>回听校验以语音识别逐句核对配音，找出漏词、误读和截断。</span>
+        <div title="以语音识别逐句回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
       </div>`}
+      ${again.length > 0 && html`<div class="notice"><span>${again.length} 句需要重新配音：${Object.entries(why).map(([k, n]) => `${k} ${n} 句`).join("，")}。原配音版本保留。</span>
+        <button class=${"btn" + (same.length ? "" : " primary")} disabled=${busy} onClick=${() => run_("voice", { only: again })}>重新配音</button></div>`}
+      ${report.lines > 0 && report.checked < report.lines && html`<div class="notice"><span>${report.lines - report.checked} 句配音尚未回听校验。</span>
+        <button class="btn" disabled=${busy} title="以语音识别逐句核对配音，读音不符的自动重新配音" onClick=${() => run_("qc")}>回听校验</button></div>`}
       <${ReviewNote} p=${p} busy=${busy} run=${run}/>
-      ${issues.length > 0 && html`<div class="row"><span class="hint">${issues.length} 句待处理。</span><button class="btn sm" onClick=${() => setFilter("issues")}>筛选这些台词</button></div>`}
-      <div class="hint">在列表中选择一句台词，即可修改原文、按要求重新翻译、重新配音、选择配音版本或调整时长。</div>
+      ${looks.length > 0 && html`<div class="chips" role="group" aria-label="按问题筛选台词">${looks.map(([k, label, n]) => html`<button class="btn sm" title="在列表中只显示这些台词" onClick=${() => setFilter("flag:" + k)}>${label}<span class="faint">${n}</span></button>`)}</div>`}
+    </div>
+    <div class="box">
+      <h4>角色 <span class="faint">${p.characters.length} 个</span><div class="grow"></div>
+        <button class="btn sm" disabled=${busy} title="通读整集台词，识别仍为「角色 A」等占位名的角色，并标注每句的情绪和表达方式" onClick=${() => run("script")}>剧本分析</button></h4>
+      ${same.map((g) => html`<div class="notice same"><span><b>以下 ${g.length} 个角色为同一人的声音</b>：${g.map(nameOf).join("、")}。合并后，声音从该角色的全部台词中重新选取。</span>
+        <span class="acts"><button class="btn" disabled=${busy} onClick=${() => merge_(g.slice(1), g[0])}>仅合并</button>
+        <button class="btn primary" disabled=${busy} title="合并后，仅重新配音原先归在其他角色名下的台词" onClick=${() => merge_(g.slice(1), g[0], true)}>合并并重新配音</button></span></div>`)}
+      <div class="chars" data-rows>
+        ${p.characters.map((c, i) => html`<div class="char">
+          <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
+          <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${i + 1}</span>
+          <${IconButton} icon="play" class="sm" size="meta" label="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}/>
+          <input type="text" value=${c.name} title=${c.name} aria-label="角色名称" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
+          <span class="faint mono count">${segsOf(c.id).length} 句</span>
+          <span class="from">${c.library_id ? html`<span class="pill ok" title=${c.name_source === "library" ? "声音与声音库中的角色一致，已自动命名" : "已存入声音库"}>声音库</span>`
+            : c.name_source === "song" ? html`<span class="pill blue" title="片头曲、片尾曲和插曲的歌词保留原唱，不翻译也不配音。选中单句后可改为台词。">歌词</span>`
+            : c.name_source === "ai" ? html`<span class="pill blue" title=${"剧本分析依据：" + c.name_evidence}>剧本识别</span>` : ""}</span>
+          <label class="dub" title="关闭后，该角色保留原声"><${Switch} checked=${c.dub} label=${`为「${c.name}」配音`} onChange=${(v) => patchChar(c.id, { dub: v })}/>配音</label>
+          <${MoreButton} items=${() => charMenu(c)} size="text"/>
+          ${c.ai_name && !sameIds.has(c.id) && c.ai_name.split("（")[0] !== c.name && html`<div class="suggest hint"><span>建议名称：${c.ai_name}${c.name_evidence ? "。依据：" + c.name_evidence : ""}</span>
+            <${IconButton} icon="check" class="sm" size="text" label="采用此名称" onClick=${() => patchChar(c.id, { accept_ai_name: true })}/></div>`}
+          ${savingChar === c.id && html`<div class="suggest"><${Wait} kind="save_char" label="正在存入声音库"/></div>`}
+        </div>`)}
+      </div>
+      <div class="row"><button class="btn sm" onClick=${async () => { await api.post(`${base}/characters`, { name: "新角色" }); load(); }}><${Icon} name="plus" size="tag"/>添加角色</button>
+        <span class="hint grow">修改一句的说话人时，声音相近的台词同步修改。</span></div>
     </div>
     <${ExportBox} p=${p} base=${base}/>
     <${ArcBox} p=${p} onJump=${onJump}/>
-    <div class="box">
-      <h4>角色 <div class="grow"></div>
-        <button class="btn sm" disabled=${busy} title="通读整集台词，识别仍为「角色 A」等占位名的角色，并标注每句的情绪和表达方式"
-          onClick=${() => run("script")}>剧本分析</button></h4>
-      <div class="hint">
-        建议顺序：试听每个角色并修改名称；将被拆分的同一角色合并；在列表中处理「说话人待确认」的台词，选中后按数字键修改。
-        修改一句的说话人时，声音相近的台词会同步修改。按住 Shift 或 Ctrl 单击可多选。
-      </div>
-      ${guesses.length > 0 && html`<div class="hint">${guesses.length} 句说话人待确认。</div>`}
-      ${stale.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${stale.length} 句的说话人或${langText(p.tgt_lang)}台词已更改，配音仍为修改前的版本。</span>
-        <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: stale.map((s) => s.id) }); load(); }}>重新配音 ${stale.length} 句</button></div>`}
-      ${unspoken.length > 0 && html`<div class="row"><span class="hint" style="color:var(--warn)">${unspoken.length} 句含数字或符号，配音时可能按原声的语言读出（如 2025 读成中文）。重新配音后按${langText(p.tgt_lang)}读法读出。</span>
-        <button class="btn sm" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { only: unspoken.map((s) => s.id) }); load(); }}>重新配音 ${unspoken.length} 句</button></div>`}
-      ${merge.length > 0 && html`<div class="hint">以下角色声音相近，可能为同一人（如同一角色的平静与喊叫被分开）：
-        <div class="chips" style="margin-top:4px">${merge.filter((m) => p.characters.find((c) => c.id === m.a) && p.characters.find((c) => c.id === m.b)).map((m) => {
-          const a = p.characters.find((c) => c.id === m.a), b = p.characters.find((c) => c.id === m.b);
-          return html`<button class="btn sm" title=${`声纹相似度 ${m.sim}`} onClick=${async () => { await api.post(`${base}/characters/${b.id}/merge`, { into: a.id }); load(); }}>
-            <span class="dot" style=${{ background: a.color }}></span>${a.name} ＋ <span class="dot" style=${{ background: b.color }}></span>${b.name}</button>`;
-        })}</div></div>`}
-      <div class="chars">
-        ${p.characters.map((c) => html`<div class="char">
-          <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
-          <div class="row">
-            <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${p.characters.indexOf(c) + 1}</span>
-            <${IconButton} icon="play" class="sm" size="meta" label="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}/>
-            <input type="text" value=${c.name} style="flex:1 1 18.5em;min-width:18.5em;max-width:24em" onChange=${(e) => patchChar(c.id, { name: e.target.value })}/>
-            <span class="faint">${segsOf(c.id).length} 句</span>
-            ${c.library_id && html`<span class="pill ok" title="已存入声音库">声音库</span>`}
-            ${c.name_source === "library" && html`<span class="pill ok" title="声音与声音库中的角色一致，已自动命名">声音识别</span>`}
-            ${c.name_source === "song" && html`<span class="pill blue" title="片头曲、片尾曲和插曲的歌词保留原唱，不翻译也不配音。选中单句后可改为台词。">歌词</span>`}
-            ${c.name_source === "ai" && html`<span class="pill blue" title=${"剧本分析依据：" + c.name_evidence}>剧本识别</span>
-              <${IconButton} icon="check" class="sm" size="text" label="确认此名称" onClick=${() => patchChar(c.id, { confirm_name: true })}/>`}
-          </div>
-          ${c.ai_name && html`<div class="row hint" style="grid-column:2/4">
-            <span title=${c.name_evidence}>建议名称：${c.ai_name}${c.name_evidence ? "。依据：" + c.name_evidence : ""}</span>
-            <button class="btn sm" onClick=${() => patchChar(c.id, { accept_ai_name: true })}>采用</button></div>`}
-          <div class="row">
-            <label class="row" style="gap:4px;font-size:var(--fs-meta)" title="取消勾选则该角色保留原声"><input type="checkbox" checked=${c.dub} onChange=${(e) => patchChar(c.id, { dub: e.target.checked })}/>配音</label>
-            <${Select} class="btn sm" value="" onChange=${async (e) => { if (e.target.value) { await api.post(`${base}/characters/${c.id}/merge`, { into: e.target.value }); load(); } }}>
-              <option value="">合并至…</option>
-              ${p.characters.filter((x) => x.id !== c.id).map((x) => html`<option value=${x.id}>${x.name}</option>`)}
-            <//>
-            ${c.name_source !== "song" && html`<button class="btn sm" disabled=${!!savingChar} title="存入项目声音库，项目中的其他集可按声音自动识别该角色" onClick=${async () => {
-              setSavingChar(c.id);
-              try { await api.post(`${base}/characters/${c.id}/save-to-library`); toast(`「${c.name}」已存入声音库`); load(); } catch (e) { toast(e.message, true); }
-              setSavingChar("");
-            }}>存入声音库</button>`}
-          </div>
-          ${savingChar === c.id && html`<${Wait} kind="save_char" label="正在存入声音库"/>`}
-        </div>`)}
-        <button class="btn sm" style="align-self:flex-start" onClick=${async () => { await api.post(`${base}/characters`, { name: "新角色" }); load(); }}><${Icon} name="plus" size="tag"/>添加角色</button>
-      </div>
-    </div>
     <div class="box">
       <h4>批量操作</h4>
       <div class="row" style="flex-wrap:wrap">
@@ -134,8 +127,9 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
       </div>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn" disabled=${busy} onClick=${async () => { if (await ask("重新翻译所有未锁定的台词？", { ok: "全部重新翻译" })) { await api.post(`${base}/run/translate`, { only: p.segments.filter((s) => !s.locked).map((s) => s.id) }); load(); } }}>全部重新翻译</button>
-        <button class="btn" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, { regenerate: true }); load(); }}>全部重新配音</button>
-        <button class="btn" disabled=${busy} onClick=${async () => { await api.post(`${base}/run/voice`, {}); load(); }}>补全未配音的台词</button>
+        <button class="btn" disabled=${busy} onClick=${async () => { if (await ask("重新配音所有未锁定的台词？原配音版本保留，可逐句切换。", { ok: "全部重新配音" })) run_("voice", { regenerate: true }); }}>全部重新配音</button>
+        <button class="btn" disabled=${busy} onClick=${() => run_("voice")}>补全未配音的台词</button>
+        <button class="btn" disabled=${busy} title=${REVIEW} onClick=${() => run("review")}>复查台词</button>
       </div>
       <div class="hint">已锁定的台词不受批量操作影响。</div>
     </div>
@@ -147,7 +141,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, report, setP, 
         ${[...versions.runs].reverse().map((r) => html`<div class="hint mono">${new Date(r.at * 1000).toLocaleString()}　${r.stage}　${r.ver}</div>`)}</details>`}
     </div>`}
     <${VocabBox} p=${p} base=${base} setP=${setP} onJump=${onJump}/>
-    ${(p.usage.calls || 0) > 0 && html`<div class="hint">本集调用语言模型 ${p.usage.calls} 次，输入 ${((p.usage.prompt_tokens || 0) / 1000).toFixed(1)}k token，输出 ${((p.usage.completion_tokens || 0) / 1000).toFixed(1)}k token。本地识别与配音不产生费用。</div>`}
+    ${(p.usage.calls || 0) > 0 && html`<div class="hint">本集调用语言模型 ${p.usage.calls} 次，输入 ${((p.usage.prompt_tokens || 0) / 1000).toFixed(1)}k token，输出 ${((p.usage.completion_tokens || 0) / 1000).toFixed(1)}k token。</div>`}
     ${lib.length > 0 && html`<div class="box"><h4>声音库</h4><div class="chips">${lib.map((v) => html`<span class="pill">${v.name}，${v.n} 句</span>`)}</div></div>`}
 `;
 }
@@ -178,13 +172,12 @@ function ArcBox({ p, onJump }) {
   </div>`;
 }
 
+const REVIEW = "查找未被识别的台词、识别歌词并保留原唱、拆分含两人台词的句子；新增或拆分的台词自动翻译和配音";
 function ReviewNote({ p, busy, run }) {
   const todo = ["recover", "songs", "split"].filter((k) => !(p.checked || {})[k]);
-  const sung = p.segments.filter((s) => s.flags.includes("song")).length;
-  const btn = html`<button class="btn sm" disabled=${busy} onClick=${() => run("review")}
-    title="查找未被识别的台词、识别歌词并保留原唱、拆分含两人台词的句子；新增或拆分的台词会自动翻译和配音">复查台词</button>`;
-  if (todo.length) return html`<div class="notice"><span>本集由旧版本处理，尚未查找遗漏的台词、识别歌词和拆分含两人台词的句子。</span>${btn}</div>`;
-  return html`<div class="row hint"><span>${sung ? `${sung} 句识别为歌词，保留原唱。` : "未识别到歌词。"}已检查遗漏台词和含两人台词的句子。</span>${btn}</div>`;
+  if (!todo.length) return null;
+  return html`<div class="notice"><span>本集由旧版本处理，尚未查找遗漏的台词、识别歌词和拆分含两人台词的句子。</span>
+    <button class="btn" disabled=${busy} title=${REVIEW} onClick=${() => run("review")}>复查台词</button></div>`;
 }
 
 export function SeriesBox({ p, base, series, load, busy }) {
@@ -216,7 +209,7 @@ export function SeriesBox({ p, base, series, load, busy }) {
       <//>
       <input type="text" style="width:90px" placeholder="集数" title="集数" value=${p.episode} onChange=${async (e) => { await api.patch(base, { episode: e.target.value }); load(); }}/>
       <div class="grow"></div>
-      <button class="btn sm" disabled=${busy || saving || !named.length} onClick=${sync} title="将已命名角色（不含「角色 A」等占位名）的声纹和最清晰的原声片段存入声音库">
+      <button class="btn" disabled=${busy || saving || !named.length} onClick=${sync} title="将已命名角色（不含「角色 A」等占位名）的声纹和最清晰的原声片段存入声音库">
         ${saving ? "正在存入…" : `存入声音库（${named.length} 个角色）`}</button>
     </div>
     ${saving && html`<${Wait} kind="library" label="正在存入声音库"/>`}

@@ -186,7 +186,14 @@ def build(home):
     ln.save()
     ep = project("whole_episode_s2", "整集 24 分钟", 1440, 400, 8, s.id, "S02E17")
     ep.checked = {"recover": "0.3.0", "songs": "0.3.0", "split": "0.3.0"}  # went through the line checks
+    # one voice was split into three characters, two of them unnamed: the overview offers to join them
+    import numpy as np
+    for c in ep.characters[5:7]:
+        c.name, c.name_source, c.ai_name = f"角色 {c.name[0]}", "", ""
     ep.save()
+    voice = np.eye(256)
+    np.savez(ep.dir / "embeddings.npz", ids=np.array([x.id for x in ep.segments]),
+             X=np.array([voice[0 if x.speaker in ("c0", "c5", "c6") else 1 + int(x.speaker[1:])] if x.speaker[1:].isdigit() else voice[99] for x in ep.segments]))
     from dubduo import versions
     alone = project("standalone_s3", "短", SECONDS, 3, 1, rich=False)
     for s_ in alone.segments:  # nothing from an older version here

@@ -12,7 +12,11 @@ Pipeline
 2. Over-cluster the reliable lines (≥1.2 s) with a strict threshold → many small, pure clusters.
 3. Keep clusters with ≥2 lines as seeds; merge seeds whose centroids are similar (same actor, calm vs shouting).
 4. Assign every line to the nearest seed; re-estimate centroids from confident lines; repeat.
-5. Each line gets a confidence = margin between best and second-best character.
+5. one_person(): groups that turn out to be the same voice are joined, and a group without enough real speech is
+   not a person. A 40-minute video of one man talking came out as six characters: after step 4 two of the groups
+   were 0.91 alike, and the 67 lines of "角色 D" were 0.7 s long at the median, too short for a voiceprint; the
+   short lines resembled each other more than the man. Same score on the benchmark, one group for that video.
+6. Each line gets a confidence = margin between best and second-best character.
 
 User corrections are anchors: propagate() re-assigns the remaining unlocked lines using
 centroids that include the corrected/locked lines, so one fix also fixes similar lines.
@@ -27,6 +31,9 @@ RELIABLE_SEC = 1.2
 SEED_DIST = 0.55          # strict over-clustering (cosine distance, average linkage)
 SEED_MIN = 2
 MERGE_SIM = 0.55          # merge seeds whose centroids are at least this similar
+SAME_SIM = 0.60           # finished groups this similar are one person (different characters: at most 0.53, Gojo and Geto)
+REAL_MIN = 2              # a person has at least this many lines of RELIABLE_SEC …
+REAL_SHARE = 0.2          # … and they are at least this share of the group; below, it is short noises that sound alike
 LOW_CONF = 0.10           # best-minus-second similarity margin under this → "speaker_guess"
 
 
@@ -56,6 +63,29 @@ def _margin(sims):
         return np.ones(len(sims))
     s = np.sort(sims, axis=1)
     return s[:, -1] - s[:, -2]
+
+
+def one_person(X, dur, labels):
+    """Labels after joining the groups that are one voice, and handing out the groups that are no person.
+    labels: any values (character ids too); the larger group's label stays."""
+    X, dur, lab = _norm(X), np.asarray(dur), np.array(labels)
+    while True:
+        ks = sorted(set(lab.tolist()), key=lambda k: -dur[lab == k].sum())
+        if len(ks) < 2:
+            return lab
+        C = _centroids(X, dur, lab, ks)
+        M = np.triu(C @ C.T, 1)
+        i, j = np.unravel_index(np.argmax(M), M.shape)
+        if M[i, j] >= SAME_SIM:
+            lab[lab == ks[j]] = ks[i]
+            continue
+        real = [dur[lab == k] >= RELIABLE_SEC for k in ks]
+        solid = [n for n, r in enumerate(real) if r.sum() >= REAL_MIN and r.mean() >= REAL_SHARE]
+        if not solid or len(solid) == len(ks):
+            return lab
+        for n in [n for n in range(len(ks)) if n not in solid]:
+            for x in np.where(lab == ks[n])[0]:
+                lab[x] = ks[solid[int(np.argmax(C[solid] @ X[x]))]]
 
 
 def assign_labels(X, dur):
@@ -93,6 +123,8 @@ def assign_labels(X, dur):
         if (new == pred).all():
             break
         pred = new
+    pred = one_person(X, dur, pred)
+    C = _centroids(X, dur, pred, np.arange(len(C)), C)
     # drop empty clusters, order by speaking time
     used = sorted(set(pred.tolist()), key=lambda k: -dur[pred == k].sum())
     remap = {k: n for n, k in enumerate(used)}

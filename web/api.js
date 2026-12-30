@@ -137,7 +137,7 @@ export const FLAG_LABEL = {
   lyrics_cut: ["已去除歌词", "blue"],
 };
 // flags that describe a line rather than a problem with it
-const INFO_FLAGS = new Set(["short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen", "asr_fixed"]);
+export const INFO_FLAGS = new Set(["short", "song", "not_song", "split", "recovered", "over_song", "lyrics_cut", "asr_screen", "asr_fixed"]);
 export const hasIssue = (s) => s.flags.some((f) => !INFO_FLAGS.has(f));
 
 // script reading (dubduo/script.py)

@@ -186,7 +186,7 @@ export function JobControls({ job, onChange }) {
 export function JobBar({ job, onChange }) {
   const now = useNow(true);
   const t = jobTiming(job, now);
-  const plan = (job.steps || []).map((s, i) => `${i < job.step ? "✓" : i === job.step ? "▸" : "　"} ${s.label}　约 ${fmtSpan(s.expect)}`).join("\n");
+  const plan = (job.steps || []).map((s, i) => `${s.label}：约 ${fmtSpan(s.expect)}${i < job.step ? "（已完成）" : i === job.step ? "（进行中）" : ""}`).join("\n");
   return html`<div class="jobbar" title=${"处理期间可编辑已完成的台词。" + (plan ? "\n\n各步骤预计耗时（按本机此前的处理速度）：\n" + plan : "")}>
     <div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
     <span class="mono" style="flex:none">${t.pct}%</span>
@@ -232,7 +232,7 @@ function MenuList({ items, x, y, alt, onClose, onBack }) {
       <button role="menuitem" class=${it.danger ? "danger" : ""} disabled=${it.disabled} title=${it.title || ""}
         onKeyDown=${(e) => { if (it.sub && e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); show(i, e.currentTarget.parentNode); } }}
         onClick=${(e) => { if (it.sub) return show(i, e.currentTarget.parentNode); onClose(); it.fn(); }}>
-        <span class="grow">${it.label}</span>${it.sub && html`<span class="faint">▸</span>`}</button>
+        <span class="grow">${it.label}</span>${it.sub && html`<${Icon} name="right" size="tag"/>`}</button>
       ${it.sub && open && open.i === i && html`<${MenuList} items=${it.sub} x=${open.x} y=${open.y} alt=${open.alt} onClose=${onClose}
         onBack=${() => { setOpen(null); ref.current.querySelectorAll(":scope > .menu-item > button")[items.slice(0, i).filter((x) => x !== "-").length].focus(); }}/>`}
     </div>`)}</div>`;
@@ -266,7 +266,7 @@ export const takeStale = (s) => {
 // read "2025" or "12k" in the language of the voice it imitates
 export const takeUnspoken = (s) => {
   const t = s.takes.find((t) => t.id === s.take_id);
-  return !!t && !t.said && /[0-9０-９%％$€£¥@&#+=＋/]/.test(t.text);
+  return !!t && (t.said ? /[0-9０-９]/.test(t.said) : /[0-9０-９%％$€£¥@&#+=＋/]/.test(t.text));
 };
 
 // ======================================================================= controls drawn by DubDuo
@@ -406,7 +406,7 @@ export const Switch = ({ checked, onChange, disabled, label }) => html`<button t
   disabled=${disabled} onClick=${() => onChange(!checked)}><i></i></button>`;
 
 // one of a few words side by side
-export const Segments = ({ value, options, onChange, label }) => html`<div class="seg-toggle" role="radiogroup" aria-label=${label}>${options.map((o) => html`
+export const Segments = ({ value, options, onChange, label, small }) => html`<div class=${"seg-toggle" + (small ? " sm" : "")} role="radiogroup" aria-label=${label}>${options.map((o) => html`
   <button type="button" role="radio" aria-checked=${o.id === value} class=${o.id === value ? "on" : ""} disabled=${o.disabled} title=${o.title} onClick=${() => o.id !== value && onChange(o.id)}>${o.label}</button>`)}</div>`;
 
 // A value along a line: playback position, volume. Drag or click; ← → while it has the focus.
@@ -489,7 +489,7 @@ export function ColorField({ value, onChange, title = "更改颜色" }) {
         <span class="swatch" style=${{ background: ok(hex.trim()) ? hex.trim() : value, cursor: "default" }}></span>
         <input type="text" class="mono" value=${hex} spellcheck="false" onInput=${(e) => setHex(e.target.value)}
           onKeyDown=${(e) => e.key === "Enter" && typed()} onBlur=${typed}/>
-        <button type="button" class="btn sm" onClick=${() => more.current.click()}>更多颜色…</button>
+        <button type="button" class="btn" onClick=${() => more.current.click()}>更多颜色…</button>
         <input type="color" ref=${more} value=${value} class="hidden-color" tabindex="-1" onChange=${(e) => pick(e.target.value)}/>
       </div></div><//>`}
   </button>`;

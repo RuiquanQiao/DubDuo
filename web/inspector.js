@@ -84,9 +84,9 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
 
   return html`
     <div class="box">
-      <h4>
+      <h4 class="line-head">
         <span>第 ${p.segments.indexOf(seg) + 1} 句</span>
-        <span class="mono faint">${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒</span>
+        <span class="mono faint span" title=${`${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒`}>${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒</span>
         <div class="grow"></div>
         <button class="btn sm" onClick=${() => playLine(seg, true)} title="试听原声（O）"><${Icon} name="play" size="tag"/>原声</button>
         <button class="btn sm" disabled=${!take} onClick=${() => playLine(seg, false)} title="试听配音（Enter）"><${Icon} name="play" size="tag"/>配音</button>
@@ -94,7 +94,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         <${MoreButton} class="sm" size="text" items=${menu}/>
         ${onClose && html`<${IconButton} icon="close" class="sm" size="text" label="返回本集概览" onClick=${onClose}/>`}
       </h4>
-      <div class="row">
+      <div class="row" style="align-items:flex-start">
         <label class="field" style="width:180px" title="选中台词后按数字键 1–9 可快速设置">角色
           <${Select} value=${seg.speaker} onChange=${async (e) => {
             if (e.target.value !== "__new__") return patchSeg(seg.id, { speaker: e.target.value });
@@ -108,7 +108,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
             ${p.characters.map((c, k) => html`<option value=${c.id}>${k + 1}. ${c.name}</option>`)}
             <option value="__new__">新建角色…</option>
           <//>
-          ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="margin-top:4px" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>确认为 ${c ? c.name : "此角色"}</button>`}
+          ${seg.flags.includes("speaker_guess") && html`<button class="btn sm" style="align-self:flex-start;max-width:100%" onClick=${() => patchSeg(seg.id, { confirm_speaker: true })}>确认为「${c ? c.name : "此角色"}」</button>`}
         </label>
         <label class="field grow" title="识别有误时可直接修改">${langText(p.src_lang)}原文
           <textarea class="srctext autogrow" rows="1" value=${src} onInput=${(e) => setSrc(e.target.value)} onBlur=${saveText}></textarea></label>

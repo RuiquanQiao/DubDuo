@@ -132,7 +132,7 @@ def fetch(url, folder, tag="", say=lambda m, p=None: None, stop=lambda: False, s
         # serve it in 10 MB pieces; other sites don't mind
         "http_chunk_size": 10 * 2 ** 20,
         "merge_output_format": "mkv",
-        "outtmpl": {"default": str(folder / ((stem or "%(title).120B [%(id)s]") + ".%(ext)s"))},
+        "outtmpl": {"default": str(folder / ((stem or "%(title).80s [%(id)s]") + ".%(ext)s"))},
         "windowsfilenames": True,
         "noplaylist": True,
         "playlist_items": "1",  # a playlist link: its first video
@@ -226,7 +226,7 @@ def _bilibili_720(url, folder, stem, say, stop):
     play = s.get("https://api.bilibili.com/x/player/playurl", params=q, headers=_PHONE).json()
     if play.get("code") != 0 or not (play.get("data") or {}).get("durl"):
         raise RuntimeError(f"Bilibili playurl {play.get('code')}: {play.get('message')}")
-    name = stem or (sanitize_filename(title).encode()[:120].decode(errors="ignore") + f" [{view['bvid']}]")
+    name = stem or (sanitize_filename(title)[:80] + f" [{view['bvid']}]")
     say(f"正在下载「{title[:60]}」…", 0.0)
     pieces, total = [], sum(d["size"] for d in play["data"]["durl"])
     done = 0

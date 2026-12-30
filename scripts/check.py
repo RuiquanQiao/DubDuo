@@ -95,6 +95,7 @@ def check_units():
                        ("test_sync.py", "updating the exe: an open program is touched, or a new build does not take its place"),
                        ("test_analysis.py", "cloud mode measures on this computer, or a soundtrack separated in pieces is not whole"),
                        ("test_models_folder.py", "the models are lost, or downloaded again, when they leave .cache"),
+                       ("test_speakers.py", "one person becomes several characters, merging leaves doubts, or a misread take is kept"),
                        ("test_series.py", "deleting a project: exported videos are lost, a working episode is deleted, or splitting deletes something"),
                        ("test_cloud.py", "local or cloud: a step runs in the wrong place, or lines voiced side by side are lost"))
     for f in (ROOT / "tests").glob("test_*.py"):  # test_control once wrote made-up tasks into the user's own usage record
@@ -429,7 +430,7 @@ def ui_lane(base, fx, jobs):
 
     def add_episode(b):
         project(b)
-        b.js(click("添加一集", ".card.new"))
+        b.js(click("添加一集", ".btn"))
         pick_video(b)
         entry(b, "添加一集", "添加", forbid=("新建项目", "创建项目", "项目名称", "所属"))
 
@@ -709,6 +710,22 @@ def ui_lane(base, fx, jobs):
         b.js(click("术语表"))
         b.until("document.querySelector('.modal')")
 
+    def same_person(b):  # one voice split into several characters: one notice, joined by one click
+        editor("whole_episode_s2")(b)
+        b.until("document.querySelector('.inspector').innerText.includes('同一人的声音')")
+        b.js("document.querySelector('.chars').scrollIntoView({block: 'center'})")
+
+    def flag_filter(b):  # a problem in the overview lists its lines
+        editor("whole_episode_s2")(b)
+        b.js("[...document.querySelectorAll('.inspector .btn')].find((x) => x.innerText.includes('疑似误读')).click()")
+        b.wait(0.3)
+        assert b.js("[...document.querySelectorAll('.lines .btn.on, .left .btn.on')].some((x) => x.innerText.includes('疑似误读'))"), "the list is not filtered"
+
+    def char_menu(b):
+        editor("whole_episode_s2")(b)
+        b.js("document.querySelectorAll('.char .more-btn, .char .icon-btn:last-of-type')[2].click()")
+        b.wait(0.3)
+
     def banner_open(b):
         editor("long_names_s1")(b)
         b.js(click("更新内容"))
@@ -795,7 +812,7 @@ def ui_lane(base, fx, jobs):
              "editor_standalone": editor("standalone_s3"), "editor_line_full": editor_line(0), "editor_line_short": editor_line(1),
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
-             "editor_multiselect": editor_multi, "glossary": glossary, "banner_changes": banner_open,
+             "editor_multiselect": editor_multi, "glossary": glossary, "same_person": same_person, "flag_filter": flag_filter, "char_menu": char_menu, "banner_changes": banner_open,
              "window_menu": window_menu, "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)

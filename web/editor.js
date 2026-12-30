@@ -1,6 +1,6 @@
 // Episode editor: layout, line list, playback, timeline, stage bar.
 import { useEffect, useRef, useState, useCallback, useMemo } from "preact/hooks";
-import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verOld, verName, hasIssue, langText, epTitle } from "./api.js";
+import { api, fmt, FLAG_LABEL, STATUS_LABEL, EMOTION, DELIVERY, verName, hasIssue, langText, epTitle } from "./api.js";
 import { Timeline } from "./timeline.js";
 import { toast, STAGES, ORDER, crumbBus, JobBar, html, takeStale, native, KIND_LABEL, openExport, revealExport, ask, Select, CloseButton, Icon, IconButton, Segments, Slider, useLayout } from "./ui.js";
 import { Inspector } from "./inspector.js";
@@ -69,13 +69,13 @@ export function useProject(pid) {
   const [p, setP] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [rate, setRate] = useState(4.3);
-  const [merge, setMerge] = useState([]);
+  const [merge, setMerge] = useState([]), [same, setSame] = useState([]); // characters that sound alike; that are one person
   const [hist, setHist] = useState({ undo: "", redo: "" });
   const [report, setReport] = useState({});
   const [extra, setExtra] = useState({ versions: null, series: null, arousal: {}, exports: null });
   const load = useCallback(async () => {
     const r = await api.get(`/api/projects/${encodeURIComponent(pid)}`);
-    setP(r.project); setJobs(r.jobs.map((j) => ({ ...j, _at: Date.now() }))); setRate(r.rate); setMerge(r.merge || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
+    setP(r.project); setJobs(r.jobs.map((j) => ({ ...j, _at: Date.now() }))); setRate(r.rate); setMerge(r.merge || []); setSame(r.same || []); setHist(r.history || { undo: "", redo: "" }); setReport(r.report || {});
     setExtra({ versions: r.versions, series: r.series, arousal: r.arousal || {}, exports: r.exports });
     return r;
   }, [pid]);
@@ -86,12 +86,12 @@ export function useProject(pid) {
     const id = setInterval(() => load().catch(() => {}), 1500);
     return () => clearInterval(id);
   }, [active && active.id, load]);
-  return { p, setP, jobs, active, load, rate, merge, hist, setHist, report, ...extra };
+  return { p, setP, jobs, active, load, rate, merge, same, hist, setHist, report, ...extra };
 }
 
 // ticks once a second between polls, so the clock and the countdown move smoothly
 export function Editor({ pid, openSettings }) {
-  const { p, setP, jobs, active, load, rate, merge, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
+  const { p, setP, jobs, active, load, rate, merge, same, hist, setHist, report, versions, series, arousal, exports } = useProject(pid);
   const [exporting, setExporting] = useState(false);
   useEffect(() => { if (p) crumbBus.set({ project: series?.name || "", sid: series?.id || "", episode: p.episode, name: epTitle(p.name), full: p.name }); }, [p?.name, p?.episode, series?.name]);
   const [showChanges, setShowChanges] = useState(false);
@@ -300,8 +300,9 @@ export function Editor({ pid, openSettings }) {
     untranslated: segs.filter((s) => !s.tgt).length,
   };
   const oldIds = new Set(versions ? [...versions.old_voice, ...versions.old_text] : []);
+  const flag = filter.startsWith("flag:") && filter.slice(5); // one kind of problem, picked in the overview
   const shown = segs.filter((s) => filter === "all" || (filter === "issues" ? hasIssue(s) : filter === "untranslated" ? !s.tgt
-    : filter === "old" ? oldIds.has(s.id) : s.speaker === filter));
+    : filter === "old" ? oldIds.has(s.id) : flag ? s.flags.includes(flag) : s.speaker === filter));
   const oldKey = versions && `oldnote:${pid}:${versions.current}`;
   const oldNote = versions && versions.old_voice.length + versions.old_text.length > 0 && putAway !== oldKey && !localStorage.getItem(oldKey)
     && `${versions.old_voice.length ? `${versions.old_voice.length} 句配音` : ""}${versions.old_voice.length && versions.old_text.length ? "、" : ""}${versions.old_text.length ? `${versions.old_text.length} 句翻译` : ""}`;
@@ -319,7 +320,7 @@ export function Editor({ pid, openSettings }) {
   const detail = html`<div class="inspector" key="detail" style=${arrange === "picture" ? { flex: `0 0 ${layout.detail ? layout.detail + "px" : "46%"}` } : {}}>
     ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited} onClose=${() => setSel(null)}
             arousal=${arousal} versions=${versions}/>`
-          : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
+          : html`<${Overview} p=${p} base=${base} load=${load} setFilter=${setFilter} busy=${!!active} merge=${merge} same=${same} report=${report} setP=${setP} series=${series} versions=${versions} run=${run}
             onJump=${(id) => { const s = segs.find((x) => x.id === id); if (s) { setSel(id); seek(s.start - 0.3); } }}/>`}
   </div>`;
 
@@ -331,12 +332,13 @@ export function Editor({ pid, openSettings }) {
         ${arrange === "stack" && html`<${IconButton} icon=${linesFolded ? "right" : "down"} size="text" class="sm" label=${linesFolded ? "展开台词" : "收起台词，画面占用其空间"} onClick=${() => setLayout((l) => ({ ...l, linesFolded: !linesFolded }))}/>`}
         <button class="btn sm ${filter === "all" ? "on" : ""}" onClick=${() => setFilter("all")}>全部 ${counts.all}</button>
         <button class="btn sm ${filter === "issues" ? "on" : ""}" onClick=${() => setFilter("issues")}>待处理 ${counts.issues}</button>
+        ${flag && html`<button class="btn sm on" title="单击恢复显示全部台词" onClick=${() => setFilter("all")}>${FLAG_LABEL[flag]?.[0]} ${shown.length}<${Icon} name="close" size="tag"/></button>`}
         ${counts.untranslated > 0 && html`<button class="btn sm ${filter === "untranslated" ? "on" : ""}" onClick=${() => setFilter("untranslated")}>未翻译 ${counts.untranslated}</button>`}
         ${oldIds.size > 0 && html`<button class="btn sm ${filter === "old" ? "on" : ""}" onClick=${() => setFilter("old")} title="由旧版本生成的翻译或配音">旧版本 ${oldIds.size}</button>`}
         <div class="grow"></div>
         ${p.characters.length > 0 && html`<label class="char-filter" title="只看某个角色的台词">
           ${chars[filter] && html`<span class="dot" style=${{ background: chars[filter].color }}></span>`}
-          <${Select} class=${chars[filter] ? "on" : ""} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
+          <${Select} class=${"btn sm" + (chars[filter] ? " on" : "")} value=${chars[filter] ? filter : ""} onChange=${(e) => setFilter(e.target.value || "all")}>
             <option value="">全部角色</option>
             ${p.characters.map((c) => html`<option value=${c.id}>${c.name}（${segs.filter((s) => s.speaker === c.id).length} 句）</option>`)}
           <//></label>`}
@@ -368,7 +370,7 @@ export function Editor({ pid, openSettings }) {
         return html`<button class=${"stage " + (done ? "done" : stageIdx === i ? "cur" : "")}
           title=${stage === "script" ? "通读整集台词，识别角色名，并标注每句的情绪、表达方式和对象。单击重新执行。" : "单击重新执行此步骤。已锁定的台词不受影响。"}
           disabled=${!!active} onClick=${() => run(stage, stage === "voice" ? { regenerate: false } : {})}>
-          <span class="num">${done ? "✓" : i + 1}</span>${label}</button>`;
+          <span class="num">${done ? html`<${Icon} name="check" size="tag"/>` : i + 1}</span>${label}</button>`;
       })}
       <div class="grow"></div>
       <${GlossaryButton} p=${p} base=${base} setP=${edited} load=${load} series=${series}/>
@@ -416,7 +418,7 @@ export function Editor({ pid, openSettings }) {
         <span class="time">${fmt(now)} / ${fmt(p.duration)}</span>
         <div class="grow"></div>
         ${stale && html`<button class="btn sm" disabled=${!!active} onClick=${() => run("mix")} title="修改已在单句试听中生效；连续播放需重新合成音轨。">重新合成音轨</button>`}
-        <${Segments} label="音轨" value=${hasDub ? listen : "orig"} onChange=${setListen} options=${[{ id: "dub", label: `${langText(p.tgt_lang)}配音`, disabled: !hasDub, title: "切换音轨（Tab）" }, { id: "orig", label: "原声", title: "切换音轨（Tab）" }]}/>
+        <${Segments} small label="音轨" value=${hasDub ? listen : "orig"} onChange=${setListen} options=${[{ id: "dub", label: `${langText(p.tgt_lang)}配音`, disabled: !hasDub, title: "切换音轨（Tab）" }, { id: "orig", label: "原声", title: "切换音轨（Tab）" }]}/>
         <${Select} class="btn sm" value=${subs} onChange=${(e) => setSubs(e.target.value)} title="画面字幕">
           <option value="both">双语字幕</option><option value="tgt">${langText(p.tgt_lang)}字幕</option><option value="src">${langText(p.src_lang)}字幕</option><option value="none">关闭字幕</option>
         <//>
@@ -509,9 +511,9 @@ export function LineRow({ s, n, c, sel, playing, follow, picked, onClick }) {
       <div class=${"tgt" + (s.tgt ? "" : " empty")}>${s.flags.includes("song") ? html`<span class="faint">歌词 · 保留原唱</span>` : kept ? html`<span class="faint">保留原声</span>` : s.tgt || "未翻译"}</div>
       <div class="meta">
         ${issues[0] && html`<span class="pill ${issues[0][1]}">${issues[0][0]}</span>`}
-        ${issues.length > 1 && html`<span class="pill" title=${issues.map((i) => i[0]).join("\n")}>另有 ${issues.length - 1} 项</span>`}
+        ${issues.length > 1 && html`<span class="pill" title=${issues.map((i) => i[0]).join("\n")}>+${issues.length - 1}</span>`}
         ${!s.flags.includes("song") && html`<${EmoTag} d=${s.direction}/>`}
-        ${extra.length > 0 && !s.flags.includes("song") && html`<span class="faint line-extra" title=${extra.join("\n")}>${[s.takes.length > 1 && `${s.takes.length} 版`, s.note && "译注"].filter(Boolean).join(" · ")}</span>`}
+        ${extra.length > 0 && !s.flags.includes("song") && html`<span class="pill" title=${extra.join("\n")}>${s.takes.length > 1 && `${s.takes.length} 版`}${s.note && html`<${Icon} name="note" size="tag"/>`}</span>`}
       </div>
     </div>
   </div>`;

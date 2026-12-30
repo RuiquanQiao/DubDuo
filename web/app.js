@@ -32,7 +32,7 @@ function App() {
     <div class="top">
       <div class="logo" title="全部项目" onClick=${() => (location.hash = "")}><${Logo}/> DubDuo</div>
       <div class="crumb">${!pid && !sid ? html`保留原声的 AI 配音工作室` : sid ? html`/ <a href="#" title="全部项目">项目</a> / <b>${crumb?.project}</b>`
-        : crumb ? html`/ <a href=${"#s/" + encodeURIComponent(crumb.sid)} title="返回项目">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
+        : crumb ? html`/ <a href=${"#s/" + encodeURIComponent(crumb.sid)} title="返回项目">${crumb.project}</a> / <b title=${crumb.full || crumb.name}>${crumb.episode && !crumb.name.startsWith(crumb.episode) && `${crumb.episode}　`}${crumb.name}</b>` : ""}</div>
       <div class="grow"></div>
       <${IconButton} icon="gear" label="设置（Ctrl+,）" class="settings-btn" onClick=${() => setSettings("look")}/>
     </div>

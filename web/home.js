@@ -1,6 +1,6 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { api, boot, sysNow, fmt, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
+import { api, boot, sysNow, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
 import { ClipPicker } from "./clip.js";
 import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, CloseButton, Icon, IconButton, MoreButton, Segments, PagedDialog, crumbBus } from "./ui.js";
 
@@ -288,7 +288,7 @@ export function Home({ sid, openSettings }) {
   };
   const episodes = (s) => html`<div class="cards">
     ${epsOf(s).map(card)}
-    <div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div></div>`;
+    ${(!sid || !s.episodes.length) && html`<div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div>`}</div>`; // the project's own page has the button at its head
   const about = (s) => `${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}`;
   const one = sid && series.find((s) => s.id === sid);
   useEffect(() => { if (one) crumbBus.set({ project: one.name }); }, [one?.name, sid]);
@@ -310,7 +310,7 @@ export function Home({ sid, openSettings }) {
         <button class="btn primary" onClick=${() => setCreating(true)}><${Icon} name="plus"/>新建项目</button></div>
       <div class="lead">一部作品为一个项目，各集共用角色、术语和声音库。</div>${notices}
       ${view === "cards" ? html`<div class="cards">${sorted.map(seriesCard)}
-          <div class="card new" onClick=${() => setCreating(true)}><${Icon} name="plus" size="btn"/>新建项目</div></div>`
+          ${!sorted.length && html`<div class="card new" onClick=${() => setCreating(true)}><${Icon} name="plus" size="btn"/>新建项目</div>`}</div>`
         : sorted.map((s) => html`<div class="series" key=${s.id}>
           <div class="series-head"><div class="grow"><h2>${s.name}</h2><div class="meta">${about(s)}</div></div>
             <button class="btn" onClick=${() => openSeries(s)}>打开</button><${MoreButton} items=${() => seriesMenu(s)}/></div>
@@ -399,8 +399,8 @@ export function SeriesPanel({ sid, onClose }) {
             <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => upd("cast", s.cast.filter((_, j) => j !== i))}/></div>`)}
         </div>
         <div class="row">
-          <button class="btn sm" onClick=${() => upd("cast", [...s.cast, { name: "", ja: "", notes: "" }])}>＋ 添加角色</button>
-          <button class="btn sm" disabled=${!!busy} onClick=${suggestCast}>${busy === "cast" ? "生成中…" : "由 AI 列出主要角色"}</button>
+          <button class="btn" onClick=${() => upd("cast", [...s.cast, { name: "", ja: "", notes: "" }])}><${Icon} name="plus" size="tag"/>添加角色</button>
+          <button class="btn" disabled=${!!busy} onClick=${suggestCast}>${busy === "cast" ? "生成中…" : "由 AI 列出主要角色"}</button>
           <span class="hint">导出一集时，已命名的角色会自动加入此表。</span>
         </div>
         ${busy === "cast" && html`<${Wait} kind="cast" label="正在列出主要角色"/>`}`}
@@ -422,7 +422,7 @@ export function SeriesPanel({ sid, onClose }) {
             <textarea class="autogrow" rows="1" style="flex:1 1 9em;min-width:0;width:auto" value=${g.note || ""} placeholder="备注" onInput=${(e) => rowEdit("glossary", i, "note", e.target.value)}></textarea>
             <${IconButton} icon="trash" size="text" label="删除此行" onClick=${() => upd("glossary", s.glossary.filter((_, j) => j !== i))}/></div>`)}
         </div>
-        <div class="row"><button class="btn sm" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}>＋ 添加术语</button></div>`}
+        <div class="row"><button class="btn" onClick=${() => upd("glossary", [...s.glossary, { src: "", tgt: "", note: "" }])}><${Icon} name="plus" size="tag"/>添加术语</button></div>`}
     ${page === "episodes" && html`
         <div class="field-help">删除一集会移除其台词、译文和配音，原视频、导出的视频与声音库不受影响。</div>
         <div class="table">${s.episodes.map((e) => html`<div class="row"><a class="grow" href=${"#p/" + encodeURIComponent(e.id)} onClick=${onClose} title=${e.name}>${e.episode && `${e.episode}　`}${epTitle(e.name)}</a>
@@ -460,10 +460,10 @@ export function WebFileBrowser({ value, onPick, accept = "video" }) {
   return html`<div>
     <div class="row" style="margin-bottom:6px">
       <input type="text" class="grow mono" value=${path} placeholder="文件夹路径，如 D:\\Videos" onChange=${(e) => setPath(e.target.value)}/>
-      ${dir.parent !== undefined && html`<button class="btn sm" onClick=${() => setPath(dir.parent || "")}>上一级</button>`}
+      ${dir.parent !== undefined && html`<button class="btn" onClick=${() => setPath(dir.parent || "")}>上一级</button>`}
     </div>
     <div class="fs">
-      ${dir.dirs.map((d) => html`<div onClick=${() => { const p = dir.path ? join(dir.path, d) : d; localStorage.lastDir = p; setPath(p); }}><span class="faint">▸</span>${d}</div>`)}
+      ${dir.dirs.map((d) => html`<div onClick=${() => { const p = dir.path ? join(dir.path, d) : d; localStorage.lastDir = p; setPath(p); }}><${Icon} name="folder" size="text"/>${d}</div>`)}
       ${dir.files.filter((f) => (accept === "video" ? isVideo(f.name) : isSub(f.name))).map((f) => {
         const full = join(dir.path, f.name);
         return html`<div class=${value === full ? "sel" : ""} onClick=${() => onPick(full)}><span class="grow">${f.name}</span><span class="faint mono">${(f.size / 2 ** 20).toFixed(0)} MB</span></div>`;

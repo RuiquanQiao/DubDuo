@@ -9,6 +9,8 @@
 //   float-scrollbar  a page-wide scroll area's scrollbar is not at the edge of its region
 //   resized    a box with a fixed width / height in CSS is drawn at another size (a shared class name, a min-height …)
 //   bare       a value the template let through: a lone 0, NaN, undefined, [object Object]
+//   uneven     framed controls standing in one row (button, field, list, segments) differ in height or are not on one line
+//   ragged     repeated rows: the same control starts at a different place in each
 //   oval       a border-radius: 50% circle drawn with unequal sides
 (() => {
   const TOL = 2;
@@ -121,6 +123,35 @@
       }
     }
 
+  // framed controls in one row share one height and one middle line (2026-12-30: the head of the home page had a list of
+  // 38px, a segmented control of 28px and a button of 36px side by side). A row is what stands side by side in one flex or
+  // grid container, however deep the control itself is wrapped (a label around a field).
+  const FRAMED = ".btn, .select, .seg-toggle, .numfield, input[type=text], input[type=number], input[type=password]";
+  const framed = all.filter((el) => el.matches(FRAMED) && !el.parentElement.closest(FRAMED) && !el.closest(".tl-canvas, .player, .banner, .line .meta"));
+  const covered = (el) => { const r = el.getBoundingClientRect(), y = r.top + r.height / 2; return y > 0 && y < innerHeight && !onTop(el, r); };
+  const LAYERS = [FLOATS, ".modal", ".inspector", ".stagebar"];
+  for (let i = 0; i < framed.length; i++)
+    for (let j = i + 1; j < framed.length; j++) {
+      const [a, b] = [framed[i], framed[j]];
+      // the same layer and the same scrolled area only: a page behind a dialog or under a fixed bar is not beside it
+      if (LAYERS.some((q) => a.closest(q) !== b.closest(q)) || covered(a) || covered(b)) continue;
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      const gap = Math.max(ra.left, rb.left) - Math.min(ra.right, rb.right);
+      const shared = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (gap < 0 || gap > 40 || shared < Math.min(ra.height, rb.height) * 0.5) continue; // not side by side
+      const mid = Math.abs((ra.top + ra.bottom - rb.top - rb.bottom) / 2);
+      if (Math.abs(ra.height - rb.height) > 1 || mid > 1.5)
+        add("uneven", a, `${Math.round(ra.height)}px next to ${Math.round(rb.height)}px (${describe(b)})${mid > 1.5 ? `, ${mid.toFixed(1)}px off its middle` : ""}`);
+    }
+  // rows of the same kind: the n-th control of a kind stands at the same x in every row (0.6–40px apart reads as a mistake)
+  for (const list of new Set([...document.querySelectorAll("[data-rows]")]))
+    for (const kind of ["input[type=text]", ".select", ".switch, input[type=checkbox]", ".btn", ".icon-btn"]) {
+      const cols = [...list.children].filter(visible).map((r) => [...r.querySelectorAll(kind)].filter(visible)).filter((c) => c.length);
+      const at = (c) => Math.round(c.getBoundingClientRect().left);
+      const xs = cols.map((c) => at(c[0]));
+      if (xs.length > 1 && Math.max(...xs) - Math.min(...xs) > 1) add("ragged", list, `${kind} starts at ${[...new Set(xs)].join(" / ")}`);
+    }
+
   // short UI text (labels, buttons, tags, times, headings) must sit on one line: "作品（同一部…）" broken over two
   // lines, or "23:56" stacked one character per line, means the text or the layout is wrong
   const PROSE = ".hint, .choice-text, .paged-note, .field-help, .src, .tgt, .note, .opt, .subtitle-overlay, textarea, li, .vocab, .changes, .dim, .card b, .banner > span, .notice > span, .modal header";
@@ -138,7 +169,7 @@
   // inputs too narrow for an ordinary value (a name, a term): long notes may scroll, short values must be readable
   for (const el of all) {
     if (el.tagName !== "INPUT" || !["text", "number", ""].includes(el.type) || !el.value || el.value.length > 40) continue;
-    if (el.scrollWidth > el.clientWidth + 2) add("narrow-input", el, `"${el.value}" does not fit (${el.clientWidth}px)`);
+    if (el.scrollWidth > el.clientWidth + 2 && !(getComputedStyle(el).textOverflow === "ellipsis" && el.title === el.value && el.clientWidth > 90)) add("narrow-input", el, `"${el.value}" does not fit (${el.clientWidth}px)`);
   }
 
   // images: an inline url() that the browser rejected (e.g. unquoted path with parentheses) shows nothing at all

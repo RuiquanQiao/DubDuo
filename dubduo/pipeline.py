@@ -819,28 +819,77 @@ def propagate_speaker(p: Project, sid: str):
     return out
 
 
+def _voiced_lines(p: Project):
+    """The lines with a voiceprint and a speaker, as arrays: (segments, voiceprints, seconds, speaker ids)."""
+    emb = _embeddings(p)
+    song = {c.id for c in p.characters if c.name_source == "song"}
+    segs = [s for s in p.segments if s.id in emb and s.speaker and s.speaker not in song and not songs.is_song(s)]
+    return segs, np.array([emb[s.id] for s in segs]), np.array([s.dur for s in segs]), np.array([s.speaker for s in segs], dtype=object)
+
+
+def same_person(p: Project):
+    """Characters that are one person by today's grouping (diarize.one_person), as lists of ids, the one with the most
+    speech first. For episodes grouped before it existed; a character the user named is only ever the one that stays."""
+    segs, X, dur, lab = _voiced_lines(p)
+    if len(set(lab.tolist())) < 2:
+        return []
+    joined = diarize.one_person(X, dur, lab)
+    out = {}
+    for c in p.characters:
+        m = lab == c.id
+        if not m.any():
+            continue
+        goes = max(set(joined[m].tolist()), key=lambda k: dur[m & (joined == k)].sum())
+        if goes == c.id or c.name_source not in ("", "ai") or dur[m & (joined == goes)].sum() < 0.8 * dur[m].sum():
+            continue  # a group of short noises belongs to several people at once: no single one to join
+        if is_placeholder(c.name) or (p.char(goes) and is_placeholder(p.char(goes).name)):  # two names: two people
+            out.setdefault(goes, []).append(c.id)
+    return [[k] + v for k, v in out.items() if p.char(k)]
+
+
 def merge_suggestions(p: Project, threshold=0.45):
     """Pairs of characters whose voices are similar enough that they may be the same person
-    (typically one actor split by emotion: calm vs shouting)."""
-    f = p.dir / "embeddings.npz"
-    if not f.exists():
+    (typically one actor split by emotion: calm vs shouting), without those same_person() already joins."""
+    segs, X, dur, lab = _voiced_lines(p)
+    if not len(segs):
         return []
-    d = np.load(f)
-    emb = dict(zip(d["ids"].tolist(), d["X"]))
-    cents = {}
-    for c in p.characters:
-        e = [emb[s.id] for s in p.segments if s.speaker == c.id and s.id in emb and s.dur >= 1.0]
-        if e and c.name_source != "song":
-            m = np.mean(e, axis=0)
-            cents[c.id] = m / np.linalg.norm(m)
+    sure = [set(g) for g in same_person(p)]
+    ids = [c.id for c in p.characters if ((lab == c.id) & (dur >= 1.0)).any()]
+    C = diarize._centroids(diarize._norm(X), dur, lab, ids) if ids else []
     out = []
-    ids = list(cents)
     for i, a in enumerate(ids):
-        for b in ids[i + 1:]:
-            sim = float(cents[a] @ cents[b])
-            if sim >= threshold:
-                out.append({"a": a, "b": b, "sim": round(sim, 2)})
+        for j in range(i + 1, len(ids)):
+            sim = float(C[i] @ C[j])
+            if sim >= threshold and not any(a in g and ids[j] in g for g in sure):
+                out.append({"a": a, "b": ids[j], "sim": round(sim, 2)})
     return sorted(out, key=lambda x: -x["sim"])[:6]
+
+
+def merge_characters(p: Project, ids, into):
+    """The lines of `ids` become `into`'s. Which speaker a line has is then judged again among those left: a line that
+    was only undecided between two halves of one person no longer needs a look."""
+    ids = set(ids) - {into}
+    for s in p.segments:
+        if s.speaker in ids:
+            s.speaker = into
+    for c in p.characters:
+        if c.id in ids and c.ref_segments:
+            p.char(into).ref_segments += [r for r in c.ref_segments if r not in p.char(into).ref_segments]
+    p.characters = [c for c in p.characters if c.id not in ids]
+    segs, X, dur, lab = _voiced_lines(p)
+    if not len(segs):
+        return
+    left = sorted(set(lab.tolist()))
+    X = diarize._norm(X)
+    sims = X @ diarize._centroids(X, dur, lab, left).T
+    margin = diarize._margin(sims)
+    for s, m, best in zip(segs, margin, sims.argmax(1)):
+        if "speaker_guess" in s.flags and m >= diarize.LOW_CONF and left[best] == s.speaker:
+            s.flags = [f for f in s.flags if f != "speaker_guess"]
+    # what it was called and why was said about a part of the person
+    for c in p.characters:
+        if c.ai_name and "（可能与" in c.ai_name and not any(o.name in c.ai_name for o in p.characters if o.id != c.id):
+            c.ai_name = ""
 
 
 def stage_script(p: Project, job: Job, names=True):
@@ -1027,7 +1076,12 @@ def calibrated_rate(p):
     return float(np.clip(sum(syl) / sum(dur), *langs.rate_range(p.tgt_lang)))
 
 
-def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mode=None):
+def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mode=None, check=True):
+    """Voice the lines. Several lines voiced again outside a full run are listened back to at once (a full run does that
+    in its own step, for one line the user is listening)."""
+    if check and only is not None and len(only) > 1 and not job_is_whole(job):
+        stage_voice(p, _SubJob(job, 0.0, 0.75), only=only, regenerate=regenerate, text=text, mode=mode, check=False)
+        return listen_back(p.id, _SubJob(job, 0.75, 0.25), set(only))
     cfg = settings.load()
     vocals, _ = stems(p)
     if only is None:
@@ -1161,8 +1215,46 @@ def stage_qc(p: Project, job: Job):
     """Listen back to every dubbed line that hasn't been checked yet and flag misreads."""
     if job_is_whole(job):
         cloud.ahead("mix")
+    listen_back(p.id, _SubJob(job, 0.0, 0.97))
+    measure_takes(Project.load(p.id), job)
+
+
+RETRY_MISREAD = 2
+
+
+def listen_back(pid, job, ids=None):
+    """Check the takes not listened to yet, and voice the misread ones again (up to RETRY_MISREAD times): drawing the
+    same line again usually reads it right. The take closest to its text is the one selected; the others stay as
+    versions. Before, a misread line only got a label: on a 40-minute episode 28 of them sat among 580 labelled lines."""
     from . import qc
-    todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original"]
+    n = _listen(Project.load(pid), _SubJob(job, 0.0, 0.6), ids)
+    for r in range(RETRY_MISREAD if n else 0):
+        p = Project.load(pid)
+        bad = {s.id: s.take_id for s in p.segments if "misread" in s.flags and not s.locked and s.mode != "original"
+               and s.id in n and p.take(s).text.strip() == s.tgt.strip()}
+        if not bad:
+            break
+        at = 0.6 + 0.4 * r / RETRY_MISREAD
+        job.say(f"有 {len(bad)} 句读音与台词不符，正在重新配音…", at)
+        stage_voice(p, _SubJob(job, at, 0.15), only=list(bad), check=False)
+        _listen(Project.load(pid), _SubJob(job, at + 0.15, 0.05), set(bad))
+
+        def best(fresh):
+            for s in fresh.segments:
+                old, new = next((t for t in s.takes if t.id == bad.get(s.id)), None), fresh.take(s)
+                if old and new and new is not old and new.wer >= old.wer:
+                    s.take_id = old.id
+            fit.apply(fresh)
+            mark_misread(fresh)
+            mark_emotion(fresh)
+            mark_voice(fresh)
+        update(pid, best)
+
+
+def _listen(p: Project, job, ids=None):
+    """Returns the ids of the lines listened to."""
+    from . import qc
+    todo = [s for s in p.segments if p.take(s) and p.take(s).wer < 0 and s.mode != "original" and (ids is None or s.id in ids)]
     if todo:
         job.say(f"正在回听校验，共 {len(todo)} 句…", 0.05)
         stopped = None
@@ -1183,7 +1275,7 @@ def stage_qc(p: Project, job: Job):
         update(p.id, commit)
         if stopped:
             raise stopped
-    measure_takes(Project.load(p.id), job)
+    return {s.id for s in todo}
 
 
 def measure_takes(p: Project, job=None):
@@ -1422,7 +1514,9 @@ def card(pid):
     ]
     size = storage._size(p.dir)
     out = {
-        "created": p.created, "updated": f.stat().st_mtime,
+        # when its content last changed; the file is also rewritten when DubDuo converts or moves it, which made episodes
+        # of different months "updated" at the same minute
+        "created": p.created, "updated": max([p.created, p.edited_at, p.mixed_at] + [r.get("at", 0) for r in p.runs] + [e["at"] for e in done]),
         "steps": [{"key": k, "label": l, "done": d, "left": n, "skipped": k == "script" and d and not directed} for k, l, d, n in steps],
         "complete": all(d for _, _, d, _ in steps),
         "issues": sum(1 for s in p.segments if any(x not in INFO_FLAGS for x in s.flags)),
