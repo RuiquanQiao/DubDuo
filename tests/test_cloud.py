@@ -173,6 +173,10 @@ class Job:
         self.said.append((m, x))
 
 
+from dubduo import qc
+heard, real_listen = [], qc.listen
+qc.listen = lambda p_, todo, progress=None: heard.extend(s.id for s in todo) or {s.id: (s.take_id, p_.take(s).text, 0.0) for s in todo}
+
 job = Job()
 pipeline.stage_voice(Project.load("ep1"), job)
 q = Project.load("ep1")
@@ -187,6 +191,7 @@ for model, want in ((INDEX, lambda l: l["act"] is not None and l["lang"] == "en"
     settings.save({"tts": {"model": model}})
     pipeline.stage_voice(Project.load("ep1"), Job(), only=["s0", "s1"])
     check(Fake.lines and all(want(l) for l in Fake.lines), f"{settings.TTS_MODELS[model]['name']} gets what it understands")
+check(heard == ["s0", "s1"] * 2, f"several lines voiced again are listened back to; a first voicing is not, its own step follows ({heard})")
 
 # ---- failing and stopping
 Fake.fail = "本月额度已用尽。"
@@ -194,6 +199,8 @@ Fake.lines.clear()
 before = [len(s.takes) for s in Project.load("ep1").segments]
 check("额度" in refused(lambda: pipeline.stage_voice(Project.load("ep1"), Job(), only=[s.id for s in p.segments])), "a failure in the cloud reaches the user as it is")
 check(len(Fake.lines) <= 2 * cloud.WORKERS['qwen'] and [len(s.takes) for s in Project.load("ep1").segments] == before, f"the rest is not sent after it ({len(Fake.lines)} of 8), nothing half-done is stored")
+
+qc.listen = real_listen
 
 # ---- recognition
 settings.save({"compute": {"where": "cloud"}})

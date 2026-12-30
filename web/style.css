@@ -315,7 +315,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .lines { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .listbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; flex: none; background: var(--panel); }
 .char-filter { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.char-filter .select { max-width: 200px; min-width: 110px; }
+.char-filter .select { max-width: 200px; min-width: 110px; } .lines.flagged .char-filter .select { width: 110px; } /* one more button in the bar: still one row */
 [data-arrange="picture"] .char-filter .select { max-width: 132px; }
 .char-filter .select.on { border-color: var(--accent); }
 .list { background: var(--bg); flex: 1; overflow: auto; min-height: 0; container-type: inline-size; } [data-arrange="picture"] .list, [data-arrange="split"] .list { min-height: 160px; }
@@ -413,6 +413,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .char:last-of-type { border-bottom: 0; } .char > .kbd { text-align: center; } .char > .count { text-align: right; } .char > input { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .char > .dub { display: flex; align-items: center; gap: 6px; font-size: var(--fs-meta); color: var(--dim); cursor: pointer; white-space: nowrap; }
 .char > .suggest { grid-column: 4 / -1; display: flex; align-items: center; gap: 8px; } .suggest > span { min-width: 0; }
+@container detail (max-width: 28em) { .char > .count { display: none; } .chars.chars { grid-template-columns: auto auto auto minmax(8em, 1fr) auto auto; } } /* the name first; the count is in the row's tooltip */
 @container detail (max-width: 34em) { .char > .from { display: none; } .chars { grid-template-columns: auto auto auto minmax(6em, 1fr) auto auto auto; } }
 .qc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 @container detail (max-width: 24em) { .qc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

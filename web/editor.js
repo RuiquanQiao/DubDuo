@@ -327,7 +327,7 @@ export function Editor({ pid, openSettings }) {
   const timeline = html`<${Timeline} key="timeline" p=${p} segs=${segs} chars=${chars} base=${base} now=${now} sel=${sel} onSeek=${seek}
       onSelect=${(id) => setSel(id)} patchSeg=${patchSeg} folded=${!!layout.timelineFolded} onFold=${(v) => setLayout((l) => ({ ...l, timelineFolded: v }))}/>`;
   const linesFolded = arrange === "stack" && !!layout.linesFolded;
-  const lines = html`<div class="lines" key="lines">
+  const lines = html`<div class=${flag ? "lines flagged" : "lines"} key="lines">
       <div class="listbar">
         ${arrange === "stack" && html`<${IconButton} icon=${linesFolded ? "right" : "down"} size="text" class="sm" label=${linesFolded ? "展开台词" : "收起台词，画面占用其空间"} onClick=${() => setLayout((l) => ({ ...l, linesFolded: !linesFolded }))}/>`}
         <button class="btn sm ${filter === "all" ? "on" : ""}" onClick=${() => setFilter("all")}>全部 ${counts.all}</button>

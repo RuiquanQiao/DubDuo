@@ -72,7 +72,7 @@ export function Overview({ p, base, load, setFilter, busy, merge, same = [], rep
         <span class="acts"><button class="btn" disabled=${busy} onClick=${() => merge_(g.slice(1), g[0])}>仅合并</button>
         <button class="btn primary" disabled=${busy} title="合并后，仅重新配音原先归在其他角色名下的台词" onClick=${() => merge_(g.slice(1), g[0], true)}>合并并重新配音</button></span></div>`)}
       <div class="chars" data-rows>
-        ${p.characters.map((c, i) => html`<div class="char">
+        ${p.characters.map((c, i) => html`<div class="char" title=${`${c.name}，${segsOf(c.id).length} 句`}>
           <${ColorField} value=${c.color} title="更改角色颜色" onChange=${(e) => patchChar(c.id, { color: e.target.value })}/>
           <span class="kbd" title="选中台词后按此数字键，将其设为该角色">${i + 1}</span>
           <${IconButton} icon="play" class="sm" size="meta" label="试听该角色最清晰的几句原声" onClick=${() => new Audio(`${base}/characters/${c.id}/sample?t=${Date.now()}`).play()}/>
