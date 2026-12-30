@@ -245,13 +245,14 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .stage.cur { color: var(--on-soft); border-color: var(--accent); background: var(--accent-soft); } .stage.cur .num { border-color: var(--on-soft); }
 .stage:hover { background: var(--raised); }
 .stage-sep { width: 12px; height: 1px; background: var(--line); }
-.left { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); position: relative; }
+.left { container: left / inline-size; display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); position: relative; }
 .vsplit { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 6; }
 .hsplit { height: 6px; flex: none; cursor: row-resize; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line); background: var(--panel); }
 .vsplit:hover, .vsplit.on, .hsplit:hover, .hsplit.on { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 .editor[data-arrange="stack"] { grid-template-columns: minmax(380px, 1.65fr) minmax(380px, 1fr); }
 [data-arrange="stack"] .player { height: clamp(110px, 40vh, 34vw); }
-[data-arrange="stack"] .timeline { flex: none; } [data-arrange="stack"] .lines { flex: 1 1 0; min-height: calc(160px + 3.2em); }
+[data-arrange="stack"] .timeline { flex: none; } [data-arrange="stack"] .lines { flex: 1 1 0; min-height: calc(170px + 3.2em); }
+@container left (max-width: 36em) { [data-arrange="stack"] .lines { min-height: calc(170px + 6.4em); } } /* their bar takes two rows */
 /* 收起台词: the picture takes their room */
 [data-lines="folded"] .screen, [data-lines="folded"] .player { flex: 1; height: auto; } [data-lines="folded"] .lines { flex: none; min-height: 0; }
 .player { background: #000; position: relative; height: clamp(110px, 32vh, 26vw); flex: 0 1 auto; min-height: 90px; overflow: hidden; display: flex; justify-content: center; }

@@ -310,6 +310,12 @@ export function Editor({ pid, openSettings }) {
     ${(subs === "both" || subs === "tgt") && playing.tgt && html`<span>${playing.tgt}</span>`}
     ${(subs === "both" || subs === "src") && html`<span class=${"srctext" + (subs === "both" ? " ja" : "")}>${playing.src}</span>`}</div>`;
 
+  // several lines picked: what can be done with all of them, beside the detail (it squeezed the list to one line when it stood below it)
+  const several = multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);background:var(--multi-bar);max-height:30vh;overflow-y:auto;flex:0 1 auto;min-height:2.6em">
+    <span>已选择 ${multi.length} 句，设为：</span>
+    ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
+    <div class="grow"></div><${IconButton} icon="close" size="text" class="sm" label="取消选择（Esc）" onClick=${() => setMulti([])}/>
+  </div>`;
   const detail = html`<div class="inspector" key="detail" style=${arrange === "picture" ? { flex: `0 0 ${layout.detail ? layout.detail + "px" : "46%"}` } : {}}>
     ${seg ? html`<${Inspector} key=${seg.id} p=${p} seg=${seg} chars=${chars} base=${base} rate=${rate} patchSeg=${patchSeg} playLine=${playLine} load=${load} busy=${!!active} setP=${edited} onClose=${() => setSel(null)}
             arousal=${arousal} versions=${versions}/>`
@@ -351,11 +357,7 @@ export function Editor({ pid, openSettings }) {
             setSel(s.id === sel ? null : s.id); seek(s.start - 0.3);
           }}/>`)}
       </div>`}
-      ${multi.length > 0 && html`<div class="listbar" style="border-top:1px solid var(--line);border-bottom:0;background:var(--multi-bar);max-height:30vh;overflow-y:auto;flex:0 1 auto;min-height:2.6em">
-        <span>已选择 ${multi.length} 句，设为：</span>
-        ${p.characters.map((c, k) => html`<button class="btn sm" onClick=${() => bulkSpeaker(c.id)}><span class="kbd">${k + 1}</span><span class="dot" style=${{ background: c.color }}></span>${c.name}</button>`)}
-        <div class="grow"></div><${IconButton} icon="close" size="text" class="sm" label="取消选择（Esc）" onClick=${() => setMulti([])}/>
-      </div>`}
+      ${arrange !== "stack" && several}
   </div>`;
 
   return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} data-arrange=${arrange} data-lines=${linesFolded ? "folded" : "open"} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
@@ -433,7 +435,7 @@ export function Editor({ pid, openSettings }) {
     </div>
 
     <div class="right">
-      ${arrange === "stack" ? detail : lines}
+      ${arrange === "stack" ? html`${several}${detail}` : lines}
       ${arrange === "picture" && html`<div class=${"hsplit" + (dragging === "detail" ? " on" : "")} title="拖动调整详情高度，双击恢复默认"
         onPointerDown=${(e) => { e.preventDefault(); setDragging("detail"); }} onDblClick=${() => setLayout((l) => ({ ...l, detail: null }))}></div>${detail}`}
     </div>

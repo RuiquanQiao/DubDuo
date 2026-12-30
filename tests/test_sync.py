@@ -60,5 +60,10 @@ end = time.time() + 15
 while not s.install() and time.time() < end:  # as wait_and_install does: Windows holds the files of a closed program a moment longer
     time.sleep(0.2)
 check( now() == "half" and not s.NEW.parent.exists() and not (home / "old").exists(), f"closed: the new build is in its place, nothing is left over ({now()}, {[str(f.relative_to(home)) for f in home.rglob("*")][:9]})")
+real, s.git = s.git, lambda *a: f'"{sys.executable}" -c "raise SystemExit({code})"' if "dubduo.hold-sync" in a else real(*a)
+for code, want in ((1, True), (0, False)):
+    check(s.held() is want, f"the developer's own check answers {code}: the update {'waits' if want else 'goes on'}")
+s.git = lambda *a: ""
+check(not s.held(), "without such a check the update goes on")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

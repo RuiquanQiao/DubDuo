@@ -110,9 +110,19 @@ def fast_sync(internal=INTERNAL):
     print("[DubDuo] exe updated (fast sync of dubduo/ and web/)")
 
 
+def held():
+    """Not now: a command of the developer's own says so (git config dubduo.hold-sync "<command>"; exit code other than 0),
+    for example while a full-screen program must not be disturbed. The next run catches up."""
+    cmd = git("config", "--get", "dubduo.hold-sync")
+    return bool(cmd) and subprocess.run(cmd, shell=True, capture_output=True).returncode != 0
+
+
 def main():
     if "--wait" in sys.argv:
         return wait_and_install()
+    if held():
+        print("[DubDuo] exe NOT updated: held back by dubduo.hold-sync; the next commit or `python scripts/sync_exe.py` does it")
+        return
     install()  # a build left waiting by an earlier commit
     head = git("rev-parse", "HEAD")
     at = READY if READY.exists() else STAMP
