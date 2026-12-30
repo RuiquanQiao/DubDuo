@@ -10,6 +10,7 @@
 //   resized    a box with a fixed width / height in CSS is drawn at another size (a shared class name, a min-height …)
 //   bare       a value the template let through: a lone 0, NaN, undefined, [object Object]
 //   uneven     framed controls standing in one row (button, field, list, segments) differ in height or are not on one line
+//   names      the names of fields standing side by side are not on one line
 //   ragged     repeated rows: the same control starts at a different place in each
 //   oval       a border-radius: 50% circle drawn with unequal sides
 (() => {
@@ -154,6 +155,14 @@
 
   // short UI text (labels, buttons, tags, times, headings) must sit on one line: "作品（同一部…）" broken over two
   // lines, or "23:56" stacked one character per line, means the text or the layout is wrong
+  // fields side by side: their names on one line, whatever the height of what is under them
+  for (const row of new Set([...document.querySelectorAll("label.field")].map((e) => e.parentElement))) {
+    const f = [...row.children].filter((e) => e.matches("label.field") && e.offsetParent).map((e) => [e, e.getBoundingClientRect()]);
+    for (let i = 1; i < f.length; i++) {
+      const a = f[i - 1][1], b = f[i][1];
+      if (Math.abs(a.top - b.top) > 1 && a.right <= b.left + 1 && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) add("names", f[i][0], `${Math.round(Math.abs(a.top - b.top))}px off the field beside it`);
+    }
+  }
   const PROSE = ".hint, .choice-text, .paged-note, .field-help, .src, .tgt, .note, .opt, .subtitle-overlay, textarea, li, .vocab, .changes, .dim, .card b, .banner > span, .notice > span, .modal header";
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
