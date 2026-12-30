@@ -1,8 +1,8 @@
 // Home page: projects and their episodes, project settings, new project / add an episode.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { api, boot, sysNow, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS } from "./api.js";
+import { api, boot, sysNow, fmtSpan, verOld, verName, langLabel, langText, epTitle, SRC_LANGS, DUB_LANGS, plainError } from "./api.js";
 import { ClipPicker } from "./clip.js";
-import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, CloseButton, Icon, IconButton, MoreButton, Segments, PagedDialog, crumbBus } from "./ui.js";
+import { toast, native, useNow, jobTiming, html, Wait, revealExport, JobControls, ContextMenu, ask, askText, Select, Modal, SoundButton, Icon, IconButton, MoreButton, Segments, PagedDialog, crumbBus } from "./ui.js";
 
 // ======================================================================= Home
 
@@ -30,6 +30,10 @@ function subSources(info) {
   });
   return [...streams, ...files];
 }
+
+const TRACK = { ja: "日语", en: "英语", zh: "中文" };
+const trackName = (a, i) => { const t = a.tags || {}, l = (t.language || "").toLowerCase();
+  return [`音轨 ${i + 1}`, l && l !== "und" ? TRACK[LANG[l]] || t.language : "", t.title, (a.codec_name || "").toUpperCase()].filter(Boolean).join(" · "); };
 
 const LOW_DISK = 20 * 2 ** 30;
 
@@ -69,7 +73,7 @@ export function cardState(p) {
   }
   if (p.failed && p.failed.kind) {
     return { label: "处理失败", tone: "bad", resume: !p.complete, bad: true, at: next?.key,
-      detail: `「${p.failed.label}」失败：${p.failed.error}`, full: `「${p.failed.label}」失败（${fmtWhen(p.failed.at)}）：${p.failed.error}` };
+      detail: `「${p.failed.label}」失败：${plainError(p.failed.error)}`, full: `「${p.failed.label}」失败（${fmtWhen(p.failed.at)}）：${plainError(p.failed.error)}` };
   }
   const left = next && next.left ? `，尚有 ${next.left} 句` : "";
   const rest = next ? `「${next.label}」尚未完成${left}。` : "";
@@ -100,20 +104,14 @@ function RenameEpisode({ p, onClose }) {
     catch (e) { toast(e.message, true); }
   };
   const key = (e) => e.key === "Enter" && name.trim() && save();
-  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal" style="width:min(520px,94vw)">
-      <header>重命名<div class="grow"></div><${CloseButton} onClick=${() => onClose()}/></header>
-      <div class="body">
+  return html`<${Modal} title="重命名" onClose=${() => onClose()} foot=${html`<button class="btn" onClick=${() => onClose()}>取消</button><button class="btn primary" disabled=${!name.trim()} onClick=${save}>重命名</button>`}>
         <div class="row">
-          <label class="field" style="width:96px;flex:none">集数<input type="text" value=${episode} placeholder="如 E05" onInput=${(e) => setEpisode(e.target.value)} onKeyDown=${key}/></label>
+          <label class="field" style="width:96px;flex:none">集数<input type="text" value=${episode} placeholder="例：E05" onInput=${(e) => setEpisode(e.target.value)} onKeyDown=${key}/></label>
           <label class="field grow">名称<input type="text" value=${name} ref=${field}
             onInput=${(e) => setName(e.target.value)} onKeyDown=${key}/></label>
         </div>
         <div class="field-help">集数显示在名称前，可留空。只改变 DubDuo 中显示的名称，视频文件与工作文件夹不会改名。</div>
-        ${p.source && html`<div class="hint mono" style="overflow-wrap:anywhere">原视频：${p.source.split(/[\\/]/).pop()}</div>`}
-      </div>
-      <footer><button class="btn" onClick=${() => onClose()}>取消</button><button class="btn primary" disabled=${!name.trim()} onClick=${save}>重命名</button></footer>
-    </div></div>`;
+        ${p.source && html`<div class="hint mono" style="overflow-wrap:anywhere">原视频：${p.source.split(/[\\/]/).pop()}</div>`}<//>`;
 }
 
 // First-run checklist: everything a non-technical user needs before the first project.
@@ -215,7 +213,8 @@ export function Home({ sid, openSettings }) {
     const old = ver && vers.some((v) => verOld(v, ver.version));
     const st = cardState(p);
     const curKey = p.job && p.job.status === "running" && p.job.steps?.[p.job.step]?.key;
-    return html`<div class="card" data-episode=${p.id} onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
+    return html`<div class="card" data-episode=${p.id} tabindex="0" role="link" aria-label=${`${p.episode || ""} ${epTitle(p.name)}`.trim()} onClick=${() => (location.hash = "p/" + encodeURIComponent(p.id))}
+      onKeyDown=${(e) => e.key === "Enter" && e.target === e.currentTarget && (location.hash = "p/" + encodeURIComponent(p.id))}
       onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: menuItems(p) }); }}>
       <div class="title-row">${p.episode ? html`<div class="ep grow">${p.episode}</div>` : html`<div class="title" title=${p.name}>${epTitle(p.name)}</div>`}
         <${MoreButton} items=${() => menuItems(p)} size="text"/></div>
@@ -288,7 +287,7 @@ export function Home({ sid, openSettings }) {
   };
   const episodes = (s) => html`<div class="cards">
     ${epsOf(s).map(card)}
-    ${(!sid || !s.episodes.length) && html`<div class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</div>`}</div>`; // the project's own page has the button at its head
+    ${(!sid || !s.episodes.length) && html`<button type="button" class="card new" onClick=${() => setAdding(s.id)}><${Icon} name="plus" size="btn"/>添加一集</button>`}</div>`; // the project's own page has the button at its head
   const about = (s) => `${s.episodes.length} 集${counts(s.episodes) ? `（${counts(s.episodes)}）` : ""}，声音库 ${s.voices.length} 个角色${s.cast.length ? `，角色表 ${s.cast.length} 人` : ""}`;
   const one = sid && series.find((s) => s.id === sid);
   useEffect(() => { if (one) crumbBus.set({ project: one.name }); }, [one?.name, sid]);
@@ -310,7 +309,7 @@ export function Home({ sid, openSettings }) {
         <button class="btn primary" onClick=${() => setCreating(true)}><${Icon} name="plus"/>新建项目</button></div>
       <div class="lead">一部作品为一个项目，各集共用角色、术语和声音库。</div>${notices}
       ${view === "cards" ? html`<div class="cards">${sorted.map(seriesCard)}
-          ${!sorted.length && html`<div class="card new" onClick=${() => setCreating(true)}><${Icon} name="plus" size="btn"/>新建项目</div>`}</div>`
+          ${!sorted.length && html`<button type="button" class="card new" onClick=${() => setCreating(true)}><${Icon} name="plus" size="btn"/>新建项目</button>`}</div>`
         : sorted.map((s) => html`<div class="series" key=${s.id}>
           <div class="series-head"><div class="grow"><h2>${s.name}</h2><div class="meta">${about(s)}</div></div>
             <button class="btn" onClick=${() => openSeries(s)}>打开</button><${MoreButton} items=${() => seriesMenu(s)}/></div>
@@ -350,7 +349,6 @@ export function SeriesPanel({ sid, onClose }) {
     setBusy("");
   };
   const voice = async (v, act) => {
-    if (act === "play") return new Audio(`/api/series/${sid}/voices/${v.id}/sample?t=${Date.now()}`).play();
     if (act === "del" && await ask(`从声音库删除「${v.name}」？已生成的配音不受影响。`, { ok: "删除", danger: true })) {
       await api.del(`/api/series/${sid}/voices/${v.id}`); await refresh();
     }
@@ -366,10 +364,10 @@ export function SeriesPanel({ sid, onClose }) {
     onClose();
   };
   return html`<${PagedDialog} title="项目设置" note=${s.name} pages=${pages} page=${page} onPage=${setPage} onClose=${close}
-    foot=${html`<div class="paged-foot">${s.episodes.length !== 1 && html`<button class="btn danger sm" onClick=${async () => {
+    foot=${html`${s.episodes.length !== 1 && html`<button class="btn danger" onClick=${async () => {
           const msg = s.episodes.length ? `拆分项目「${s.name}」？每一集将各自成为一个项目，不再共用角色表和术语表。各集内容与声音库均保留。` : `删除空项目「${s.name}」？`;
-          if (await ask(msg, { ok: s.episodes.length ? "拆分项目" : "删除项目", danger: true })) { await api.del(`/api/series/${sid}`); onClose(); }
-        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}<button class="btn primary" onClick=${save}>保存</button></div>`}>
+          if (await ask(msg, { ok: s.episodes.length ? "拆分项目" : "删除项目", danger: true })) { await api.del(`/api/series/${sid}`); toast(s.episodes.length ? "项目已拆分" : "项目已删除"); onClose(); }
+        }}>${s.episodes.length ? "拆分项目" : "删除项目"}</button>`}<div class="grow"></div><button class="btn" onClick=${close}>取消</button><button class="btn primary" disabled=${!s.name.trim()} onClick=${save}>保存</button>`}>
     ${page === "info" && html`
         <div class="row">
           <label class="field grow">项目名称<input type="text" value=${s.name} onInput=${(e) => upd("name", e.target.value)}/></label>
@@ -408,7 +406,7 @@ export function SeriesPanel({ sid, onClose }) {
         <div class="field-help">从各集收集的角色原声片段。配音时可跨集选用参考音频。</div>
         ${s.voices.length === 0 ? html`<div class="hint">暂无角色。导出一集时，已命名角色的声音会自动存入；也可在编辑器的角色面板中手动存入。</div>`
           : html`<div class="table">${s.voices.map((v) => html`<div class="row">
-              <${IconButton} icon="play" size="text" label="试听" onClick=${() => voice(v, "play")}/>
+              <${SoundButton} url=${`/api/series/${sid}/voices/${v.id}/sample`} label=${`试听「${v.name}」`}/>
               <b style="width:140px">${v.name}</b>
               <span class="faint grow">${v.clips} 个片段，来自 ${(v.episodes || []).length || 1} 集，声纹样本 ${v.n} 句</span>
               <${IconButton} icon="edit" size="text" label="重命名" onClick=${() => voice(v, "rename")}/>
@@ -452,14 +450,14 @@ export function FileBrowser(props) {
 export function WebFileBrowser({ value, onPick, accept = "video" }) {
   const [dir, setDir] = useState(null);
   const [path, setPath] = useState(localStorage.lastDir || "");
-  useEffect(() => { api.get("/api/fs?path=" + encodeURIComponent(path)).then(setDir).catch((e) => { toast(e.message, true); setPath(""); }); }, [path]);
+  useEffect(() => { api.get("/api/fs?path=" + encodeURIComponent(path)).then(setDir).catch((e) => { toast(e.message, true); if (path) setPath(""); else setDir({ dirs: [], files: [] }); }); }, [path]);
   const isVideo = (n) => /\.(mkv|mp4|webm|mov|avi|flv|ts|m2ts)$/i.test(n);
   const isSub = (n) => /\.(ass|ssa|srt)$/i.test(n);
   const join = (a, b) => (a.endsWith("\\") ? a + b : a + "\\" + b);
   if (!dir) return html`<div class="fs"><div class="dim">正在加载…</div></div>`;
   return html`<div>
     <div class="row" style="margin-bottom:6px">
-      <input type="text" class="grow mono" value=${path} placeholder="文件夹路径，如 D:\\Videos" onChange=${(e) => setPath(e.target.value)}/>
+      <input type="text" class="grow mono" value=${path} placeholder="文件夹路径，例：D:\\Videos" onChange=${(e) => setPath(e.target.value)}/>
       ${dir.parent !== undefined && html`<button class="btn" onClick=${() => setPath(dir.parent || "")}>上一级</button>`}
     </div>
     <div class="fs">
@@ -473,7 +471,7 @@ export function WebFileBrowser({ value, onPick, accept = "video" }) {
 }
 
 // A video from a link (dubduo/download.py): downloaded into the app's working folder, then used like a picked file.
-function LinkDownload({ sid, onDone }) {
+function LinkDownload({ sid, onDone, onRunning }) {
   const [url, setUrl] = useState("");
   const [task, setTask] = useState(null);
   useEffect(() => {
@@ -489,6 +487,7 @@ function LinkDownload({ sid, onDone }) {
     try { setTask(await api.post("/api/download", { url, series_id: sid })); } catch (e) { toast(e.message, true); }
   };
   const running = task && task.status === "running";
+  useEffect(() => { onRunning(!!running); return () => onRunning(false); }, [!!running]);
   return html`<div class="col" style="gap:6px">
     <div class="row">
       <input type="text" class="grow mono" placeholder="https://…" value=${url} disabled=${running}
@@ -513,18 +512,12 @@ function NewSeries({ onClose }) {
     setBusy(true);
     try { onClose(await api.post("/api/series", { name: name.trim() })); } catch (e) { toast(e.message, true); setBusy(false); }
   };
-  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal small" style="width:min(480px,96vw)">
-      <header>新建项目<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
-      <div class="body">
-        <label class="field">项目名称<input type="text" placeholder="例：咒术回战" value=${name} autoFocus
-          onInput=${(e) => setName(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && go()}/></label>
-      </div>
-      <footer><div class="grow"></div>
-        <button class="btn" onClick=${onClose}>取消</button>
-        <button class="btn primary" disabled=${!name.trim() || busy} onClick=${go}>${busy ? "正在创建…" : "创建项目"}</button>
-      </footer>
-    </div></div>`;
+  const field = useRef(null);
+  useEffect(() => field.current.focus(), []);
+  return html`<${Modal} title="新建项目" width="480px" onClose=${onClose} foot=${html`<button class="btn" onClick=${onClose}>取消</button>
+        <button class="btn primary" disabled=${!name.trim() || busy} onClick=${go}>${busy ? "正在创建…" : "创建项目"}</button>`}>
+        <label class="field">项目名称<input type="text" placeholder="例：咒术回战" value=${name} ref=${field}
+          onInput=${(e) => setName(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && go()}/></label><//>`;
 }
 
 export function NewProject({ onClose, preset = {}, series = [] }) {
@@ -543,10 +536,18 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
     const next = { ...f, [k]: e.target.value };
     setF(info ? { ...next, ...pickSubs(subSources(info), next.src_lang, next.tgt_lang) } : next);
   };
+  const [unread, setUnread] = useState(""); // why the picked file cannot be read
+  const [loading, setLoading] = useState(false); // a link is being downloaded
+  // a press beside the dialog must not throw away a download or a range chosen with care
+  const close = async () => {
+    if ((loading || info) && !(await ask(loading ? "视频正在下载。关闭后下载将取消。" : "本集尚未添加。关闭后所选的视频和设置不会保留。", { ok: "关闭", no: "返回", danger: true }))) return;
+    onClose();
+  };
   useEffect(() => {
     if (!src) return;
-    setInfo(null); setRange(null);
+    setInfo(null); setRange(null); setUnread("");
     api.get("/api/probe?path=" + encodeURIComponent(src)).then((i) => {
+      if (!i.audio.length) return setUnread("视频中没有音轨，无法配音。");
       setInfo(i);
       setRange({ start: 0, end: i.duration, skip: [] });
       // subtitle data in the file or next to it: the source language's replaces speech recognition, the dub
@@ -554,7 +555,7 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
       setF((f) => ({ ...f, name: i.name_guess || src.split("\\").pop().replace(/\.[^.]+$/, ""), ...pickSubs(subSources(i), f.src_lang, f.tgt_lang),
         audio_stream: Math.max(0, i.audio.findIndex((a) => (a.tags || {}).language === "jpn")),
         episode: i.episode_guess || "" }));
-    }).catch((e) => toast(e.message, true));
+    }).catch((e) => setUnread(e.message));
   }, [src]);
   const go = async () => {
     setBusy(true);
@@ -576,17 +577,18 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
     const id = setTimeout(() => api.get(`/api/estimate?minutes=${minutes.toFixed(2)}`).then(setEst).catch(() => {}), 250);
     return () => clearTimeout(id);
   }, [minutes.toFixed(1)]);
-  return html`<div class="scrim" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal" style="width:min(940px,96vw)">
-      <header>添加一集<span class="faint" style="font-weight:400">${inSeries.name}</span><div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
-      <div class="body">
+  const switchTo = async (k) => {
+    if (loading && !(await ask("视频正在下载。切换后下载将取消。", { ok: "切换", no: "返回", danger: true }))) return;
+    setFrom(k); localStorage.addFrom = k; setSrc(""); setInfo(null); setSrcUrl(""); setUnread("");
+  };
+  return html`<${Modal} title="添加一集" note=${inSeries.name} width="940px" onClose=${close} foot=${html`
+        <span class="hint grow">添加后自动依次执行：分离人声、语音识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
+        <button class="btn" onClick=${close}>取消</button>
+        <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? "正在添加…" : "添加"}</button>`}>
         <div class="section-title">视频</div>
-        <div class="seg-toggle" style="align-self:flex-start">
-          ${[["file", "本地文件"], ["link", "视频链接"]].map(([k, l]) => html`<button class=${from === k ? "on" : ""}
-            onClick=${() => { setFrom(k); localStorage.addFrom = k; setSrc(""); setInfo(null); setSrcUrl(""); }}>${l}</button>`)}
-        </div>
-        ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} sid=${inSeries.id} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
-        ${src && !info && html`<div class="dim">正在读取视频信息…</div>`}
+        <div style="align-self:flex-start"><${Segments} label="视频来源" value=${from} options=${[{ id: "file", label: "本地文件" }, { id: "link", label: "视频链接" }]} onChange=${switchTo}/></div>
+        ${from === "file" ? html`<${FileBrowser} value=${src} onPick=${setSrc}/>` : html`<${LinkDownload} sid=${inSeries.id} onRunning=${setLoading} onDone=${(p, u) => { setSrcUrl(u); setSrc(p); }}/>`}
+        ${src && !info && (unread ? html`<div class="hint" role="alert" style="color:var(--bad)">无法读取此视频：${unread}</div>` : html`<div class="dim">正在读取视频信息…</div>`)}
         ${info && html`
           <div class="section-title">本集</div>
           <div class="row">
@@ -607,11 +609,11 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
           <div class="field-help">${f.src_lang === "auto" ? "识别台词时从声音判断视频的语言，识别完成后可在本集概览中查看和更改。" : `台词按${langLabel(f.src_lang)}识别。`}配音语言可选 ${DUB_LANGS.length} 种，即配音模型支持的全部语言。</div>
           <div class="section-title">配音范围</div>
           <${ClipPicker} path=${src} info=${info} stream=${f.audio_stream} value=${range} onChange=${setRange}/>
-          <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${est && !est.measured ? "（按 6 GB 显卡估算，处理过一集后按本机实际速度估算）" : "（按本机此前的处理速度估算）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
+          <div class="field-help">配音时长 ${fmtSpan(minutes * 60)}，预计处理 ${est ? fmtSpan(est.seconds) : "…"}${!est ? "" : est.measured ? `（依据此前${est.cloud ? "云端" : "本机"}处理的实际速度）` : est.cloud ? "（依据云端处理的测试记录，处理过一集后改按实际速度）" : "（按 6 GB 显存的显卡估算，处理过一集后改按本机实际速度）"}。处理在后台进行，台词识别完成后即可开始编辑。</div>
           <div class="row">
             <label class="field grow">原声音轨
               <${Select} value=${f.audio_stream} onChange=${(e) => setF({ ...f, audio_stream: Number(e.target.value) })}>
-                ${info.audio.map((a, i) => html`<option value=${i}>#${i} ${a.codec_name} ${(a.tags || {}).language || ""} ${(a.tags || {}).title || ""}</option>`)}
+                ${info.audio.map((a, i) => html`<option value=${i}>${trackName(a, i)}</option>`)}
               <//></label>
           </div>
           <div class="section-title">字幕（可选）</div>
@@ -641,12 +643,5 @@ export function NewProject({ onClose, preset = {}, series = [] }) {
               <option value="own">本人原创内容或本人声音</option>
               <option value="licensed">已获版权方及配音演员授权</option>
             <//></label>
-          <div class="field-help">仅记录在本集中，供日后查阅。配音中会嵌入人耳不可闻的 AI 水印（可在设置中关闭）。公开发布克隆声音前，请确认已获授权。</div>`}
-      </div>
-      <footer>
-        <span class="hint grow">添加后自动依次执行：分离人声、语音识别、区分角色、剧本分析、翻译、配音。处理期间即可编辑已完成的部分。</span>
-        <button class="btn" onClick=${onClose}>取消</button>
-        <button class="btn primary" disabled=${!info || !range || busy} onClick=${go}>${busy ? "正在添加…" : "添加"}</button>
-      </footer>
-    </div></div>`;
+          <div class="field-help">仅记录在本集中，供日后查阅。配音中会嵌入人耳不可闻的 AI 水印（可在设置中关闭）。公开发布克隆声音前，请确认已获授权。</div>`}<//>`;
 }

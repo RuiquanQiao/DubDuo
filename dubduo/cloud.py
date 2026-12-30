@@ -138,7 +138,7 @@ def explain(e):
         return f"云端环境未能建立：{text[:300]}"
     if isinstance(e, m.FunctionTimeoutError):
         return "云端处理超时，请重试。"
-    return f"云端处理出错：{type(e).__name__}: {text[:300]}"
+    return f"云端处理出错：{text[:300] or type(e).__name__}"
 
 
 _flow = {"state": "idle", "url": "", "code": "", "error": ""}

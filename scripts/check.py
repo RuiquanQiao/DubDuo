@@ -83,6 +83,7 @@ def check_syntax():
 def check_units():
     # unit tests on simulated inputs: remaining-time estimate, language-model retries
     tests = (("test_eta.py", "remaining-time estimate is off"), ("test_llm.py", "language-model calls do not survive failures"),
+                       ("test_errors.py", "a failure is not told in plain words, or splitting a line loses text"),
                        ("test_lines.py", "line checks (missed speech, voice tails, songs, subtitles, leftover Japanese) are wrong"),
                        ("test_exports.py", "exported videos: folder, naming, up-to-date check or moving old exports is wrong"),
                        ("test_download.py", "videos from a link: kept, deleted after export or fetched again at the wrong time"),
@@ -145,6 +146,25 @@ def check_copy():
                 if hit:
                     line = src.count("\n", 0, m.start()) + 1
                     fail(f"{rel}:{line}", f"{why}: …{s[max(0, hit.start() - 12):hit.end() + 12]}…")
+
+
+RULES = [  # (pattern, only outside this file, why)
+    (r"new Audio\(", "ui.js", "a sound of its own: use playSound / SoundButton, so that only one is heard at a time and it can be stopped"),
+    (r"toLocale(Date|Time)?String\(", "", "the system's date or number format: use fmtWhen / fmtCount"),
+    (r"class=\"scrim\"", "ui.js", "a window of its own: use Modal (Esc, focus, press outside, title, footer)"),
+    (r"type=[\"']?color", "", "the system's colour window: use ColorField"),
+    (r"<title>", "", "a title drawn by the system: use the title attribute"),
+    (r"(?<![\w.])(alert|confirm|prompt)\(", "", "a system dialog: use toast / ask / askText"),
+]
+
+
+def check_rules():
+    say("1b\"  one way to do each thing")
+    for f in sorted((ROOT / "web").glob("*.js")):
+        for n, x in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            for pat, home, why in RULES:
+                if f.name != home and not x.strip().startswith("//") and re.search(pat, x):
+                    fail(f"web/{f.name}:{n}", why)
 
 
 def check_actions():
@@ -272,8 +292,11 @@ def check_api(base, fx):
     if code != 200 or "s5" not in json.loads(out)["ids"]:
         fail("GET stale-voices", f"a line whose English changed after voicing is not reported: {out[:200]!r}")
     code, out = req(base, "GET", "/api/timing")
-    if code != 200 or not json.loads(out).get("retranslate"):
-        fail("GET /api/timing", out[:200])
+    if code != 200 or json.loads(out) != {}:
+        fail("GET /api/timing", f"a time is given for what this machine has never done: {out[:200]!r}")
+    code, out = req(base, "GET", "/api/busy")
+    if code != 200 or json.loads(out)["jobs"] != 3 or not json.loads(out)["name"]:
+        fail("GET /api/busy", f"closing would cut off three episodes: {code} {out[:200]!r}")
     # a failed or no-op edit leaves no undo step; errors are explained in Chinese, never a bare 500 / "Not Found"
     _, h0 = req(base, "GET", p + "/history")
     _, cur = req(base, "GET", p)
@@ -281,6 +304,11 @@ def check_api(base, fx):
     for method, path, body, want in [("POST", f"{p}/segments/{segs[-1]['id']}/merge-next", {}, 400),
                                      ("POST", f"{p}/segments/no_such_line/merge-next", {}, 404),
                                      ("PATCH", f"{p}/segments/no_such_line", {"tgt": "x"}, 404),
+                                     ("POST", f"{p}/segments/{segs[0]['id']}/split", {"at": "middle"}, 400),
+                                     ("PATCH", f"{p}/characters/c0", {"name": " "}, 400),
+                                     ("DELETE", f"{p}/characters/c0", None, 409),
+                                     ("GET", "/api/probe?path=" + q(str(OUT / "no_such.mp4")), None, 404),
+                                     ("GET", "/api/probe?path=" + q(str(Path(__file__))), None, 400),
                                      ("PATCH", f"{p}/segments/{segs[0]['id']}", {"tgt": segs[0]["tgt"]}, 200)]:
         code, out = req(base, method, path, body)
         detail = json.loads(out).get("detail", "") if code != 200 else ""
@@ -289,6 +317,17 @@ def check_api(base, fx):
     _, h1 = req(base, "GET", p + "/history")
     if h1 != h0:
         fail("undo history", f"a failed or no-op edit left an undo step: {h0!r} → {h1!r}")
+    # a line split in two keeps text in both halves; a character without lines can go and has nothing to listen to
+    code, out = req(base, "POST", f"{p}/segments/s1/split", {"at": sum(next((s["start"], s["end"]) for s in segs if s["id"] == "s1")) / 2})
+    line = next(s for s in segs if s["id"] == "s1")
+    halves = [s for s in json.loads(out)["project"]["segments"] if line["start"] <= s["start"] < line["end"]] if code == 200 else []
+    if len(halves) < 2 or not all(s["src"] and s["tgt"] for s in halves):
+        fail("split", f"{code}: {[(s['src'], s['tgt']) for s in halves]}")
+    req(base, "POST", p + "/undo", {})
+    code, out = req(base, "POST", p + "/characters", {"name": "Nobody"})
+    cid = next((c["id"] for c in json.loads(out)["project"]["characters"] if c["name"] == "Nobody"), "") if code == 200 else ""
+    if req(base, "GET", f"{p}/characters/{cid}/sample")[0] != 404 or req(base, "DELETE", f"{p}/characters/{cid}")[0] != 200:
+        fail("characters", f"one without lines: {code} {out[:120]!r}")
     # every episode (集) belongs to a project (series); the fixture's standalone episode must have been given one
     code, eps = req(base, "GET", "/api/projects")
     code2, ss = req(base, "GET", "/api/series")
@@ -663,7 +702,7 @@ def ui_lane(base, fx, jobs):
         b.until("document.querySelector('.jobbar')")
         b.wait(1.2)
         text = b.js("document.querySelector('.jobbar').innerText")
-        for want in ("%", "步骤 6/8：配音", "173/400 句", "每分钟 43 句", "剩余约", "完成", "明细"):
+        for want in ("%", "步骤 6/8：配音", "173/400 句", "每分钟 43 句", "剩余约", "完成"):
             if want not in text:
                 raise AssertionError(f"progress bar lacks 「{want}」: {text[:120]!r}")
         if b.js("document.querySelector('.stagebar .cur')?.innerText.includes('配音')") is not True:
@@ -680,7 +719,7 @@ def ui_lane(base, fx, jobs):
         b.js("document.querySelector('.job-more').click()")
         b.wait(0.6)
         text = b.js("document.querySelector('.job-pop').innerText")
-        for want in ("剩余时间的依据", "剩余 227 句", "每分钟 43 句", "173/400 句", "7 台 L40S", "最近一次完成"):
+        for want in ("剩余时间的依据", "尚有 227 句", "每分钟 43 句", "173/400 句", "7 台 L40S", "最近一次完成"):
             if want not in text:
                 raise AssertionError(f"details lack 「{want}」: {text[:400]!r}")
 
@@ -748,13 +787,16 @@ def ui_lane(base, fx, jobs):
         editor("long_names_s1")(b)
         b.js(click("更新内容"))
         b.wait(0.3)
+        over = b.js("document.documentElement.scrollHeight - innerHeight")
+        if over > 0:
+            raise AssertionError(f"the list of changes pushes the editor {over} px out of the window")
 
     # controls DubDuo draws itself instead of the system's (2026-10-23: the system drop-down list looked cheap)
     inside = ("(sel) => [...document.querySelectorAll(sel)].every((m) => { const r = m.getBoundingClientRect(); "
               "return r.width > 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0 && r.top >= 0; })")
 
     def no_system_controls(b):
-        left = b.js("document.querySelectorAll('select, input[type=color]:not(.hidden-color)').length")
+        left = b.js("document.querySelectorAll('select, input[type=color]').length")
         if left:
             raise AssertionError(f"{left} drop-down list(s) or colour input(s) drawn by the system are still on the page")
 
@@ -790,7 +832,7 @@ def ui_lane(base, fx, jobs):
         b.until("document.querySelector('.tip')", 3)
         b.wait(0.2)
         text = b.js("document.querySelector('.tip').innerText")
-        if r["off"] == "true" and "后台处理" not in text:
+        if r["off"] == "true" and "处理结果无法撤销" not in text:
             raise AssertionError(f"greyed-out 撤销 says 「{text[:40]}」 instead of what it covers")
 
     def color_pop(b):  # a character's colour: the palette opens beside the dot, inside the window
@@ -816,6 +858,74 @@ def ui_lane(base, fx, jobs):
             b.wait(0.4)
         return f
 
+    def behaviour(b):  # things a picture does not show
+        def said(what, js, want=True):
+            got = b.js(js)
+            if got != want:
+                raise AssertionError(f"{what}: {got!r}")
+        editor("long_names_s1")(b)
+        calls = "window.__calls = []; window.__fetch ||= fetch; window.fetch = (u, o) => { if (o?.method && o.method !== 'GET') { __calls.push(String(u)); return new Promise(() => {}); } return __fetch(u, o); }; 1"
+        b.js(calls)
+        try:  # this episode has a paused job: the steps say why they cannot be used, and a press does nothing
+            b.js("document.querySelectorAll('.stagebar .stage')[1].click()")
+            b.wait(0.3)
+            said("a step is started while the episode is being processed", "__calls.length", 0)
+            said("a button that cannot be used does not say why", "[...document.querySelectorAll('.stagebar .stage')].every((e) => e.getAttribute('aria-disabled') === 'true')")
+            editor("standalone_s3")(b)
+        finally:
+            b.js("window.fetch = window.__fetch || window.fetch; 1")
+        # nothing at work: a finished step asks before it is done again, 导出 opens its window
+        idle = ("window.__fetch ||= fetch; window.__calls = []; window.fetch = async (u, o) => { if (o?.method && o.method !== 'GET') { __calls.push(String(u)); return new Promise(() => {}); }"
+                " const r = await __fetch(u, o); if (!/projects\\/[^/]+$/.test(String(u))) return r; const d = await r.json(); return new Response(JSON.stringify({...d, jobs: []}), {status: r.status, headers: r.headers}); }; 1")
+        home(b)
+        b.js(idle)
+        b.js("location.hash = 'p/standalone_s3'; 1")
+        b.until("document.querySelector('.stagebar .stage') && !document.querySelector('.stagebar .stage[aria-disabled=true]:nth-child(1)')", 8)
+        b.js("[...document.querySelectorAll('.stagebar .stage')].find((e) => e.innerText.includes('语音识别')).click(); 1")
+        b.wait(0.4)
+        said("a finished step starts again without asking", "[__calls.length, !!document.querySelector('.modal'), document.querySelector('.modal')?.innerText.includes('重新识别')]", [0, True, True])
+        b.js("[...document.querySelectorAll('.modal .btn')].find((e) => e.innerText.trim() === '取消').click(); 1")
+        # one sound at a time, and the same button stops it
+        editor("long_names_s1")(b)
+        b.js("document.querySelector('.line').click()")
+        b.until("document.querySelector('.inspector')")
+        listen = "[...document.querySelectorAll('.inspector .btn')].find((e) => e.innerText.trim() === '原声')"
+        b.js(f"{listen}.click(); 1")
+        b.until(f"{listen}.classList.contains('hearing')", 5)
+        b.js(f"{listen}.click(); 1")
+        b.wait(0.3)
+        said("a second press does not stop the sound", f"{listen}.classList.contains('hearing')", False)
+        # Alt+← goes back a page and does not move the video
+        b.js("document.querySelector('video').currentTime = 20; 1")
+        b.wait(0.3)
+        b.js("dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', altKey: true, bubbles: true})); 1")
+        b.wait(0.3)
+        said("Alt+← also moves the video", "location.hash.length < 3 || document.querySelector('video').currentTime > 19")
+        # pressing outside a window closes it; a drag that started inside does not
+        home(b)
+        b.js("document.querySelector('.settings-btn').click()")
+        b.until("document.querySelector('.modal')")
+        b.js("document.querySelector('.modal').dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); document.querySelector('.scrim').dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));"
+             " document.querySelector('.scrim').dispatchEvent(new MouseEvent('click', {bubbles: true})); 1")
+        b.wait(0.3)
+        said("a drag that ends outside the window closes it", "!!document.querySelector('.modal')")
+        b.js("document.querySelector('.scrim').dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); 1")
+        b.wait(0.3)
+        said("a press outside the window does not close it", "!document.querySelector('.modal')")
+        # an episode that cannot be opened says so and offers a way on
+        b.goto(b.js("location.origin") + "/#p/no_such_episode")
+        b.wait(1)
+        said("an episode that cannot be opened", "document.body.innerText.includes('无法打开本集') && document.body.innerText.includes('重试')")
+        b.errors = [e for e in b.errors if not (e[0] == "http-404" and e[1].endswith("no_such_episode"))]  # asked for
+        # a failure stored by an earlier version starts with the name of a Python class
+        project_jobs(b)
+        said("the name of a Python class is shown", "/\\w(Error|Exception):/.test(document.body.innerText)", False)
+        # closing while episodes are processed asks first
+        home(b)
+        b.js("window.__closing(); 1")
+        b.until("[...document.querySelectorAll('.modal .btn')].some((e) => e.innerText.trim() === '关闭')", 6)
+        said("closing does not say what it cuts off", "document.querySelector('.modal').innerText.includes('正在处理')")
+
     def window_menu(b):
         home(b)
         b.js("dispatchEvent(new KeyboardEvent('keydown', {code: 'Space', key: ' ', altKey: true}))")
@@ -831,7 +941,7 @@ def ui_lane(base, fx, jobs):
              "editor_line_song": editor_line(4), "editor_line_ja_left": editor_line(5), "editor_line_over_song": editor_line(11),
              "editor_line_asr_screen": editor_line(12), "editor_line_asr_guess": editor_line(13),
              "editor_multiselect": editor_multi, "glossary": glossary, "same_person": same_person, "flag_filter": flag_filter, "char_menu": char_menu, "banner_changes": banner_open,
-             "window_menu": window_menu, "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
+             "behaviour": behaviour, "window_menu": window_menu, "dropdown": dropdown, "ask_dialog": ask_dialog, "color_pop": color_pop, "undo_hint": undo_hint}
     # --only view1,view2: just those views, at one size (quick re-check while fixing)
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if only:
@@ -1024,6 +1134,7 @@ def main():
         check_units()
     check_copy()
     check_actions()
+    check_rules()
     check_css()
     if "--syntax" in sys.argv:
         return finish(t0)

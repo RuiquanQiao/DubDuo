@@ -2,9 +2,9 @@
 import { Icon } from "./icons.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmt, syllables, sylUnit, langText, STATUS_LABEL, EMOTION, DELIVERY, emoCompare, verOld, verName } from "./api.js";
-import { toast, html, Wait, JobLine, ask, askText, NumberField, Select, IconButton, MoreButton } from "./ui.js";
+import { toast, html, Wait, JobLine, ask, askText, NumberField, Select, IconButton, MoreButton, Segments, SoundButton, Btn, BUSY, useSound, stopSound } from "./ui.js";
 
-export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions, onClose }) {
+export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load, busy, setP, arousal = {}, versions, onClose, now = 0 }) {
   const [src, setSrc] = useState(seg.src);
   const [tgt, setTgt] = useState(seg.tgt);
   // The line can change underneath while it is open (translation arriving, script reading, undo).
@@ -26,6 +26,12 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   const take = seg.takes.find((t) => t.id === seg.take_id);
   const c = chars[seg.speaker];
 
+  const here = useRef(true); // this line is still the one open
+  useEffect(() => () => { here.current = false; }, []);
+  const heard = useSound().key, lineUrl = (orig) => `${base}/segments/${seg.id}/preview?orig=${orig ? 1 : 0}`;
+  const Listen = (orig, label, tip, off) => { const on = heard === lineUrl(orig);
+    return html`<button class=${"btn sm" + (on ? " hearing" : "")} disabled=${off} onClick=${() => (on ? stopSound() : playLine(seg, orig))} title=${on ? "停止" : tip}><${Icon} name=${on ? "stop" : "play"} size="tag"/>${label}</button>`; };
+  const noVoice = busy ? BUSY : !tgt ? "此句尚无译文，请先翻译或填写台词。" : seg.mode === "original" ? "此句设置为保留原声。" : "";
   const saveText = async () => {
     const changed = {};
     if (src !== seg.src && src !== seen.current.src) changed.src = src;
@@ -58,11 +64,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         const s = await api.get(`/api/jobs/${j.id}`);
         setVjob({ ...s, _at: Date.now() });
         if (s.status === "done") break;
-        if (s.status === "error") { toast(s.error, true); break; }
+        if (s.status === "error" || s.status === "stopped") { if (s.status === "error") toast(s.error, true); await load(); setVoicing(false); setVjob(null); return; }
       }
       const r = await load();
       const fresh = r.project.segments.find((x) => x.id === seg.id);
-      if (fresh) playLine(fresh, false);
+      if (fresh && here.current) playLine(fresh, false); // another line has been opened since: no voice out of nowhere
     } catch (e) { toast(e.message, true); }
     setVoicing(false);
     setVjob(null);
@@ -71,7 +77,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
   const fitInfo = seg.fit && seg.fit.status ? STATUS_LABEL[seg.fit.status] : null;
 
   const split = async () => {
-    const at = await askText("拆分位置（秒）", ((seg.start + seg.end) / 2).toFixed(2), { ok: "拆分", hint: `本句从 ${seg.start.toFixed(2)} 秒到 ${seg.end.toFixed(2)} 秒。` });
+    const at = await askText("拆分位置（秒）", (now > seg.start + 0.1 && now < seg.end - 0.1 ? now : (seg.start + seg.end) / 2).toFixed(2), { ok: "拆分", hint: `本句从 ${seg.start.toFixed(2)} 秒到 ${seg.end.toFixed(2)} 秒。原文和译文按时间比例在停顿处分开，配音需重新生成。` });
+    if (at && isNaN(Number(at))) return toast("请输入以秒为单位的数字。", true);
     if (at) setP((await api.post(`${base}/segments/${seg.id}/split`, { at: Number(at) })).project);
   };
   const remove = async () => { if (await ask("删除此句台词？原声将保留。", { ok: "删除", danger: true })) setP((await api.del(`${base}/segments/${seg.id}`)).project); };
@@ -88,8 +95,8 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
         <span>第 ${p.segments.indexOf(seg) + 1} 句</span>
         <span class="mono faint span" title=${`${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒`}>${fmt(seg.start)} – ${fmt(seg.end)}，${(seg.end - seg.start).toFixed(2)} 秒</span>
         <div class="grow"></div>
-        <button class="btn sm" onClick=${() => playLine(seg, true)} title="试听原声（O）"><${Icon} name="play" size="tag"/>原声</button>
-        <button class="btn sm" disabled=${!take} onClick=${() => playLine(seg, false)} title="试听配音（Enter）"><${Icon} name="play" size="tag"/>配音</button>
+        ${Listen(true, "原声", "试听原声（O）")}
+        ${Listen(false, "配音", "试听配音（Enter）", !take)}
         <${IconButton} icon="lock" class="sm" size="text" on=${!!seg.locked} label=${(seg.locked ? "已锁定，单击解除" : "锁定此句") + "。锁定的台词不会被批量重新翻译或配音覆盖。"} onClick=${() => patchSeg(seg.id, { locked: !seg.locked })}/>
         <${MoreButton} class="sm" size="text" items=${menu}/>
         ${onClose && html`<${IconButton} icon="close" class="sm" size="text" label="返回本集概览" onClick=${onClose}/>`}
@@ -145,7 +152,7 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
       <div class="chips">${QUICK.map((q) => html`<button class="btn sm" disabled=${!!thinking} onClick=${() => { setInstr(q); askAI(q); }}>${q}</button>`)}
         ${take && html`<button class="btn sm" disabled=${!!thinking} onClick=${refit} title="根据实际配音时长改写译文，使其恰好容纳在原句时长内">按时长改写</button>`}</div>
       ${opts.length > 0 && html`<div class="col">
-        ${opts.map((o) => html`<div class="opt" onClick=${() => useOpt(o)}>
+        ${opts.map((o) => html`<div class="opt" role="button" tabindex="0" onClick=${() => useOpt(o)} onKeyDown=${(e) => { if (e.key === "Enter") { e.stopPropagation(); useOpt(o); } }}>
           <div class="grow"><div>${o.tgt || o.en}</div>${o.note && html`<div class="note">${o.note}</div>`}</div>
           <span class="pill ${Math.abs(o.syllables - budget) <= budget * 0.2 ? "ok" : "warn"}">${o.syllables} ${unit}</span>
         </div>`)}
@@ -160,13 +167,11 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           <button class="btn sm" onClick=${() => patchSeg(seg.id, { song: false })} title="改为普通台词，按声音自动指定说话人">不是歌词，改为台词</button></div>`
       : c && !c.dub ? html`<div class="hint">「${c.name}」设置为保留原声。</div>` : html`
       <div class="row">
-        <div class="seg-toggle">
-          ${[["performance", "音色与情绪"], ["timbre", "仅音色"], ["original", "保留原声"]].map(([m, l]) => html`
-            <button class=${(seg.mode || p.default_mode) === m ? "on" : ""} onClick=${() => patchSeg(seg.id, { mode: m })}>${l}</button>`)}
-        </div>
+        <${Segments} label="配音方式" value=${seg.mode || p.default_mode} onChange=${(m) => patchSeg(seg.id, { mode: m })}
+          options=${[{ id: "performance", label: "音色与情绪" }, { id: "timbre", label: "仅音色" }, { id: "original", label: "保留原声" }]}/>
         <div class="grow"></div>
-        <button class="btn primary" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined)}>${take ? "重新配音" : "生成配音"}</button>
-        <button class="btn" disabled=${voicing || busy || !tgt || seg.mode === "original"} onClick=${() => revoice(seg.mode || undefined, 3)} title="生成 3 个版本，自动选出音色最像角色的一个，其余保留可试听比较">生成 3 个</button>
+        <${Btn} class="btn primary" disabled=${voicing} why=${voicing ? "" : noVoice} onClick=${() => revoice(seg.mode || undefined)}>${take ? "重新配音" : "生成配音"}<//>
+        <${Btn} disabled=${voicing} why=${voicing ? "" : noVoice} onClick=${() => revoice(seg.mode || undefined, 3)} title="生成 3 个版本，自动选出音色最像角色的一个，其余保留可试听比较">生成 3 个<//>
       </div>
       <div class="hint">「音色与情绪」以本句原声作为表演参考，喊叫、哽咽和耳语会随之保留。若生成的声音与角色不符，请改用「仅音色」。</div>
       <label class="field">情绪参考
@@ -174,13 +179,13 @@ export function Inspector({ p, seg, chars, base, rate, patchSeg, playLine, load,
           <option value="">本句原声（默认）</option>
           ${p.segments.filter((s) => s.speaker === seg.speaker && s.id !== seg.id).map((s) => html`<option value=${s.id}>${fmt(s.start)} ${s.src.slice(0, 24)}</option>`)}
         <//></label>`}
-      ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听校验识别为「${take.heard}」，与台词不一致。可生成多个版本择优，或简化台词。</div>`}
+      ${seg.flags.includes("misread") && take && html`<div class="hint" style="color:var(--bad)">回听校验识别为「${take.heard.trim()}」，与台词不一致。可生成多个版本择优，或简化台词。</div>`}
       ${seg.flags.includes("voice_off") && take && html`<div class="hint" style="color:var(--warn)">此版本与角色音色的相似度为 ${Math.round(take.similarity * 100)}%，听起来不像该角色（常见于模仿原句的嘶喊）。可重新生成，或将配音方式改为「仅音色」。</div>`}
       ${seg.flags.includes("emo_flat") && take && html`<div class="hint" style="color:var(--warn)">原句情绪强烈，此版本明显平淡。可重新生成，或在「情绪参考」中改用一句同样强烈的台词。</div>`}
       ${seg.takes.length > 0 && html`<div class="takes">
         ${[...seg.takes].reverse().map((t, i) => html`<div class=${"take" + (t.id === seg.take_id ? " sel" : "")}>
           <input type="radio" checked=${t.id === seg.take_id} onChange=${() => patchSeg(seg.id, { take_id: t.id })}/>
-          <${IconButton} icon="play" class="sm" size="meta" label="试听" onClick=${() => new Audio(`${base}/media/${t.file}`).play()}/>
+          <${SoundButton} url=${`${base}/media/${t.file}`} class="sm" size="meta" label="试听此版本"/>
           <span class="text" title=${t.text}>${t.text}</span>
           <span class="pill">${t.mode === "performance" ? "音色与情绪" : "仅音色"}</span>
           <span class="pill" title="与角色声纹的相似度">相似度 ${(t.similarity * 100).toFixed(0)}%</span>

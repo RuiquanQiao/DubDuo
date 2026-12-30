@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import asr, checks, cloud, control, diarize, download, eta, exports, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, usage, versions, voicelib
+from . import asr, checks, cloud, control, diarize, download, errors, eta, exports, fetching, fit, langs, llm, media, mix, models, proofread, settings, songs, storage, subtitles, translate, tts, usage, versions, voicelib
 from . import paths
 from . import series as series_mod
 from . import layout
@@ -232,6 +232,8 @@ def _work():
             job.go(0)
         meter = job.meter = usage.begin(job.kind, job.pid, step=lambda j=job: j.steps[j.step][0] if j.step < len(j.steps) else "", job=True)
         try:
+            if not cloud.on():
+                fetching.begin(job.say)
             with storage.LOCK:  # storage.tidy never converts or removes a file a job is reading
                 job.fn(job)
             control.bind(None)
@@ -248,7 +250,7 @@ def _work():
             _mark(job.pid, lambda p: setattr(p, "running", {}))
         except Exception as e:  # surface every failure to the UI
             control.bind(None)
-            job.status, job.error = "error", f"{type(e).__name__}: {e}"
+            job.status, job.error = "error", errors.explain(e)
             job.say("处理未完成：" + job.error)
             traceback.print_exc()
             # one line failing is reported in the editor; the home page shows what stopped episode-level work
@@ -256,6 +258,7 @@ def _work():
             _mark(job.pid, lambda p: (setattr(p, "running", {}), err and setattr(p, "failed", err)))
         finally:
             control.bind(None)
+            fetching.end()
             usage.finish(meter, job.status)
         job.paused_at = None
         job.finished = time.time()
@@ -305,6 +308,11 @@ def demo_jobs(spec):
             if state == "paused":
                 job.paused_at = time.time() - 600
         _jobs[job.id] = job
+
+
+def live_jobs():
+    """Every job under way or waiting, the running one first."""
+    return sorted((j for j in _jobs.values() if j.status in LIVE), key=lambda j: (j.status == "queued", j.created))
 
 
 def active_for(pid):
@@ -466,7 +474,8 @@ def stage_prepare(p: Project, job: Job):
         media.extract_subtitle(p.source, inp["sub_ref_stream"], p.dir / "ref.ass")
     elif inp.get("sub_ref") and not (p.dir / "ref.ass").exists():
         shutil.copy(inp["sub_ref"], p.dir / ("ref" + Path(inp["sub_ref"]).suffix))
-    p.stage = "separated"
+    if stage_index(p.stage) < stage_index("separated"):  # done again for an episode further on: 继续处理 must not start over from here
+        p.stage = "separated"
     p.save()
 
 

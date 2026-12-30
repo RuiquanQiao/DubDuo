@@ -156,6 +156,7 @@ input[type=text], input[type=number], input[type=password], textarea, .select {
 input:focus, textarea:focus, .select:focus-visible, .select.open { border-color: var(--accent); }
 textarea { resize: vertical; width: 100%; line-height: 1.45; height: auto; min-height: var(--h); padding: calc((var(--h) - 1.45em) / 2 - 1px) 9px; }
 /* a one-line note that grows to show all of a long one instead of cutting it off */
+textarea::-webkit-resizer { background: linear-gradient(135deg, transparent 50%, var(--line-strong) 50%, var(--line-strong) 58%, transparent 58%, transparent 72%, var(--line-strong) 72%, var(--line-strong) 80%, transparent 80%); }
 textarea.autogrow { field-sizing: content; resize: none; }
 label.field { display: flex; flex-direction: column; gap: 5px; color: var(--dim); font-size: var(--fs-small); min-width: 0; max-width: 100%; white-space: nowrap; }
 label.field > * { color: var(--text); font-size: var(--fs-body); white-space: normal; }
@@ -258,8 +259,8 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .vsplit:hover, .vsplit.on, .hsplit:hover, .hsplit.on { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 .editor[data-arrange="stack"] { grid-template-columns: minmax(380px, 1.65fr) minmax(380px, 1fr); }
 [data-arrange="stack"] .player { height: clamp(110px, 40vh, 34vw); }
-[data-arrange="stack"] .timeline { flex: none; } [data-arrange="stack"] .lines { flex: 1 1 0; min-height: calc(170px + 3.2em); }
-@container left (max-width: 36em) { [data-arrange="stack"] .lines { min-height: calc(170px + 6.4em); } } /* their bar takes two rows */
+[data-arrange="stack"] .timeline { flex: none; } [data-arrange="stack"] .lines { flex: 1 1 0; min-height: calc(165px + 3.2em); }
+@container left (max-width: 36em) { [data-arrange="stack"] .lines { min-height: calc(165px + 6.4em); } } /* their bar takes two rows */
 /* 收起台词: the picture takes their room */
 [data-lines="folded"] .screen, [data-lines="folded"] .player { flex: 1; height: auto; } [data-lines="folded"] .lines { flex: none; min-height: 0; }
 .player { background: #000; position: relative; height: clamp(110px, 32vh, 26vw); flex: 0 1 auto; min-height: 90px; overflow: hidden; display: flex; justify-content: center; }
@@ -275,7 +276,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 /* a narrow player keeps its controls on one line: the volume opens over its button, the shortcut list goes (it is in the larger player),
    and what still does not fit wraps after 全屏, never 全屏 itself */
 @container (max-width: 46em) {
-  .transport > * { order: 1; } .transport .seek { order: 0; } .transport > .loop-btn { order: 2; } .transport > .keys-btn { display: none; }
+  .transport > * { order: 1; } .transport .seek { order: 0; } 
   .transport .vol .volume { display: none; position: absolute; left: 0; bottom: 100%; width: 120px; height: 34px; margin: 0; padding: 0 14px; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-ctl); }
   .transport .vol:hover .volume, .transport .vol:focus-within .volume { display: flex; }
 }
@@ -492,7 +493,6 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .paged-main > header { flex: none; padding: 10px 12px 10px 24px; min-height: 54px; }
 .modal .paged-main > .body { flex: 1; min-height: 0; padding: 20px 24px 28px; gap: 20px; scrollbar-gutter: stable; }
 .paged-main > .body > * { flex: none; }
-.paged-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 10px; }
 
 /* ---------- 设置 ---------- */
 .set-sec { display: flex; flex-direction: column; gap: 10px; }
@@ -570,7 +570,8 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .usage-legend b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .changes-list { font-size: var(--fs-small); color: var(--dim); padding: 6px 0 0 14px; } .changes-list ul { margin: 2px 0 10px; padding-left: 18px; }
 .banner { grid-column: 1 / 3; grid-row: 3; display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: var(--fs-small); background: var(--warn-tint); border-bottom: 1px solid var(--banner-line); color: var(--warn-text); flex-wrap: wrap; }
-.banner .changes { flex-basis: 100%; max-height: min(22vh, calc(60vh - 330px)); overflow-y: auto; color: var(--text); }
+/* over the picture, not above it: opening the list must not push the editor out of the window */
+.banner { position: relative; } .banner .changes { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; max-height: 50vh; overflow-y: auto; padding: 10px 16px 12px; color: var(--text); background: var(--pop); border: solid var(--pop-line); border-width: 1px 0; box-shadow: 0 10px 32px var(--shadow); }
 .emo { display: inline-flex; align-items: center; height: 20px; font-size: var(--fs-meta); padding: 0 7px; border-radius: var(--r-tag); background: var(--raised); color: var(--dim); white-space: nowrap; gap: 6px; }
 .emo i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .table { display: flex; flex-direction: column; gap: 4px; }
@@ -605,7 +606,7 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 /* a drop-down list: a field with a chevron; .btn makes it a toolbar button. As wide as its longest option, like <select> */
 .select { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; text-align: left; cursor: pointer; font-size: var(--fs-body); }
 .select:hover:not(:disabled) { border-color: var(--line-strong); }
-.select:disabled { opacity: .45; cursor: not-allowed; }
+.select:disabled, .select[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
 .select:focus-visible { outline: none; }
 .select.btn { background: var(--raised); border-color: var(--line); font-size: var(--fs-meta); gap: 6px; }
 .select.btn:hover:not(:disabled) { background: var(--hover); }
@@ -644,7 +645,10 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .swatch.cur { box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--text); }
 .color-row { display: flex; align-items: center; gap: 6px; }
 .color-row input[type=text] { width: 92px; font-size: var(--fs-meta); }
-.hidden-color { position: absolute; width: 0; height: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.color-pad, .color-hue { position: relative; touch-action: none; cursor: crosshair; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--seg-edge) inset; }
+.color-pad { height: 120px; } .color-hue { height: 14px; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.color-pad i, .color-hue i { position: absolute; width: 14px; height: 14px; margin-left: -7px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #0006; pointer-events: none; box-sizing: border-box; }
+.color-pad i { margin-top: -7px; }
 
 /* check boxes and option circles in the palette */
 input[type=checkbox], input[type=radio] { appearance: none; -webkit-appearance: none; flex: none; width: 16px; height: 16px; margin: 0; display: inline-grid; place-content: center;
@@ -685,4 +689,14 @@ details > summary:hover { color: var(--text); }
 
 /* 撤销 / 重做 at the end of the line list bar, set off by a thin rule; greyed out but still hoverable (its tooltip says why) */
 .undo-group { display: inline-flex; gap: 2px; padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--line); }
-.btn[aria-disabled=true] { opacity: .4; cursor: default; }
+.btn[aria-disabled=true], .stage[aria-disabled=true] { opacity: .4; cursor: default; }
+.btn[aria-disabled=true]:hover { background: var(--raised); border-color: var(--line); } .btn.primary[aria-disabled=true]:hover { background: var(--btn); border-color: var(--btn); }
+.modal-note { font-weight: 400; }
+/* the button of the voice being heard; it breathes while the server is still cutting the voice out */
+.hearing { color: var(--accent); } .hearing.load { animation: breathe 1s ease-in-out infinite alternate; }
+@keyframes breathe { to { opacity: .4; } }
+/* at work, how far is not known */
+.progress.running > i { width: 30%; border-radius: inherit; transition: none; animation: along 1.3s ease-in-out infinite alternate; }
+@keyframes along { from { transform: translateX(0); } to { transform: translateX(234%); } }
+@media (prefers-reduced-motion: reduce) { .progress.running > i { width: 100%; transform: none; animation: none; opacity: .5; } .hearing.load { animation: none; } }
+.key-list { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; align-items: center; } .key-list > span:nth-child(odd) { white-space: nowrap; }

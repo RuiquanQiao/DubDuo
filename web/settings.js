@@ -106,7 +106,7 @@ function Account({ c, load, s, save }) {
     <${Item} label="每月用量上限（美元）" help="达到上限后不再开始新的云端处理，填 0 表示不限制。如需由 Modal 强制停止，请在其控制台设置支出上限。">
       <${NumberField} min="0" step="5" value=${s.compute.limit} style="width:120px" onChange=${(e) => save({ compute: { limit: Math.max(0, Number(e.target.value) || 0) } })}/><//>
     ${c.connected && html`<${Item} label=${html`云端程序 <${Tag} kind=${state[1]}>${state[0]}<//>`}
-      help=${dep.state === "working" ? (dep.first ? "首次准备约需 10 分钟，可关闭此窗口，准备在后台继续。" : "正在更新，通常在 1 分钟内完成。") : dep.state === "error" ? dep.error : dep.state === "ready" ? "已部署至此账户，仅在处理时启动显卡并计费。" : "开始云端处理前自动完成。"}>
+      help=${dep.state === "working" ? (dep.first ? "首次准备约需 10 分钟，可关闭此窗口，准备在后台继续。" : "正在更新，通常在 1 分钟内完成。") + (dep.since ? `已等待 ${fmtSpan(Date.now() / 1000 - dep.since)}。` : "") : dep.state === "error" ? dep.error : dep.state === "ready" ? "已部署至此账户，仅在处理时启动显卡并计费。" : "开始云端处理前自动完成。"}>
       ${(dep.state === "error" || dep.state === "missing" || dep.state === "outdated") && html`<button class="btn" onClick=${deploy}>${dep.state === "error" ? "重试" : "立即准备"}</button>`}<//>`}
   </div>`;
 }
@@ -214,10 +214,10 @@ const PERIODS = [{ id: "30", label: "近 30 天" }, { id: "all", label: "全部"
 const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
 
 function Usage() {
-  const [d, setD] = useState(null), [cloud, setCloud] = useState(null);
+  const [d, setD] = useState(null), [cloud, setCloud] = useState(null), [failed, setFailed] = useState("");
   const [by, setBy] = useState("kind"), [period, setPeriod] = useState("30"), [more, setMore] = useState(false);
-  useEffect(() => { api.get("/api/usage").then(setD).catch((e) => toast(e.message, true)); api.get("/api/cloud").then(setCloud).catch(() => {}); }, []);
-  if (!d) return html`<p class="set-help">正在统计…</p>`;
+  useEffect(() => { api.get("/api/usage").then(setD).catch((e) => setFailed(e.message)); api.get("/api/cloud").then(setCloud).catch(() => {}); }, []);
+  if (!d) return html`<p class="set-help">${failed ? `无法读取用量记录：${failed}` : "正在统计…"}</p>`;
   const since = period === "all" ? 0 : Date.now() / 1000 - 30 * 86400;
   const rows = d.rows.filter((r) => r.at >= since);
   // one entry per model and step (or card) of a task, then added up by what the user asked for

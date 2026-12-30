@@ -162,8 +162,9 @@ def learn_action(kind, seconds):
     learn("action:" + kind, seconds, 1.0)
 
 
-def actions():
-    return {k: round(action(k), 1) for k in ACTIONS}
+def measured():
+    """The actions done on this machine before, with their seconds."""
+    return {k: round(action(k), 1) for k in ACTIONS if "action:" + k in _load()}
 
 
 def episode(minutes, steps=("prepare", "transcribe", "diarize", "script", "translate", "voice", "qc", "mix")):

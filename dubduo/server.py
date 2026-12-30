@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, checks, cloud, download, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, usage, versions, voicelib
+from . import __version__, checks, cloud, download, errors, eta, exports, fit, history, langs, layout, media, mix, models, paths, pipeline, settings, songs, subtitles, translate, usage, versions, voicelib
 from . import series as series_mod
 from .paths import WEB
 from .project import Character, PALETTE, Project, Segment, list_projects, new_id, update
@@ -93,7 +93,7 @@ def _crash(request, exc):
     # anything unexpected: the user sees what failed instead of a bare "Internal Server Error"; details go to the log
     import traceback
     traceback.print_exception(exc)
-    return JSONResponse({"detail": f"操作未完成：{type(exc).__name__}: {str(exc)[:300]}"}, status_code=500)
+    return JSONResponse({"detail": f"操作未完成：{errors.explain(exc)}"}, status_code=500)
 
 
 if os.environ.get("DUBDUO_CHECK_JOBS"):  # scripts/check.py: progress UI in every state
@@ -125,8 +125,19 @@ def timed(kind, pid=""):
 
 @app.get("/api/timing")
 def timing():
-    """Expected seconds of each single action on this machine (the UI's progress bars)."""
-    return eta.actions()
+    """Seconds each single action took before on this machine; one never done here is left out, not guessed."""
+    return eta.measured()
+
+
+@app.get("/api/busy")
+def busy():
+    """What closing the program would cut off."""
+    jobs = pipeline.live_jobs()
+    name = ""
+    if jobs:
+        p = Project.load(jobs[0].pid)
+        name = f"{p.episode} {series_mod.episode_name(p.name)}".strip()
+    return {"jobs": len(jobs), "name": name, "downloads": sum(t.status == "running" for t in download._tasks.values())}
 
 
 # ------------------------------------------------------------------ system
@@ -235,7 +246,7 @@ def test_llm():
         return {"ok": True, "reply": r}
     except Exception as e:
         settings.save({"llm_ok": False})
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": errors.explain(e)}
 
 
 # ------------------------------------------------------------------ file browser (local only)
@@ -264,8 +275,11 @@ def fs(path: str = ""):
 
 @app.get("/api/probe")
 def probe(path: str):
-    info = media.probe(path)
-    p = Path(path)
+    p = _source(path)
+    try:
+        info = media.probe(path)
+    except RuntimeError as e:
+        raise HTTPException(400, errors.explain(e))
     # subtitle files next to the video, with their language read from the text (file names are not reliable)
     langs = {s["file"]: s["langs"] for s in subtitles.sources(p, info) if s["file"]}
     sidecars = list(langs)
@@ -309,7 +323,7 @@ def cancel_download(tid: str):
 def estimate(minutes: float):
     """Expected processing time of a new episode of this length on this machine."""
     secs, measured = eta.episode(minutes)
-    return {"seconds": round(secs), "measured": measured}
+    return {"seconds": round(secs), "measured": measured, "cloud": cloud.on()}
 
 
 def _source(path):
@@ -880,7 +894,7 @@ def patch_segment(pid: str, sid: str, data: dict = Body(...)):
 
 
 def _seg_label(data):
-    for k, label in (("speaker", "修改说话人"), ("confirm_speaker", "确认说话人"), ("src", "修改日文原文"), ("tgt", "修改英文台词"), ("take_id", "切换配音版本"),
+    for k, label in (("speaker", "修改说话人"), ("confirm_speaker", "确认说话人"), ("src", "修改原文"), ("tgt", "修改译文"), ("take_id", "切换配音版本"),
                      ("locked", "锁定或解锁"), ("start", "调整起点"), ("end", "调整终点"), ("offset", "调整配音位置"), ("speed", "调整语速"),
                      ("mode", "修改配音方式"), ("offscreen", "修改口型可见性"), ("direction", "修改表演标注"),
                      ("song", "修改歌词标记")):
@@ -902,14 +916,20 @@ def fn_update(pid, fn):
 
 @app.post("/api/projects/{pid}/segments/{sid}/split")
 def split_segment(pid: str, sid: str, data: dict = Body(...)):
-    at = float(data["at"])
+    try:
+        at = float(data["at"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "请输入以秒为单位的拆分位置。")
     history.record(pid, "拆分台词")
 
     def fn(p):
         s = p.seg(sid)
         if not (s.start + 0.1 < at < s.end - 0.1):
             raise HTTPException(400, "拆分位置不在这句台词的范围内。")
-        t = Segment(id=new_id("s"), start=at, end=s.end, speaker=s.speaker, src=data.get("src_right", ""), tgt=data.get("tgt_right", ""))
+        part = (at - s.start) / s.dur
+        (sl, sr), (tl, tr) = checks.cut(s.src, part), checks.cut(s.tgt, part)
+        t = Segment(id=new_id("s"), start=at, end=s.end, speaker=s.speaker, src=data.get("src_right", sr), tgt=data.get("tgt_right", tr))
+        s.src, s.tgt = sl, tl
         s.end = at
         if "src_left" in data:
             s.src = data["src_left"]
@@ -1078,6 +1098,8 @@ def preview_line(pid: str, sid: str, orig: int = 0):
 
 @app.patch("/api/projects/{pid}/characters/{cid}")
 def patch_character(pid: str, cid: str, data: dict = Body(...)):
+    if "name" in data and not str(data["name"]).strip():
+        raise HTTPException(400, "角色名称不能为空。")
     history.record(pid, "修改角色")
     def fn(p):
         c = p.char(cid)
@@ -1103,6 +1125,18 @@ def add_character(pid: str, data: dict = Body(...)):
     return {"project": update(pid, fn).to_json()}
 
 
+@app.delete("/api/projects/{pid}/characters/{cid}")
+def delete_character(pid: str, cid: str):
+    """Only one without lines; one with lines is merged into another instead."""
+    history.record(pid, "删除角色")
+
+    def fn(p):
+        if any(s.speaker == cid for s in p.segments):
+            raise HTTPException(409, "该角色仍有台词，请使用「合并至」将台词归入其他角色。")
+        p.characters = [c for c in p.characters if c.id != cid]
+    return {"project": update(pid, fn).to_json()}
+
+
 @app.post("/api/projects/{pid}/characters/{cid}/merge")
 def merge_character(pid: str, cid: str, data: dict = Body(...)):
     """Merge this character (or several: `also`) into another."""
@@ -1124,10 +1158,13 @@ def character_sample(pid: str, cid: str):
     import soundfile as sf
     p = P(pid)
     vocals, _ = pipeline.stems(p)
-    lines = sorted((s for s in p.segments if s.speaker == cid and 1.0 <= s.dur <= 6.0),
+    own = [s for s in p.segments if s.speaker == cid]
+    if not own:
+        raise HTTPException(404, "该角色没有台词，无法试听。")
+    lines = sorted([s for s in own if 1.0 <= s.dur <= 6.0] or own,
                    key=lambda s: (-s.speaker_confirmed, "speaker_guess" in s.flags, -min(s.dur, 3.5)))[:3]
     gap = np.zeros(int(0.35 * media.SR), dtype=np.float32)
-    x = np.concatenate([np.concatenate([vocals[int(s.start * media.SR):int(s.end * media.SR)], gap]) for s in lines]) if lines else gap
+    x = np.concatenate([np.concatenate([vocals[int(s.start * media.SR):int(s.end * media.SR)], gap]) for s in lines])
     buf = io.BytesIO()
     sf.write(buf, x, media.SR, format="WAV")
     return Response(buf.getvalue(), media_type="audio/wav")

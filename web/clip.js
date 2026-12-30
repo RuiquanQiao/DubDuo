@@ -2,7 +2,7 @@
 // two handles to choose a range (default: the whole episode), mark stretches to skip (opening song,
 // next-episode preview …), and check any point by looking at the frame or listening to it.
 import { Icon } from "./icons.js";
-import { IconButton } from "./ui.js";
+import { IconButton, SoundButton, stopSound } from "./ui.js";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
@@ -26,12 +26,11 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
   const [shown, setShown] = useState(start);   // debounced: the frame actually requested
   const [env, setEnv] = useState(null);
   const [drag, setDrag] = useState(null);      // {kind: "start"|"end"|"skip", i, edge}
-  const audio = useRef(new Audio());
   const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
   useEffect(() => { setEnv(null); api.get(`/api/preview/envelope?${q({ path, stream })}`).then(setEnv).catch(() => {}); }, [path, stream]);
   useEffect(() => { const id = setTimeout(() => setShown(cur), 140); return () => clearTimeout(id); }, [cur]);
-  useEffect(() => () => audio.current.pause(), []);
+  useEffect(() => stopSound, []);
 
   const tAt = (clientX) => {
     const r = strip.current.getBoundingClientRect();
@@ -60,11 +59,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
     return () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
   }, [drag, value]);
 
-  const listen = (t) => {
-    const a = audio.current;
-    a.src = `/api/preview/snippet?${q({ path, t: t.toFixed(1), stream })}`;
-    a.play().catch(() => {});
-  };
+  const snippet = (t) => `/api/preview/snippet?${q({ path, t: t.toFixed(1), stream })}`;
   const addSkip = (a, b) => set({ skip: [...skip, [Math.max(0, a), Math.min(dur, b)]].sort((x, y) => x[0] - y[0]) });
   const songs = (info.chapters || []).filter((c) => SONG.test(c.title));
   const kept = Math.max(0, end - start - skip.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0));
@@ -82,7 +77,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
           <span class="dim">配音时长 ${clock(kept)}${skip.length ? `，已排除 ${skip.length} 段` : ""}</span>
         </div>
         <div class="row" style="flex-wrap:wrap">
-          <button class="btn sm" onClick=${() => listen(cur)} title="从当前帧开始试听 6 秒"><${Icon} name="play" size="tag"/>试听</button>
+          <${SoundButton} url=${snippet(cur)} text="试听" label="从当前画面开始试听 6 秒"/>
           <button class="btn sm" onClick=${() => set({ start: Math.min(cur, end - 5) })}>设为起点</button>
           <button class="btn sm" onClick=${() => set({ end: Math.max(cur, start + 5) })}>设为终点</button>
           <button class="btn sm" onClick=${() => addSkip(cur, cur + 90)} title="从当前位置排除一段（默认 90 秒，约一首片头曲长度），之后可拖动红色区域两端调整">排除一段</button>
@@ -110,7 +105,7 @@ export function ClipPicker({ path, info, stream, value, onChange }) {
     </div>
     <div class="clip-ticks">${Array.from({ length: 7 }, (_, i) => html`<span style=${{ left: pct((i * dur) / 6) }}>${clock((i * dur) / 6)}</span>`)}</div>
     ${skip.length > 0 && html`<div class="chips">${skip.map(([a, b], i) => html`<span class="pill bad">排除 ${clock(a)}–${clock(b)}
-      <${IconButton} icon="play" class="xs" size="tag" label="试听" onClick=${() => { setCur(a); listen(a); }}/>
+      <${SoundButton} url=${snippet(a)} class="xs" size="tag" label="试听此段开头"/>
       <${IconButton} icon="close" class="xs" size="tag" label="取消排除此段" onClick=${() => set({ skip: skip.filter((_, j) => j !== i) })}/></span>`)}</div>`}
   </div>`;
 }

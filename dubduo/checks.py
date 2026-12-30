@@ -43,3 +43,17 @@ def affected_by_glossary(project, old, new):
     before = {g["src"]: g["tgt"] for g in old if g.get("src")}
     changed = [g["src"] for g in new if g.get("src") and before.get(g["src"]) != g.get("tgt")]
     return [s.id for s in project.segments if s.tgt and not s.locked and any(c in s.src for c in changed)]
+
+
+def cut(text, part):
+    """A line's text in two for a split at `part` of its time: at the pause nearest to there, else between two words, else
+    between two characters. Neither half is empty unless the text is a single character."""
+    text = (text or "").strip()
+    if len(text) < 2:
+        return text, ""
+    want = part * len(text)
+    ends = [m.end() for m in re.finditer(r"[。、，！？…!?,.;；:：—]+[」』”\"']?\s*|\u3000", text)]
+    words = [m.end() for m in re.finditer(r"\s+", text)]
+    near = [i for i in ends if 0 < i < len(text) and abs(i - want) <= max(4, 0.3 * len(text))]
+    at = min(near or [i for i in words if 0 < i < len(text)] or [min(max(round(want), 1), len(text) - 1)], key=lambda i: abs(i - want))
+    return text[:at].strip(), text[at:].strip()

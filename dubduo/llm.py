@@ -55,7 +55,7 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
     r = _post(_base(cfg).rstrip("/") + "/chat/completions", body, headers, timeout)
     if r.status_code >= 400:
         why = _MEANING.get(r.status_code)
-        e = LLMError(f"语言模型返回错误 {r.status_code}：{why + '。' if why else ''}{r.text[:300]}")
+        e = LLMError(f"语言模型返回错误 {r.status_code}：{why + '。' if why else ''}{_said(r)}")
         e.status = r.status_code
         raise e
     try:
@@ -63,6 +63,16 @@ def _chat_once(messages, temperature, json_mode, cfg, timeout, usage):
     except ValueError as e:
         raise LLMError(f"语言模型的回复格式无法识别：{r.text[:200]}") from e
     return _answer(data, cfg["model"], json_mode, usage)
+
+
+def _said(r):
+    """The service's own reason, without the JSON around it."""
+    try:
+        e = r.json()
+        e = e.get("error", e) if isinstance(e, dict) else e
+        return str(e.get("message") or e.get("detail") or e if isinstance(e, dict) else e)[:300]
+    except ValueError:
+        return " ".join(re.sub(r"<[^>]+>", " ", r.text).split())[:200]
 
 
 def _in_cloud(model, messages, temperature, json_mode):
@@ -163,7 +173,11 @@ def _post(url, body, headers, timeout):
     t.start()
     control.wait(t)
     if "e" in got:
-        raise LLMError(f"无法连接语言模型 {url.rsplit('/chat/', 1)[0]}：{got['e']}") from got["e"]
+        at = url.rsplit("/chat/", 1)[0]
+        if isinstance(got["e"], httpx.TimeoutException) and not isinstance(got["e"], httpx.ConnectTimeout):
+            raise LLMError(f"语言模型在 {timeout} 秒内没有响应（{at}）。请稍后重试，或更换模型。") from got["e"]
+        own = re.match(r"https?://(localhost|127\.0\.0\.1)[:/]", url)
+        raise LLMError(f"无法连接语言模型 {at}。" + ("请确认 Ollama 等本地服务已启动。" if own else "请检查网络，以及「设置 › 模型」中的接口地址。")) from got["e"]
     return got["r"]
 
 

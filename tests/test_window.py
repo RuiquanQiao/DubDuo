@@ -167,6 +167,14 @@ try:
     p.js("window.__said = []; const send = chrome.webview.postMessage.bind(chrome.webview); chrome.webview.postMessage = (s) => __said.push(s); "
          "dispatchEvent(new KeyboardEvent('keydown', {key: 'F4', code: 'F4', altKey: true})); chrome.webview.postMessage = send; 1")
     check(p.js("window.__said") == ["frame:close"], "Alt+F4 closes the window like the button")
+    # an episode at work: the window asks and stays; nothing at work: it closes
+    p.js("window.__fetch = fetch; window.fetch = (u, o) => String(u).endsWith('/api/busy') ? Promise.resolve(new Response('{\"jobs\": 1, \"name\": \"第 1 集\"}', {headers: {'Content-Type': 'application/json'}})) : __fetch(u, o); 1")
+    p.js(f"setTimeout(() => {btn('close')}.click(), 50)")
+    no = "[...document.querySelectorAll('.modal .btn')].find((e) => e.innerText.trim() === '取消')"
+    check(soon(lambda: p.js("document.body.innerText.includes('将中断处理')"), 8), "closing asks while an episode is being processed")
+    p.js(f"{no}.click(); window.fetch = window.__fetch; 1")
+    time.sleep(1)
+    check(w.running(), "取消 keeps the window open")
     p.js(f"setTimeout(() => {btn('close')}.click(), 50)")
     p.close()
     check(soon(lambda: not w.running(), 10), "the close button ends the program")

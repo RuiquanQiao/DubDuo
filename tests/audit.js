@@ -15,7 +15,7 @@
 (() => {
   const TOL = 2;
   const HSCROLL_OK = ".tl-scroll, .fs";              // meant to scroll sideways
-  const FLOATS = ".layer, .menu-root";               // popups drawn over the page
+  const FLOATS = ".layer, .banner .changes, .menu-root";               // popups drawn over the page
   const CLIP_OK =".clip-strip, .player, .clip-frame, .tl-canvas, .progress, .thumbs, .wave, canvas, .tl-seg";
   const issues = [];
   const seen = new Set();
@@ -81,7 +81,7 @@
     if (scrolls(s, "x") && el.scrollWidth > el.clientWidth + TOL && !el.matches(HSCROLL_OK) && !["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))
       add("hscroll", el, `${el.scrollWidth - el.clientWidth}px`);
     // spill out of the nearest visible box
-    if (["OPTION", "BR"].includes(el.tagName) || s.position === "fixed") continue;
+    if (["OPTION", "BR"].includes(el.tagName) || s.position === "fixed" || el.matches(FLOATS)) continue;
     let frame = el.parentElement;
     while (frame && !isFrame(frame)) frame = frame.parentElement;
     if (!frame || frame === document.body) continue;

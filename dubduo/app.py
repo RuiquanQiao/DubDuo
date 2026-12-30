@@ -80,10 +80,43 @@ def main():
     _window = webview.create_window("DubDuo", html=_splash(_look), width=1500, height=940, min_size=(1100, 700),
                                     background_color=look["bg"], js_api=Bridge())
     _window.events.shown += lambda: _frame_look(_look)
+    _window.events.closing += _closing
     webview.start(boot, private_mode=False, storage_path=str(Path(os.environ["DUBDUO_HOME"]) / "workspace" / "webview"))
     for s in servers:
         s.should_exit = True
     _end()
+
+
+_leave = {"ok": False}
+
+
+def _closing():
+    """Closing is up to the page first (web/app.js __closing): it stores what is being typed and asks when an episode is being
+    processed, then calls Bridge.quit. A page that does not answer and Windows shutting
+    down are not held up."""
+    import ctypes
+    if _leave["ok"] or (sys.platform == "win32" and ctypes.windll.user32.GetSystemMetrics(0x2000)):  # SM_SHUTTINGDOWN
+        return True
+
+    def ask():
+        got = threading.Event()
+
+        def run():
+            try:
+                if _window.evaluate_js("window.__closing ? (window.__closing(), 1) : 0"):
+                    got.set()
+            except Exception as e:  # noqa: BLE001
+                print("closing:", e)
+        threading.Thread(target=run, daemon=True).start()
+        if not got.wait(3):  # the start-up page, or a page that hangs
+            _quit()
+    threading.Thread(target=ask, daemon=True).start()
+    return False
+
+
+def _quit():
+    _leave["ok"] = True
+    _window.destroy()
 
 
 def _end():
@@ -251,6 +284,11 @@ class Bridge:
     def open(self, path):
         """Open a file with its default program (an exported video: the user's player)."""
         os.startfile(path)
+        return True
+
+    def quit(self):
+        """The page has nothing left to store or to ask: the window closes."""
+        threading.Thread(target=_quit, daemon=True).start()
         return True
 
     def set_look(self, look):

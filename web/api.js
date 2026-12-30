@@ -1,13 +1,25 @@
+// What went wrong, as the server says it. An action nobody catches it for is still reported (app.js).
+export class ApiError extends Error {}
+
+let saving = 0; // changes on their way to the server: the window waits for them before it closes (app.js)
+export const isSaving = () => saving > 0;
+
 async function req(method, url, body) {
-  const r = await fetch(url, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let r;
+  if (method !== "GET") saving++;
+  try {
+    r = await fetch(url, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new ApiError("DubDuo 的后台服务没有响应，请重新启动 DubDuo。"); } // the browser says "Failed to fetch"
+  finally { if (method !== "GET") saving--; }
   if (!r.ok) {
-    let msg = r.statusText;
-    try { msg = (await r.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    let msg = "";
+    try { msg = (await r.json()).detail; } catch {}
+    // a value of the wrong form comes back as a list of technical notes, not as a sentence
+    throw new ApiError(typeof msg === "string" && msg && msg !== r.statusText ? msg : r.status === 422 ? "输入的内容格式不正确，请检查后重试。" : r.status === 404 ? "请求的内容不存在，可能已被删除。" : `操作未完成（错误 ${r.status}）。`);
   }
   return r.json();
 }
@@ -65,7 +77,8 @@ export const fmtSpan = (sec) => {
 export const fmtClock = (sec) => {
   const d = new Date(Date.now() + sec * 1000), now = new Date();
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === now.toDateString() ? hm : `明天 ${hm}`;
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 864e5);
+  return days === 0 ? hm : days === 1 ? `明天 ${hm}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}`;
 };
 
 // languages (dubduo/langs.py): an episode's source language (src_lang, "auto" until detected) and dub language
@@ -172,3 +185,6 @@ export const STATUS_LABEL = {
   overflow: ["超出时长", "bad"],
   short: ["明显偏短", "blue"],
 };
+
+// failures stored by earlier versions start with the name of a Python class
+export const plainError = (s) => String(s || "").replace(/^[\w.]*(Error|Exception): */, "");

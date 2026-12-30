@@ -21,8 +21,44 @@ export function Toast() {
   const [t, set] = useState(null);
   toastSet = set;
   useEffect(() => { if (t) { const id = setTimeout(() => set(null), t.actions?.length ? 15000 : t.err ? 7000 : 3000); return () => clearTimeout(id); } }, [t]);
-  return t && html`<div class=${"toast" + (t.err ? " err" : "")} onClick=${() => set(null)}>${t.msg}
+  return t && html`<div class=${"toast" + (t.err ? " err" : "")} role=${t.err ? "alert" : "status"} onClick=${() => set(null)}>${t.msg}
     ${t.actions?.length > 0 && html`<div class="row toast-actions">${t.actions.map((a) => html`<button class="btn sm" onClick=${a.fn}>${a.label}</button>`)}</div>`}</div>`;
+}
+
+// ======================================================================= listening to a voice
+// One voice at a time: a sample, a take and a line in the editor share one player, so a second one replaces the first
+// instead of sounding over it, and the video pauses. The button that started it stops it.
+export const sound = new Audio();
+let heard = { key: "", state: "" }; // state: "load" (the server is still cutting it out) | "play"
+const hear = (key, state) => { heard = { key, state }; dispatchEvent(new Event("dubduo-sound")); };
+sound.addEventListener("playing", () => hear(heard.key, "play"));
+sound.addEventListener("ended", () => hear("", ""));
+sound.addEventListener("pause", () => heard.state === "play" && hear("", ""));
+sound.addEventListener("error", async () => {
+  const url = sound.src;
+  if (!heard.key) return;
+  hear("", "");
+  try { await api.get(url); } catch (e) { return toast(e.message, true); } // the player does not say why; the server does
+  toast("无法播放此音频。", true);
+});
+export function stopSound() { if (!heard.key) return; hear("", ""); sound.pause(); }
+export function playSound(url, key = url) {
+  for (const v of document.querySelectorAll("video")) v.pause();
+  sound.pause();
+  hear(key, "load");
+  sound.src = url + (url.includes("?") ? "&" : "?") + "t=" + Date.now();
+  sound.play().catch(() => {}); // replaced by the next one, or an error: reported above
+}
+export function useSound() {
+  const [s, set] = useState(heard);
+  useEffect(() => { const on = () => set(heard); addEventListener("dubduo-sound", on); return () => removeEventListener("dubduo-sound", on); }, []);
+  return s;
+}
+export function SoundButton({ url, label, class: cls = "", size = "text", text }) {
+  const s = useSound(), on = s.key === url;
+  const click = (e) => { e.stopPropagation(); on ? stopSound() : playSound(url); };
+  const mark = html`<${Icon} name=${on ? "stop" : "play"} size=${text ? "tag" : size}/>`;
+  return html`<button type="button" class=${(text ? "btn sm " : "icon-btn ") + cls + (on ? ` hearing ${s.state}` : "")} title=${on ? "停止" : label} aria-label=${on ? "停止" : label} onClick=${click}>${mark}${text}</button>`;
 }
 
 // ======================================================================= exported videos
@@ -143,20 +179,18 @@ export function JobLine({ job }) {
   </div>`;
 }
 
-// Waiting on one request (a translation suggestion, the voice library …): the server says how long such a
-// request usually takes on this machine. A single request reports nothing until its answer is there, so the line gives the
-// time waited beside the usual time, and claims no progress.
+// Waiting on one request (a translation suggestion, the voice library …). A single request reports nothing until its
+// answer is there, so the bar only shows that it is at work, and the line gives the time waited; beside it the time such a
+// request took before on this computer, once there is one.
 export function Wait({ kind, label, n = 1 }) {
   const [since] = useState(Date.now());
-  const [expect, setExpect] = useState(null);
-  useEffect(() => { api.get("/api/timing").then((t) => setExpect((t[kind] || 10) * n)).catch(() => setExpect(10 * n)); }, [kind, n]);
+  const [e, setExpect] = useState(null);
+  useEffect(() => { api.get("/api/timing").then((t) => setExpect(t[kind] ? t[kind] * n : null)).catch(() => {}); }, [kind, n]);
   const now = useNow(true);
   const el = (now - since) / 1000;
-  const e = expect || 10 * n;
-  const pct = 100 * Math.min(1, el / e);
-  return html`<div class="wait">
-    <div class="progress"><i style=${{ width: pct + "%" }}></i></div>
-    <span>${label}：已等待 ${fmtSpan(el)}，通常约 ${fmtSpan(e)}${el > 1.5 * e ? "，此次较久，仍在处理" : ""}</span>
+  return html`<div class="wait" role="status">
+    <div class="progress running"><i></i></div>
+    <span>${label}：已等待 ${fmtSpan(el)}${e ? `，通常约 ${fmtSpan(e)}` : ""}${e && el > 1.5 * e ? "，此次较久，仍在处理" : ""}</span>
   </div>`;
 }
 
@@ -184,7 +218,7 @@ export function JobControls({ job, onChange }) {
     <${IconButton} icon="stop" size="text" class="sm stop" label="终止处理。已完成的台词保留，未完成的部分可稍后继续处理。" onClick=${(e) => send(e, "stop")}/></span>`;
 }
 
-// What a time left is worth depends on what it is taken from, so the bar says what is finished and how fast, and 明细 shows
+// What a time left is worth depends on what it is taken from, so the bar says what is finished and how fast, and 处理明细 shows
 // the sum: pieces left, measured speed, later steps, the machines at work.
 export function JobBar({ job, onChange }) {
   const now = useNow(true);
@@ -205,15 +239,18 @@ export function JobBar({ job, onChange }) {
 }
 const fmtRate = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
 
-function JobDetails({ job, t, age }) {
+const JobDetails = (x) => html`<${Pop} icon="info" size="text" class="sm job-more" label="处理明细：剩余时间的依据、各步骤用时"><${JobSum} ...${x}/><//>`;
+
+// An icon button with a card of information under it, open until a press elsewhere or Esc
+export function Pop({ icon, label, class: cls = "", size = "btn", children }) {
   const [open, setOpen] = useState(false), [pos, setPos] = useState(null);
   const btn = useRef(null), box = useRef(null);
   const close = () => { setOpen(false); setPos(null); };
   useDismiss(open, [btn, box], close);
   useLayoutEffect(() => { if (open && box.current) setPos(place(btn.current, box.current, true)); }, [open]);
-  return html`<button type="button" ref=${btn} class=${"btn sm job-more" + (open ? " on" : "")} aria-expanded=${open} onClick=${() => (open ? close() : setOpen(true))}>明细</button>
-    ${open && html`<${Layer}><div ref=${box} class="job-pop" role="dialog" aria-label="处理明细" style=${{ ...(pos || {}), visibility: pos ? "visible" : "hidden" }}>
-      <${JobSum} job=${job} t=${t} age=${age}/></div><//>`}`;
+  return html`<button type="button" ref=${btn} class=${"icon-btn " + cls + (open ? " on" : "")} title=${label} aria-label=${label} aria-expanded=${open}
+      onClick=${(e) => { e.currentTarget.blur(); open ? close() : setOpen(true); }}><${Icon} name=${icon} size=${size}/></button>
+    ${open && html`<${Layer}><div ref=${box} class="job-pop" role="dialog" aria-label=${label} style=${{ ...(pos || {}), visibility: pos ? "visible" : "hidden" }}>${children}</div><//>`}`;
 }
 
 function JobSum({ job, t, age }) {
@@ -221,8 +258,8 @@ function JobSum({ job, t, age }) {
   const rest = Math.max(0, w.rest - age), later = Math.max(0, (t.rest || 0) - rest);
   const basis = paused ? "处理已暂停，时间停止计算。"
     : w.state === "starting" ? `正在等待首个结果。启动通常约需 ${fmtSpan(w.setup || rest)}，已等待 ${fmtSpan(w.in_step + age)}。此时的剩余时间依据以往记录估算，首批结果返回后改按实际速度计算。`
-    : w.state === "late" ? (w.done ? `已有 ${fmtSpan(w.last + age)}未返回新结果，比此前慢。剩余时间可能延长。` : `已等待 ${fmtSpan(w.in_step + age)}，比通常的 ${fmtSpan(w.setup || rest)}更久。剩余时间待首个结果返回后更新。`)
-    : w.state === "measured" && w.speed ? `剩余 ${fmtCount(Math.round((w.total - w.done) * 10) / 10)} ${w.unit}，按最近的实际速度每分钟 ${fmtRate(w.speed)} ${w.unit}计算，此步骤约需 ${fmtSpan(rest)}${later >= 5 ? `；后续步骤约需 ${fmtSpan(later)}` : ""}。`
+    : w.state === "late" ? (w.done ? `已有 ${fmtSpan(w.last + age)}未返回新结果，比此前慢，尚有 ${fmtCount(Math.round((w.total - w.done) * 10) / 10)} ${w.unit}。剩余时间可能延长。` : `已等待 ${fmtSpan(w.in_step + age)}，比通常的 ${fmtSpan(w.setup || rest)}更久。剩余时间待首个结果返回后更新。`)
+    : w.state === "measured" && w.speed ? `尚有 ${fmtCount(Math.round((w.total - w.done) * 10) / 10)} ${w.unit}，按最近的实际速度每分钟 ${fmtRate(w.speed)} ${w.unit}计算，此步骤约需 ${fmtSpan(rest)}${later >= 5 ? `；后续步骤约需 ${fmtSpan(later)}` : ""}。`
     : w.state === "measured" ? "依据此步骤已完成的部分和实际用时计算。" : "此步骤无法逐项计数，剩余时间依据以往记录估算。";
   const top = Math.max(1, ...w.bars), cards = c ? Object.entries(c.machines) : [];
   return html`
@@ -359,7 +396,7 @@ const textOf = (c) => Array.isArray(c) ? c.map(textOf).join("") : c == null || t
 
 // A drop-down list. Written like a <select>: <${Select} value=… onChange=${(e) => …e.target.value}> with
 // <option value=…> children. ↑ ↓ Home End move, Enter or Space picks, a letter jumps, Esc closes.
-export function Select({ value, onChange, children, class: cls, disabled, title, style }) {
+export function Select({ value, onChange, children, class: cls, disabled, why, title, style }) { // why: as in Btn
   const opts = toChildArray(children).filter((c) => c && c.type === "option")
     .map((c) => ({ value: String(c.props.value ?? textOf(c.props.children)), label: textOf(c.props.children), disabled: !!c.props.disabled }));
   const [own, setOwn] = useState(null); // the choice of a list nobody controls (no value given)
@@ -373,7 +410,7 @@ export function Select({ value, onChange, children, class: cls, disabled, title,
   useDismiss(open, [btn, list], close);
   useLayoutEffect(() => { if (open && list.current) setPos(place(btn.current, list.current)); }, [open]);
   useLayoutEffect(() => { open && pos && list.current?.children[act]?.scrollIntoView({ block: "nearest" }); }, [act, !!pos]);
-  const show = () => { if (disabled) return; setAct(at >= 0 ? at : opts.findIndex((o) => !o.disabled)); setOpen(true); };
+  const show = () => { if (disabled || why) return; setAct(at >= 0 ? at : opts.findIndex((o) => !o.disabled)); setOpen(true); };
   const pick = (i) => {
     const o = opts[i];
     if (!o || o.disabled) return;
@@ -397,8 +434,8 @@ export function Select({ value, onChange, children, class: cls, disabled, title,
       for (let j = 1; j <= n; j++) { const i = (act + j) % n; if (!opts[i].disabled && opts[i].label.trim().toLowerCase().startsWith(k)) { setAct(i); break; } }
     }
   };
-  return html`<button type="button" ref=${btn} class=${"select" + (cls ? " " + cls : "") + (open ? " open" : "")} style=${style} disabled=${disabled}
-      title=${title} role="combobox" aria-expanded=${open} onClick=${() => (open ? close() : show())} onKeyDown=${key}>
+  return html`<button type="button" ref=${btn} class=${"select" + (cls ? " " + cls : "") + (open ? " open" : "")} style=${style} disabled=${disabled} aria-disabled=${why ? "true" : undefined}
+      title=${why || title} role="combobox" aria-expanded=${open} onClick=${() => (open ? close() : show())} onKeyDown=${key}>
     <span class="select-box">${opts.map((o, i) => html`<span class=${"select-opt" + (i === at ? " cur" : "")}>${o.label}</span>`)}
       ${at < 0 && html`<span class="select-opt cur">—</span>`}</span>
     <svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.8 5 6.8 8 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -415,6 +452,12 @@ export function Select({ value, onChange, children, class: cls, disabled, title,
 // ---- buttons that are an icon only: the name shows on hover and is read aloud
 export const IconButton = ({ icon, label, onClick, class: cls = "", on, disabled, size = "btn" }) => html`<button type="button" class=${"icon-btn " + cls + (on ? " on" : "")}
   title=${label} aria-label=${label} aria-pressed=${on == null ? undefined : !!on} disabled=${disabled} onClick=${onClick}><${Icon} name=${icon} size=${size}/></button>`;
+
+// A button that says why it cannot be used now. `why`: the reason, "" while it can. Not `disabled` then: a disabled button
+// gets no pointer, so its tooltip would never show.
+export const BUSY = "本集正在处理，处理结束或终止后可用。";
+export const Btn = ({ why, title, onClick, disabled, class: cls = "btn", children, ...rest }) => html`<button type="button" ...${rest} class=${cls} title=${why || title}
+  aria-disabled=${why ? "true" : undefined} disabled=${!why && disabled} onClick=${(e) => (why ? e.stopPropagation() : onClick(e))}>${children}</button>`;
 
 // ⋯: the further actions of one thing, in the same menu as a right-click on it. items: a function, asked when it opens
 export function MoreButton({ items, label = "更多操作", class: cls = "", size = "btn" }) {
@@ -466,6 +509,26 @@ export function Slider({ value, max = 1, step, onChange, label, text, class: cls
     <span class="slider-track"><i style=${{ width: (max ? Math.min(1, value / max) * 100 : 0) + "%" }}></i></span></div>`;
 }
 
+// A plain dialog. A press on the dark area closes it (a press, not a click: selecting text and letting go outside is a click there)
+export function Modal({ title, note, width = "520px", onClose, foot, children }) {
+  return html`<div class="scrim" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class=${"modal" + (parseInt(width) <= 520 ? " small" : "")} role="dialog" aria-modal="true" aria-label=${title} style=${{ width: `min(${width}, 96vw)` }}>
+      <header>${title}${note && html`<span class="faint modal-note">${note}</span>`}<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
+      <div class="body">${children}</div>
+      <footer>${foot}</footer>
+    </div></div>`;
+}
+// Tab stays in the dialog on top: what is behind it is not to be operated
+addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || e.defaultPrevented) return;
+  const top = [...document.querySelectorAll(".scrim")].pop();
+  if (!top || document.activeElement?.closest(".layer")) return;
+  const all = [...top.querySelectorAll("button, input, textarea, a[href], [tabindex]")].filter((x) => !x.disabled && x.tabIndex >= 0 && x.offsetParent);
+  if (!all.length) return;
+  const first = all[0], last = all[all.length - 1], at = document.activeElement;
+  if (!top.contains(at) || at === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+});
+
 // A dialog with pages: names with icons on the left, one page on the right (设置, 项目设置)
 export function PagedDialog({ title, note, pages, page, onPage, onClose, foot, children }) {
   const body = useRef(null), nav = useRef(null);
@@ -485,11 +548,11 @@ export function PagedDialog({ title, note, pages, page, onPage, onClose, foot, c
         ${note && html`<div class="paged-note">${note}</div>`}
         ${pages.map((p) => html`<button type="button" role="tab" aria-selected=${p.id === page} tabindex=${p.id === page ? 0 : -1} data-settings-page=${p.id}
           class=${"paged-tab" + (p.id === page ? " on" : "")} onClick=${() => onPage(p.id)}><${Icon} name=${p.icon}/><span>${p.label}</span></button>`)}
-        <div class="grow"></div>${foot}
       </div>
       <div class="paged-main">
         <header>${pages[at]?.label}<div class="grow"></div><${CloseButton} onClick=${onClose}/></header>
         <div class="body" ref=${body} role="tabpanel">${children}</div>
+        ${foot && html`<footer>${foot}</footer>`}
       </div>
     </div></div>`;
 }
@@ -510,6 +573,34 @@ export function NumberField({ value, step = 1, min, max, onChange, style, title 
     <button type="button" tabindex="-1" title="增大" onClick=${() => nudge(1)}>＋</button></span>`;
 }
 
+const toHsv = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255), v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? ((g - b) / d + 6) % 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, v ? d / v : 0, v];
+};
+const toHex = ([h, s, v]) => "#" + [5, 3, 1].map((n) => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); }).join("");
+// any colour: saturation and brightness in the field, the hue in the strip below. Arrow keys move both.
+function ColorPad({ value, onChange }) {
+  const [c, setC] = useState(() => toHsv(value)); // kept here: a grey has no hue of its own to come back to
+  useEffect(() => { if (toHex(c) !== value.toLowerCase()) setC(toHsv(value)); }, [value]);
+  const set = (n) => { setC(n); onChange(toHex(n)); };
+  const lim = (x) => Math.min(1, Math.max(0, x));
+  const drag = (f) => ({
+    onPointerDown: (e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); f(e); },
+    onPointerMove: (e) => e.currentTarget.hasPointerCapture(e.pointerId) && f(e) });
+  const at = (e) => { const r = e.currentTarget.getBoundingClientRect(); return [lim((e.clientX - r.left) / r.width), lim((e.clientY - r.top) / r.height)]; };
+  const keys = (f) => (e) => {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); f(d); }
+  };
+  return html`<div class="color-pad" tabindex="0" role="slider" aria-label="饱和度与明度" aria-valuenow=${Math.round(c[1] * 100)} aria-valuetext=${`饱和度 ${Math.round(c[1] * 100)}%，明度 ${Math.round(c[2] * 100)}%`}
+      style=${{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${toHex([c[0], 1, 1])})` }}
+      ...${drag((e) => { const [x, y] = at(e); set([c[0], x, 1 - y]); })} onKeyDown=${keys(([x, y]) => set([c[0], lim(c[1] + x * 0.02), lim(c[2] + y * 0.02)]))}>
+      <i style=${{ left: c[1] * 100 + "%", top: (1 - c[2]) * 100 + "%", background: toHex(c) }}></i></div>
+    <div class="color-hue" tabindex="0" role="slider" aria-label="色相" aria-valuemin="0" aria-valuemax="360" aria-valuenow=${Math.round(c[0])}
+      ...${drag((e) => set([Math.min(359.9, at(e)[0] * 360), c[1], c[2]]))} onKeyDown=${keys(([x, y]) => set([(c[0] + (x + y) * 4 + 360) % 360, c[1], c[2]]))}><i style=${{ left: (c[0] / 360) * 100 + "%" }}></i></div>`;
+}
+
 // A colour well: the character colours to pick from, any colour as #rrggbb, or the full picker.
 export const SWATCHES = ["#e8590c", "#f08c00", "#fab005", "#74b816", "#2f9e44", "#0ca678", "#1098ad", "#1c7ed6",
   "#4263eb", "#7048e8", "#ae3ec9", "#d6336c", "#e03131", "#868e96"];
@@ -517,10 +608,11 @@ export function ColorField({ value, onChange, title = "更改颜色" }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState(null);
   const [hex, setHex] = useState(value);
-  const btn = useRef(null), box = useRef(null), more = useRef(null);
-  const close = () => { setOpen(false); setPos(null); };
+  const [more, setMore] = useState(false);
+  const btn = useRef(null), box = useRef(null);
+  const close = () => { setOpen(false); setPos(null); setMore(false); };
   useDismiss(open, [btn, box], close);
-  useLayoutEffect(() => { if (open && box.current) setPos(place(btn.current, box.current)); }, [open]);
+  useLayoutEffect(() => { if (open && box.current) setPos(place(btn.current, box.current)); }, [open, more]);
   useEffect(() => setHex(value), [value, open]);
   const ok = (c) => /^#[0-9a-f]{6}$/i.test(c);
   const pick = (c) => { close(); c.toLowerCase() !== (value || "").toLowerCase() && onChange({ target: { value: c } }); };
@@ -532,10 +624,11 @@ export function ColorField({ value, onChange, title = "更改颜色" }) {
       <div class="color-row">
         <span class="swatch" style=${{ background: ok(hex.trim()) ? hex.trim() : value, cursor: "default" }}></span>
         <input type="text" class="mono" value=${hex} spellcheck="false" onInput=${(e) => setHex(e.target.value)}
-          onKeyDown=${(e) => e.key === "Enter" && typed()} onBlur=${typed}/>
-        <button type="button" class="btn" onClick=${() => more.current.click()}>更多颜色…</button>
-        <input type="color" ref=${more} value=${value} class="hidden-color" tabindex="-1" onChange=${(e) => pick(e.target.value)}/>
-      </div></div><//>`}
+          aria-label="颜色代码" onKeyDown=${(e) => e.key === "Enter" && typed()} onBlur=${() => !more && typed()}/>
+        ${more ? html`<button type="button" class="btn primary" disabled=${!ok(hex.trim())} onClick=${() => pick(hex.trim())}>使用</button>`
+          : html`<button type="button" class="btn" onClick=${() => setMore(true)}>更多颜色</button>`}
+      </div>
+      ${more && html`<${ColorPad} value=${ok(hex.trim()) ? hex.trim() : value} onChange=${setHex}/>`}</div><//>`}
   </button>`;
 }
 
