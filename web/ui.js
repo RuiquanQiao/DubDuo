@@ -110,16 +110,16 @@ export function useNow(on) {
   return Date.now();
 }
 
+const fmtCount = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
 // what the user needs while a job runs: how far, which step, how long it has taken, how long it will still take
 export function jobTiming(job, now) {
   // seconds since this snapshot arrived; a paused job's clock stands still
   const age = job.status === "paused" ? 0 : (now - (job._at || now)) / 1000;
-  const elapsed0 = (job.elapsed || 0) + age, rest0 = job.eta == null ? null : Math.max(0, job.eta - age);
-  // a step that reports no progress of its own (voicing one line) still moves: time spent / time expected
-  const byTime = job.status === "running" && rest0 != null ? elapsed0 / (elapsed0 + rest0) : 0;
-  const pct = Math.min(99, Math.round(Math.max(job.progress, byTime) * 100));
+  const pct = Math.min(99, Math.round((job.share ?? job.progress) * 100));
   const steps = job.steps || [];
   const step = steps.length > 1 ? `步骤 ${Math.min(job.step + 1, steps.length)}/${steps.length}：${steps[job.step]?.label || ""}` : "";
+  const w = job.work, work = w && w.total ? `${fmtCount(w.done)}/${fmtCount(w.total)} ${w.unit}` : "";
   if (job.status === "queued") {
     const wait = job.wait != null ? `，预计等待约 ${fmtSpan(Math.max(0, job.wait - age))}` : "";
     return { pct, step, text: `排队中：前面还有 ${job.ahead || 0} 个任务${wait}`, rest: job.eta };
@@ -127,9 +127,9 @@ export function jobTiming(job, now) {
   const elapsed = (job.elapsed || 0) + age;
   const rest = job.eta == null ? null : Math.max(0, job.eta - age);
   if (job.status === "paused") {
-    return { pct, step, elapsed, rest, text: `已暂停${rest != null && rest >= 5 ? `，继续后约需 ${fmtSpan(rest)}` : ""}` };
+    return { pct, step, work, elapsed, rest, text: `已暂停${rest != null && rest >= 5 ? `，继续后约需 ${fmtSpan(rest)}` : ""}` };
   }
-  return { pct, step, elapsed, rest,
+  return { pct, step, work, elapsed, rest,
     text: rest == null ? "正在估算剩余时间…" : rest < 5 ? "即将完成" : `剩余约 ${fmtSpan(rest)}，预计 ${fmtClock(rest)} 完成` };
 }
 
@@ -144,7 +144,8 @@ export function JobLine({ job }) {
 }
 
 // Waiting on one request (a translation suggestion, the voice library …): the server says how long such a
-// request usually takes on this machine, and the bar fills over that time, so a 15 s wait never looks stuck.
+// request usually takes on this machine. A single request reports nothing until its answer is there, so the line gives the
+// time waited beside the usual time, and claims no progress.
 export function Wait({ kind, label, n = 1 }) {
   const [since] = useState(Date.now());
   const [expect, setExpect] = useState(null);
@@ -152,10 +153,10 @@ export function Wait({ kind, label, n = 1 }) {
   const now = useNow(true);
   const el = (now - since) / 1000;
   const e = expect || 10 * n;
-  const pct = el < e ? 90 * el / e : 90 + 9 * (1 - Math.exp(-(el - e) / e));
+  const pct = 100 * Math.min(1, el / e);
   return html`<div class="wait">
     <div class="progress"><i style=${{ width: pct + "%" }}></i></div>
-    <span>${label}：${el < e ? `通常需要约 ${fmtSpan(e)}，剩余约 ${fmtSpan(Math.max(1, e - el))}` : "比平时稍久，仍在处理…"}</span>
+    <span>${label}：已等待 ${fmtSpan(el)}，通常约 ${fmtSpan(e)}${el > 1.5 * e ? "，此次较久，仍在处理" : ""}</span>
   </div>`;
 }
 
@@ -183,19 +184,62 @@ export function JobControls({ job, onChange }) {
     <${IconButton} icon="stop" size="text" class="sm stop" label="终止处理。已完成的台词保留，未完成的部分可稍后继续处理。" onClick=${(e) => send(e, "stop")}/></span>`;
 }
 
+// What a time left is worth depends on what it is taken from, so the bar says what is finished and how fast, and 明细 shows
+// the sum: pieces left, measured speed, later steps, the machines at work.
 export function JobBar({ job, onChange }) {
   const now = useNow(true);
-  const t = jobTiming(job, now);
-  const plan = (job.steps || []).map((s, i) => `${s.label}：约 ${fmtSpan(s.expect)}${i < job.step ? "（已完成）" : i === job.step ? "（进行中）" : ""}`).join("\n");
-  return html`<div class="jobbar" title=${"处理期间可编辑已完成的台词。" + (plan ? "\n\n各步骤预计耗时（按本机此前的处理速度）：\n" + plan : "")}>
-    <div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
+  const t = jobTiming(job, now), w = job.work, age = job.status === "paused" ? 0 : (now - (job._at || now)) / 1000;
+  const waiting = w && !w.done && (w.state === "starting" || w.state === "late");
+  return html`<div class="jobbar">
+    <div class="progress" role="progressbar" aria-valuenow=${t.pct} aria-valuemin="0" aria-valuemax="100" aria-label="处理进度"><i style=${{ width: t.pct + "%" }}></i></div>
     <span class="mono" style="flex:none">${t.pct}%</span>
     ${t.step && html`<b class="job-step">${t.step}</b>`}
-    <span class="job-msg">${job.message}</span>
-    ${t.elapsed != null && html`<span class="faint" style="flex:none">已用 ${fmtSpan(t.elapsed)}</span>`}
+    ${t.work && !waiting && html`<span class="job-work mono">${t.work}</span>`}
+    <span class="job-msg" title=${job.message}>${waiting && w.setup ? `${job.message.replace(/…$/, "")}，已等待 ${fmtSpan(w.in_step + age)}，通常约 ${fmtSpan(w.setup)}`
+      : t.work && w.speed ? `每分钟 ${fmtRate(w.speed)} ${w.unit}` : job.message}</span>
+    ${t.elapsed != null && html`<span class="faint job-used">已用 ${fmtSpan(t.elapsed)}</span>`}
     <span class="job-eta">${t.text}</span>
+    ${w && html`<${JobDetails} job=${job} t=${t} age=${age}/>`}
     <${JobControls} job=${job} onChange=${onChange}/>
   </div>`;
+}
+const fmtRate = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
+
+function JobDetails({ job, t, age }) {
+  const [open, setOpen] = useState(false), [pos, setPos] = useState(null);
+  const btn = useRef(null), box = useRef(null);
+  const close = () => { setOpen(false); setPos(null); };
+  useDismiss(open, [btn, box], close);
+  useLayoutEffect(() => { if (open && box.current) setPos(place(btn.current, box.current, true)); }, [open]);
+  return html`<button type="button" ref=${btn} class=${"btn sm job-more" + (open ? " on" : "")} aria-expanded=${open} onClick=${() => (open ? close() : setOpen(true))}>明细</button>
+    ${open && html`<${Layer}><div ref=${box} class="job-pop" role="dialog" aria-label="处理明细" style=${{ ...(pos || {}), visibility: pos ? "visible" : "hidden" }}>
+      <${JobSum} job=${job} t=${t} age=${age}/></div><//>`}`;
+}
+
+function JobSum({ job, t, age }) {
+  const w = job.work, c = job.cloud, steps = job.steps || [], paused = job.status === "paused";
+  const rest = Math.max(0, w.rest - age), later = Math.max(0, (t.rest || 0) - rest);
+  const basis = paused ? "处理已暂停，时间停止计算。"
+    : w.state === "starting" ? `正在等待首个结果。启动通常约需 ${fmtSpan(w.setup || rest)}，已等待 ${fmtSpan(w.in_step + age)}。此时的剩余时间依据以往记录估算，首批结果返回后改按实际速度计算。`
+    : w.state === "late" ? (w.done ? `已有 ${fmtSpan(w.last + age)}未返回新结果，比此前慢。剩余时间可能延长。` : `已等待 ${fmtSpan(w.in_step + age)}，比通常的 ${fmtSpan(w.setup || rest)}更久。剩余时间待首个结果返回后更新。`)
+    : w.state === "measured" && w.speed ? `剩余 ${fmtCount(Math.round((w.total - w.done) * 10) / 10)} ${w.unit}，按最近的实际速度每分钟 ${fmtRate(w.speed)} ${w.unit}计算，此步骤约需 ${fmtSpan(rest)}${later >= 5 ? `；后续步骤约需 ${fmtSpan(later)}` : ""}。`
+    : w.state === "measured" ? "依据此步骤已完成的部分和实际用时计算。" : "此步骤无法逐项计数，剩余时间依据以往记录估算。";
+  const top = Math.max(1, ...w.bars), cards = c ? Object.entries(c.machines) : [];
+  return html`
+    <h4>剩余时间的依据</h4>
+    <p>${basis}</p>
+    ${w.bars.length > 0 && html`<div class="job-chart">
+      <div class="cap"><span>本步骤各时段完成数量</span><span class="mono">${paused || w.last == null ? "" : `最近一次完成：${fmtSpan(w.last + age)}前`}</span></div>
+      <div class="bars" role="img" aria-label=${`已完成 ${t.work}`}>${w.bars.map((n) => html`<i style=${{ height: n ? Math.max(6, 100 * n / top) + "%" : "0" }}></i>`)}</div>
+      <div class="cap mono"><span>本步骤开始</span><span>现在</span></div></div>`}
+    ${steps.length > 0 && html`<h4>步骤</h4><div class="job-steps">${steps.map((s, i) => {
+      const at = i < job.step ? "done" : i === job.step ? "now" : "next";
+      return html`<div class=${at}><span class="mark">${at === "done" ? html`<${Icon} name="check" size="tag"/>` : ""}</span><span>${s.label}</span>
+        <span class="mono">${at === "now" ? t.work : ""}</span>
+        <span class="mono">${at === "done" ? (s.used != null ? `用时 ${fmtSpan(s.used)}` : "已完成") : at === "now" ? `剩余约 ${fmtSpan(Math.max(1, rest))}` : `预计 ${fmtSpan(Math.max(1, s.expect))}`}</span></div>`;
+    })}</div>`}
+    ${c && html`<h4>云端用量</h4><p>${cards.length ? `已使用 ${cards.map(([g, n]) => `${n} 台 ${g === "CPU" ? "处理器服务器" : g}`).join("、")}，累计计费约 ${fmtSpan(c.seconds)}，约 $${c.usd.toFixed(2)}（估算）。` : "尚无已完成的云端请求。"}${c.calls ? `当前有 ${c.calls} 个请求正在处理。` : ""}</p>`}
+    <p class="faint">处理期间可编辑已完成的台词。</p>`;
 }
 
 // ======================================================================= right-click menu
@@ -300,14 +344,14 @@ function useDismiss(open, refs, onClose) {
 }
 
 // where a popup goes: under its opener (over it when there is more room above), at least as wide as it
-function place(anchor, box) {
+function place(anchor, box, right) { // right: the right edges meet, for an opener at the right end of its row
   const a = anchor.getBoundingClientRect(), h = box.scrollHeight;
   const below = innerHeight - a.bottom - 8, above = a.top - topEdge() - 4;
   const up = h > below && above > below;
-  const room = Math.max(120, Math.min(up ? above : below, 360));
+  const room = Math.max(120, Math.min(up ? above : below, right ? 640 : 360));
   const w = Math.max(a.width, box.offsetWidth), tall = Math.min(h, room);
   const edge = (v) => Math.max(up ? 4 : topEdge(), Math.min(v, innerHeight - tall - (up ? topEdge() : 4))); // an opener half out of view still gets a whole popup
-  return { left: Math.max(4, Math.min(a.left, innerWidth - w - 4)) + "px", minWidth: a.width + "px", maxHeight: room + "px",
+  return { left: Math.max(4, Math.min(right ? a.right - w : a.left, innerWidth - w - 4)) + "px", minWidth: a.width + "px", maxHeight: room + "px",
     [up ? "bottom" : "top"]: edge(up ? innerHeight - a.top + 4 : a.bottom + 4) + "px" };
 }
 
@@ -539,27 +583,32 @@ export function Tooltips() {
   const ref = useRef(null);
   useEffect(() => {
     let el = null, timer = 0;
-    const restore = () => { if (el && el.dataset.tip != null) { if (!el.hasAttribute("title")) el.setAttribute("title", el.dataset.tip); delete el.dataset.tip; } };
-    const hide = () => { clearTimeout(timer); restore(); el = null; setTip(null); };
+    // the text is off the element for as long as the pointer is on it, also after the box is gone (a click, a key, another
+    // window in front) and when a redraw writes it again: else the system shows its own box
+    const take = () => { if (el && el.getAttribute("title")) { el.dataset.tip = el.getAttribute("title"); el.removeAttribute("title"); } };
+    const seen = new MutationObserver(take);
+    const restore = () => { seen.disconnect(); if (el && el.dataset.tip != null) { if (!el.hasAttribute("title")) el.setAttribute("title", el.dataset.tip); delete el.dataset.tip; } };
+    const hide = () => { clearTimeout(timer); setTip(null); };
+    const leave = () => { hide(); restore(); el = null; };
     const over = (e) => {
-      const t = e.target.closest ? e.target.closest("[title]") : null;
+      const t = e.target.closest ? e.target.closest("[title], [data-tip]") : null;
       if (t === el) return;
-      hide();
+      leave();
       const text = t && t.getAttribute("title");
       if (!text || !text.trim()) return;
-      el = t;
-      t.dataset.tip = text; t.removeAttribute("title");
-      timer = setTimeout(() => { if (el === t && t.isConnected) setTip({ text, r: t.getBoundingClientRect() }); }, 450);
+      el = t; take();
+      seen.observe(t, { attributes: true, attributeFilter: ["title"] });
+      timer = setTimeout(() => { if (el === t && t.isConnected) setTip({ text: t.dataset.tip, r: t.getBoundingClientRect() }); }, 450);
     };
     const opts = [["pointerover", over], ["pointerdown", hide], ["scroll", hide], ["keydown", hide]];
     opts.forEach(([k, f]) => addEventListener(k, f, true));
     addEventListener("blur", hide);
-    document.documentElement.addEventListener("pointerleave", hide);
+    document.documentElement.addEventListener("pointerleave", leave);
     return () => {
-      hide();
+      leave();
       opts.forEach(([k, f]) => removeEventListener(k, f, true));
       removeEventListener("blur", hide);
-      document.documentElement.removeEventListener("pointerleave", hide);
+      document.documentElement.removeEventListener("pointerleave", leave);
     };
   }, []);
   useLayoutEffect(() => {

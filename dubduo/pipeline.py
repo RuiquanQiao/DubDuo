@@ -37,15 +37,62 @@ class Job:
         self.created = time.time()
         self.steps, self.step = [], 0   # [(name, expected seconds)] for the step list in the UI
         self.step_started = None
+        self.used = {}                  # index of a finished step → seconds it took
         self.clock = eta.Clock()
         self.learn = None               # (step, video minutes): refine this machine's speed on success
         self.control = "run"            # what the user asked for: run / pause / stop (control.py)
         self.paused_at = None
+        self.meter = None               # what it uses in the cloud (usage.py)
         self._wake = threading.Event()
 
     def remaining(self):
-        return self.clock.remaining(self.started, self.progress, steps=[e for _, e in self.steps], step=self.step,
-                                    step_started=self.step_started, now=self.paused_at)
+        return self.clock.remaining(self.steps, self.step, self.started, self.step_started, now=self.paused_at)
+
+    def go(self, i, setup=0.0):
+        """Step i begins: the one before it is over, and what it took is remembered."""
+        now, c = time.time(), self.clock
+        if self.step_started:
+            self.used[self.step] = now - self.step_started
+            if c.unit == "句" and len(c.marks) > 1 and c.marks[-1][1] == c.total >= 20 and self.steps[self.step][0] in ("voice", "qc"):
+                (t1, d1), (t2, d2) = c.marks[0], c.marks[-1]
+                if c.setup > eta.WARM or not cloud.on():  # a machine that was still up says nothing about starting one
+                    eta.learn_lines(self.steps[self.step][0], t1 - self.step_started, (t2 - t1) / (d2 - d1))
+        self.step, self.step_started = i, now
+        c.enter(setup)
+
+    def part(self, name, otherwise=None):
+        """The sub-job of the planned step `name`, which begins now. Not planned: `otherwise`."""
+        i = next((i for i, (n, _) in enumerate(self.steps) if n == name and i >= self.step), None)
+        if i is None:
+            return otherwise
+        if i != self.step or not self.step_started:  # the first one began with the job
+            self.go(i)
+        total = sum(e for _, e in self.steps) or 1.0
+        return _Step(self, sum(e for _, e in self.steps[:i]) / total, self.steps[i][1] / total)
+
+    def count(self, done, total, unit="句"):
+        """What the running step has finished, and of how much."""
+        name = self.steps[self.step][0] if self.step < len(self.steps) else ""
+        if name == "fix":
+            return  # a few lines, several rounds: judged by its usual time
+        if not done and name in ("voice", "qc") and unit == "句":  # now the lines are known: better than by the video's length
+            for i in range(self.step, len(self.steps)):
+                n, e = self.steps[i]
+                if n in ("voice", "qc", "fix"):
+                    setup, e = eta.lines(n, total, e)
+                    self.steps[i] = (n, e)
+                    if i == self.step:
+                        self.clock.setup = setup
+        self.clock.count(done, total, unit)
+
+    def each(self, msg, lo, hi, n):
+        """A progress function for a step over n lines: progress(share of them done)."""
+        self.count(0, n)
+
+        def progress(f):
+            self.count(round(f * n), n)
+            self.say(msg(f) if callable(msg) else f"{msg}… {int(f * 100)}%", lo + (hi - lo) * f)
+        return progress
 
     def ask(self, what):
         """The user pauses, resumes or stops the job. A queued job is only stopped (it never starts)."""
@@ -78,9 +125,7 @@ class Job:
         self.started += gap
         if self.step_started:
             self.step_started += gap
-        if self.clock.end is not None:
-            self.clock.end += gap
-            self.clock.at += gap
+        self.clock.shift(gap)
         self.status, self.paused_at = "running", None
         if self.control == "stop":
             raise control.Stopped()
@@ -95,13 +140,16 @@ class Job:
         self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
         if progress is not None:
             self.progress = progress
+            if len(self.steps) == 1:
+                self.clock.fraction(progress)
         if control.current() == self.checkpoint:  # only the job's own thread may stop or wait here
             self.checkpoint()
 
     def to_json(self):
         out = {k: getattr(self, k) for k in ("id", "pid", "kind", "status", "progress", "message", "error", "started", "finished", "control")}
         out["log"] = self.log[-30:]
-        out["steps"] = [{"key": n, "label": eta.LABELS.get(n, n), "expect": round(e)} for n, e in self.steps]
+        out["steps"] = [{"key": n, "label": eta.LABELS.get(n, n), "expect": round(e), "used": round(self.used[i]) if i in self.used else None}
+                        for i, (n, e) in enumerate(self.steps)]
         out["step"] = self.step
         if self.status in ("running", "paused"):
             out["elapsed"] = round((self.paused_at or time.time()) - self.started)
@@ -109,6 +157,9 @@ class Job:
                 out["message"] = cloud.starting() + "…"
             rem = self.remaining()
             out["eta"] = None if rem is None else round(rem)
+            out["share"] = round(self.clock.shown, 3)
+            out["work"] = self.work()
+            out["cloud"] = self.meter.live() if self.meter and (cloud.on() or self.meter.machines) else None
         elif self.status == "queued":
             ahead = [j for j in _jobs.values() if j.status in LIVE and j.created < self.created]
             out["ahead"] = len(ahead)
@@ -116,6 +167,24 @@ class Job:
             waits = [j.remaining() if j.started else j.clock.plan for j in ahead]
             out["wait"] = round(sum(w for w in waits if w)) if all(waits) else None
             out["eta"] = round(self.clock.plan) if self.clock.plan else None
+        return out
+
+
+    def work(self):
+        """What the estimate is made of, for the user to check it against: pieces finished, speed, time since the last one."""
+        c, now = self.clock, self.paused_at or time.time()
+        each, _ = c.speed() if c.unit else (None, 0)
+        out = {"state": c.state, "unit": c.unit, "total": c.total if c.unit else 0, "done": c.marks[-1][1] if c.unit and c.marks else 0,
+               "speed": round(60 / each, 1) if each else None, "last": round(now - c.marks[-1][0]) if c.unit and c.marks else None,
+               "in_step": round(now - (self.step_started or self.started)), "setup": round(c.setup), "rest": round(c.current), "bars": []}
+        if c.unit and len(c.marks) > 1:
+            t0 = self.step_started or self.started
+            width = max((now - t0) / 40, 1.0)
+            bars, last = [0] * 40, 0
+            for t, d in c.marks:
+                bars[min(max(int((t - t0) / width), 0), 39)] += d - last
+                last = d
+            out["bars"] = [round(b, 1) for b in bars]
         return out
 
 
@@ -159,7 +228,9 @@ def _work():
         if job.kind != "voice-line":
             _mark(job.pid, lambda p: setattr(p, "running", {"kind": job.kind, "at": round(time.time())}))
         control.bind(job.checkpoint)
-        meter = usage.begin(job.kind, job.pid, step=lambda j=job: j.steps[j.step][0] if j.step < len(j.steps) else "", job=True)
+        if job.steps:
+            job.go(0)
+        meter = job.meter = usage.begin(job.kind, job.pid, step=lambda j=job: j.steps[j.step][0] if j.step < len(j.steps) else "", job=True)
         try:
             with storage.LOCK:  # storage.tidy never converts or removes a file a job is reading
                 job.fn(job)
@@ -223,7 +294,13 @@ def demo_jobs(spec):
         job.plan([(n, eta.expect(n, 24)) for n, _ in AUTO_STEPS])
         if state in ("running", "paused"):
             job.status, job.started, job.step, job.progress = state, time.time() - 3725, 5, 0.47
-            job.step_started = time.time() - 1500
+            job.step_started = now = time.time() - (600 if state == "paused" else 0)
+            job.step_started -= 340
+            job.used = dict(enumerate((300, 380, 240, 150, 160)))
+            job.clock.enter(90)
+            for n in range(1, 174):
+                job.clock.count(n, 400, now=now - 2 - (173 - n) * 1.4)
+            job.meter = usage.demo()
             job.message = "正在为「Satoru Gojo the Strongest Sorcerer」生成配音（第 173 / 400 句，含 3 个候选版本）…"
             if state == "paused":
                 job.paused_at = time.time() - 600
@@ -321,14 +398,14 @@ def stage_prepare(p: Project, job: Job):
     # Two independent chains run side by side, each about as long as the video: the preview video and
     # the on-screen face check (CPU: decoding, onnxruntime) and the vocal separation (GPU).
     away = cloud.on(cfg)
-    state = {"video": 0.0, "error": None, "note": ""}
+    state = {"video": 0.0, "error": None, "note": "", "pieces": None}
     check = functools.partial(control.current(), main=False) if control.current() else None
 
     def video_chain():
         control.bind(check)
         try:
             if not (p.dir / "video.mp4").exists():
-                media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur)
+                media.make_proxy(p.source, p.dir / "video.mp4", p.clip_start, p.clip_dur, progress=lambda f: state.update(video=0.3 * f))
             state["video"] = 0.3
             if not (p.dir / "mouth.json").exists():
                 from . import mouth
@@ -347,7 +424,7 @@ def stage_prepare(p: Project, job: Job):
                 from . import separate
                 a, m, o = media.stem(p.dir, "audio"), cfg["separator"]["model"], cfg["separator"]["overlap"]
                 if away:
-                    cloud.separate(a, p.dir, m, o, say=lambda t: state.update(note=t),
+                    cloud.separate(a, p.dir, m, o, say=lambda t: state.update(note=t), progress=lambda k, n: state.update(pieces=(k, n)),
                                    first=lambda: cloud.ahead("transcribe", cfg) if job_is_whole(job) else None)
                 else:
                     separate.run(a, p.dir, m, o, log=lambda m: None)
@@ -360,22 +437,21 @@ def stage_prepare(p: Project, job: Job):
     chains = [threading.Thread(target=f, daemon=True, name=f"dubduo-{f.__name__}") for f in (video_chain, separation)]
     for t in chains:
         t.start()
-    t0 = time.time()
     try:
         while any(t.is_alive() for t in chains):
-            # separation reports nothing; it runs at about 0.75× the video length on a 6 GB GPU, 0.5× the length
-            # of one piece in the cloud plus starting the machines and sending the sound
-            took = 75 + 0.5 * p.duration / len(cloud.pieces(int(p.duration), 1)) if away else 0.75 * max(p.duration, 1)
-            sep = 1.0 if not chains[1].is_alive() else min(0.95, (time.time() - t0) / took)
+            # what is really known: the pieces that are back from the cloud. On this computer the separation says nothing
+            # until it is done; no percentage is made up for it
+            k, n = state["pieces"] or (0, 0)
+            over = not chains[1].is_alive()
+            sep = 1.0 if over else k / n if n else 0.0
             vid = state["video"]
             if state["note"] and cloud.deployment()["state"] == "working":
                 job.say(state["note"], 0.03 + 0.435 * vid)
                 chains[1].join(1)
-                t0 = time.time()
                 continue
-            parts = [("云端" if away else "") + "人声分离" + ("已完成" if sep >= 1 else f"约 {int(sep * 100)}%"),
+            parts = [("云端" if away else "") + "人声分离" + ("已完成" if over else f" {k}/{n} 段" if n else "进行中"),
                      "画外音检测" + ("已完成" if vid >= 1 else f" {int(vid * 100)}%")]
-            job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2)
+            job.say("正在分离人声并检测画外音台词：" + "，".join(parts), 0.03 + 0.87 * (sep + vid) / 2 if n or over else None)
             chains[0].join(1) if chains[0].is_alive() else chains[1].join(1)
     except control.Stopped:
         chains[1].join(30)  # the next job must not share the GPU with a separation still winding down
@@ -459,7 +535,7 @@ def stage_transcribe(p: Project, job: Job):
         what = langs.label(p.src_lang)
         job.say(f"正在识别{what}，共 {len(spans)} 句…", 0.1)
         res = asr.transcribe(vocals, spans, cfg["asr"]["model"], lang=p.src_lang,
-                             progress=lambda f: job.say(f"正在识别{what}… {int(f * 100)}%", 0.1 + 0.85 * f))
+                             progress=job.each(f"正在识别{what}", 0.1, 0.95, len(spans)))
         segs = [Segment(id=new_id("s"), start=round(a, 3), end=round(b, 3), src=t, asr_conf=round(c, 3)) for (a, b), (t, c) in zip(spans, res) if t]
         for s in segs:
             if s.asr_conf < 0.45 and len(s.src.strip("…・.!?！？ っッー")) >= 3:
@@ -922,7 +998,7 @@ def stage_script(p: Project, job: Job, names=True):
     job.say(f"正在标注情绪与表达方式，共 {len(todo)} 句…", 0.32)
     stopped = None
     try:
-        res, summary = script.direct(p, todo, progress=lambda f: job.say(f"正在进行剧本分析… {int(f * 100)}%", 0.32 + 0.66 * f))
+        res, summary = script.direct(p, todo, progress=job.each("正在进行剧本分析", 0.32, 0.98, len(todo)))
     except control.Stopped as e:  # the lines already directed keep their direction
         if not e.partial:
             raise
@@ -1001,7 +1077,7 @@ def stage_translate(p: Project, job: Job, only=None, fix=False):
         res.update(translate.translate_batch(p, todo_fix, rate=rate, fix=prev) if todo_fix else {})
     else:
         try:
-            res = translate.translate_batch(p, todo, rate=rate, progress=lambda f: job.say(f"正在翻译… {int(f * 100)}%", 0.05 + 0.85 * f))
+            res = translate.translate_batch(p, todo, rate=rate, progress=job.each("正在翻译", 0.05, 0.9, len(todo)))
         except control.Stopped as e:  # the batches already translated are kept; the rest stays untranslated
             if e.partial:
                 _commit_translation(p, todo, e.partial, only, partial=True)
@@ -1080,8 +1156,8 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
     """Voice the lines. Several lines voiced again outside a full run are listened back to at once (a full run does that
     in its own step, for one line the user is listening)."""
     if check and only is not None and len(only) > 1 and not job_is_whole(job):
-        stage_voice(p, _SubJob(job, 0.0, 0.75), only=only, regenerate=regenerate, text=text, mode=mode, check=False)
-        return listen_back(p.id, _SubJob(job, 0.75, 0.25), set(only))
+        stage_voice(p, job.part("voice", _SubJob(job, 0.0, 0.75)), only=only, regenerate=regenerate, text=text, mode=mode, check=False)
+        return listen_back(p.id, job.part("qc", _SubJob(job, 0.75, 0.25)), set(only))
     cfg = settings.load()
     vocals, _ = stems(p)
     if only is None:
@@ -1141,6 +1217,7 @@ def stage_voice(p: Project, job: Job, only=None, regenerate=False, text=None, mo
     n = max(len(todo), 1)
     if speaker is None or speaker.workers == 1 or len(todo) == 1:
         for i, s in enumerate(todo):
+            job.count(i, len(todo))
             job.say(f"正在配音 {i + 1}/{len(todo)}：{s.tgt[:40]}", 0.05 + 0.9 * i / n)
             note = voice(s.id)
             if note:
@@ -1168,6 +1245,7 @@ def _side_by_side(job, ids, voice, workers):
     def one(sid):
         control.bind(check)
         return voice(sid)
+    job.count(0, len(ids))
     job.say(f"正在启动云端配音模型，共 {len(ids)} 句…", 0.05)
     pool = ThreadPoolExecutor(workers, thread_name_prefix="dubduo-voice")
     left = {pool.submit(one, i) for i in ids}
@@ -1178,6 +1256,7 @@ def _side_by_side(job, ids, voice, workers):
             for f in fin:
                 note = f.result()
                 done += 1
+                job.count(done, len(ids))
                 if note:
                     job.say(note)
             if fin:
@@ -1228,13 +1307,16 @@ def listen_back(pid, job, ids=None):
     versions. Before, a misread line only got a label: on a 40-minute episode 28 of them sat among 580 labelled lines."""
     from . import qc
     n = _listen(Project.load(pid), _SubJob(job, 0.0, 0.6), ids)
+    fix = None
     for r in range(RETRY_MISREAD if n else 0):
         p = Project.load(pid)
         bad = {s.id: s.take_id for s in p.segments if "misread" in s.flags and not s.locked and s.mode != "original"
                and s.id in n and p.take(s).text.strip() == s.tgt.strip()}
         if not bad:
             break
-        at = 0.6 + 0.4 * r / RETRY_MISREAD
+        if fix is None and (fix := job.part("fix")):
+            job = fix
+        at = r / RETRY_MISREAD if fix else 0.6 + 0.4 * r / RETRY_MISREAD
         job.say(f"有 {len(bad)} 句读音与台词不符，正在重新配音…", at)
         stage_voice(p, _SubJob(job, at, 0.15), only=list(bad), check=False)
         _listen(Project.load(pid), _SubJob(job, at + 0.15, 0.05), set(bad))
@@ -1259,7 +1341,7 @@ def _listen(p: Project, job, ids=None):
         job.say(f"正在回听校验，共 {len(todo)} 句…", 0.05)
         stopped = None
         try:
-            res = qc.listen(p, todo, progress=lambda f: job.say(f"正在回听校验… {int(f * 100)}%", 0.05 + 0.9 * f))
+            res = qc.listen(p, todo, progress=job.each("正在回听校验", 0.05, 0.95, len(todo)))
         except control.Stopped as e:
             res, stopped = e.partial or {}, e
         models.release()
@@ -1368,16 +1450,20 @@ def _render(p: Project, job: Job, kinds, tmp):
     sn, tn = langs.name(src).split(" ")[0], langs.name(tgt).split(" ")[0]
     exports.folder(p).mkdir(parents=True, exist_ok=True)
     made = []
+    length = max((p.duration or p.clip_dur) / 60, 0.01)
     for i, kind in enumerate(kinds):
         dst = exports.target(p, kind)
+
+        def encoded(f, i=i):
+            job.count(round((i + f) * length, 2), round(len(kinds) * length, 2), "分钟")
         if kind == "mkv":
             job.say("正在封装 MKV…", 0.5)
             media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", _inputs(p).get("audio_stream", 0),
                             [(en, langs.iso3(tgt), tn), (ja, langs.iso3(src), sn), (both, langs.iso3(tgt), f"{tn} + {sn}")], dst,
-                            langs=(tgt, src))
+                            langs=(tgt, src), progress=encoded)
         else:
             job.say("正在压制双语字幕 MP4…", 0.5 + 0.4 * i / len(kinds))
-            media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], dst, burn=both)
+            media.mux_final(p.source, p.clip_start, p.clip_dur, p.dir / "dub.wav", None, [], dst, burn=both, progress=encoded)
         made.append((kind, dst))
 
     def done(fresh):
@@ -1427,9 +1513,15 @@ def auto_plan(p: Project):
     gaps = missing(p)
     # a step already passed still runs when it left lines undone (stopped mid-way, lines added later); it
     # then only fills those in, so its time is its share of the lines
-    return [(name, fn, eta.expect(name, minutes, 1.0 if stage_index(p.stage) <= i else gaps[name] / max(gaps["lines"], 1)))
-            for i, (name, fn) in enumerate(AUTO_STEPS)
-            if name in ("qc", "mix") or stage_index(p.stage) <= i or gaps.get(name)]
+    out = []
+    for i, (name, fn) in enumerate(AUTO_STEPS):
+        if name in ("qc", "mix") or stage_index(p.stage) <= i or gaps.get(name):
+            share = 1.0 if stage_index(p.stage) <= i else gaps[name] / max(gaps["lines"], 1)
+            n, e = round(gaps["lines"] * share), eta.expect(name, minutes, share)
+            out.append((name, fn, eta.lines(name, n, e)[1] if name in ("voice", "qc") and n else e))
+            if name == "qc":  # done by stage_qc itself, for the lines it finds misread
+                out.append(("fix", None, eta.lines("fix", n or minutes * 11)[1]))
+    return out
 
 
 def missing(p: Project):
@@ -1537,16 +1629,14 @@ def stage_all(p: Project, job: Job):
     """Every remaining step. Each step gets a share of the progress bar equal to its share of the
     expected time, so the bar moves at an even pace and the remaining-time estimate holds."""
     plan = auto_plan(p)
-    total = sum(e for _, _, e in plan) or 1.0
     job.plan([(name, e) for name, _, e in plan])
-    done = 0.0
     minutes = (p.duration or p.clip_dur) / 60
-    for i, (name, fn, e) in enumerate(plan):
-        job.step, job.step_started = i, time.time()
+    for name, fn, _ in plan:
+        if fn is None:  # part of the step before it
+            continue
         t0 = time.time()
-        fn(Project.load(p.id), _SubJob(job, done / total, e / total))
+        fn(Project.load(p.id), job.part(name))
         eta.learn(name, time.time() - t0, minutes)
-        done += e
 
 
 class _SubJob:
@@ -1557,3 +1647,21 @@ class _SubJob:
 
     def say(self, msg, progress=None):
         self.job.say(msg, None if progress is None else self.base + self.span * progress)
+
+    def count(self, done, total, unit="句"):
+        self.job.count(done, total, unit)
+
+    each = Job.each
+
+    def part(self, name, otherwise=None):
+        return self.job.part(name, otherwise)
+
+
+class _Step(_SubJob):
+    """One planned step of a job: also tells the clock how far the step itself is."""
+
+    def say(self, msg, progress=None):
+        root = self.job
+        if progress is not None and root.steps[root.step][0] != "fix":  # its rounds are no measure: often the first is the last
+            root.clock.fraction(progress)
+        super().say(msg, progress)

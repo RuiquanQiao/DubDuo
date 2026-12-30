@@ -382,6 +382,17 @@ details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-small)
 .progress { height: 4px; background: var(--track); border-radius: 2px; overflow: hidden; width: 160px; flex: none; }
 .jobbar .progress { width: 220px; height: 6px; border-radius: 3px; }
 .job-step { flex: none; font-weight: 600; color: var(--text); }
+.job-work, .job-used, .job-more { flex: none; } .job-work { color: var(--text); font-weight: 600; }
+.job-pop { position: fixed; z-index: 70; box-sizing: border-box; width: min(440px, calc(100vw - 8px)); overflow-y: auto; background: var(--pop); border: 1px solid var(--pop-line); border-radius: var(--r-panel);
+  padding: 14px 16px; box-shadow: 0 10px 32px var(--shadow-deep); font-size: var(--fs-small); line-height: 1.55; color: var(--text); }
+.job-pop h4 { margin: 14px 0 4px; font-size: var(--fs-small); font-weight: 600; } .job-pop h4:first-child { margin-top: 0; }
+.job-pop p { margin: 0; color: var(--dim); } .job-pop p.faint { margin-top: 12px; color: var(--faint); font-size: var(--fs-meta); }
+.job-chart { margin-top: 10px; } .job-chart .cap { display: flex; justify-content: space-between; font-size: var(--fs-meta); color: var(--dim); }
+.job-chart .bars { display: flex; align-items: flex-end; gap: 2px; height: 48px; margin: 4px 0; border-bottom: 1px solid var(--line); } .job-chart .bars i { flex: 1; background: var(--accent); border-radius: 1px 1px 0 0; }
+.job-steps { display: grid; grid-template-columns: auto 1fr auto auto; column-gap: 12px; row-gap: 3px; align-items: center; } .job-steps > div { display: contents; color: var(--dim); }
+.job-steps > div > span:last-child { text-align: right; } .job-steps .now { color: var(--text); font-weight: 600; } .job-steps .mark { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--ok); }
+.job-steps .now .mark::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+@media (max-width: 1300px) { .jobbar .progress { width: 110px; } .job-used { display: none; } } /* what is finished and what is left come first; the rest is in 明细 */
 .job-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-eta { flex: none; color: var(--text); }
 .job-ctl { flex: none; display: inline-flex; gap: 4px; align-items: center; }

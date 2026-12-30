@@ -362,12 +362,15 @@ export function Editor({ pid, openSettings }) {
       ${arrange !== "stack" && several}
   </div>`;
 
+  // the step at work, also when it was passed long ago (lines voiced again): not shown as finished while it runs
+  const step = active && active.status !== "queued" ? active.steps?.[active.step]?.key : "";
+  const working = { qc: "voice", fix: "voice", voice_line: "voice", voice_load: "voice", mix: "render" }[step] || step;
   return html`<div class="editor" data-src-lang=${p.src_lang} ref=${editorRef} data-arrange=${arrange} data-lines=${linesFolded ? "folded" : "open"} style=${layout.left ? { gridTemplateColumns: `minmax(380px, ${layout.left}px) minmax(380px, 1fr)` } : {}}>
-    <div class="stagebar">
+    <div class="stagebar" data-at=${working || ""}>
       ${STAGES.map(([st, label, stage], i) => {
         // projects from before script reading went straight past it
-        const done = stageIdx > i && (stage !== "script" || p.segments.some((s) => s.direction && s.direction.emotion));
-        return html`<button class=${"stage " + (done ? "done" : stageIdx === i ? "cur" : "")}
+        const done = working !== stage && stageIdx > i && (stage !== "script" || p.segments.some((s) => s.direction && s.direction.emotion));
+        return html`<button class=${"stage " + (done ? "done" : (working ? working === stage : stageIdx === i) ? "cur" : "")}
           title=${stage === "script" ? "通读整集台词，识别角色名，并标注每句的情绪、表达方式和对象。单击重新执行。" : "单击重新执行此步骤。已锁定的台词不受影响。"}
           disabled=${!!active} onClick=${() => run(stage, stage === "voice" ? { regenerate: false } : {})}>
           <span class="num">${done ? html`<${Icon} name="check" size="tag"/>` : i + 1}</span>${label}</button>`;

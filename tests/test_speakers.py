@@ -105,6 +105,8 @@ qc.listen = lambda p, segs, progress=None: {s.id: (s.take_id, "…", wer_of[s.ta
 class Quiet:
     def say(self, *a):
         pass
+    count = part = say
+    each = pipeline.Job.each
 
 
 pipeline.listen_back("solo", Quiet())

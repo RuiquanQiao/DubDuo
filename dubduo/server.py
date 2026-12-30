@@ -370,7 +370,7 @@ def projects():
             update(x["id"], lambda p, n=stem: setattr(p, "name", n))
             x["name"] = stem
         j = pipeline.active_for(x["id"])
-        x["job"] = j and {k: j.get(k) for k in ("id", "status", "control", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait")}
+        x["job"] = j and {k: j.get(k) for k in ("id", "status", "control", "progress", "message", "step", "steps", "elapsed", "eta", "ahead", "wait", "share", "work")}
         try:
             x.update(pipeline.card(x["id"]))
         except Exception:
@@ -785,6 +785,14 @@ def _plan(p, stage, kw):
     elif stage == "voice":
         todo = [s for s in lines if not s.locked and s.mode != "original" and (kw.get("regenerate") or not p.take(s))]
     share = len(todo) / len(lines) if todo is not None and lines else 1.0
+    if stage == "voice" and todo:
+        plan = [("voice", eta.lines("voice", len(todo), eta.expect("voice", minutes, share))[1])]
+        if len(only) > 1:  # listened back to afterwards
+            plan += [("qc", eta.lines("qc", len(todo), eta.expect("qc", minutes, share))[1]), ("fix", eta.lines("fix", len(todo))[1])]
+        return plan, ((stage, minutes) if not only and share > 0.9 else None)
+    if stage == "qc":
+        n = sum(1 for s in lines if p.take(s) and p.take(s).wer < 0 and s.mode != "original")
+        return [("qc", eta.lines("qc", n, eta.expect("qc", minutes, n / max(len(lines), 1)))[1]), ("fix", eta.lines("fix", n)[1])], None
     whole = not only and share > 0.9
     return [(stage, eta.expect(stage, minutes, share))], ((stage, minutes) if whole else None)
 
@@ -1015,13 +1023,12 @@ def voice_line(pid: str, sid: str, data: dict = Body(default={})):
 
     def run(j):
         if cold:
-            j.step, j.step_started = 0, time.time()
             j.say("正在加载配音模型…", 0.0)
             t0 = time.time()
             from . import tts
             tts.model(model_id)
             eta.learn_action("voice_load", time.time() - t0)
-        j.step, j.step_started = len(plan) - 1, time.time()
+        j.go(len(plan) - 1)
         base = plan[0][1] / sum(e for _, e in plan) if cold else 0.0
         for i in range(n):
             t0 = time.time()

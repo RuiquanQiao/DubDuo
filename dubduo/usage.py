@@ -24,6 +24,7 @@ class Meter:
     def __init__(self, kind, pid="", step=lambda: ""):
         self.kind, self.pid, self.step, self.at = kind, pid, step, time.time()
         self.llm, self.cards, self.lock = {}, {}, threading.Lock()
+        self.machines = {}   # machine → its card
 
     def tokens(self, model, prompt, completion):
         with self.lock:
@@ -34,6 +35,8 @@ class Meter:
     def ran(self, work, gpu, idle, machine, born, end):
         """A call ended on this machine. It is paid from its start until `idle` seconds after its last call; what an
         earlier task has already been charged for is not charged again."""
+        with self.lock:
+            self.machines[machine] = gpu
         with _lock:
             until = _paid.get(machine, born)
             if end + idle <= until:
@@ -47,6 +50,24 @@ class Meter:
         cloud = [{"step": w, "gpu": g, "seconds": round(sec), "usd": round(sec / 3600 * PRICE[g], 4)} for (w, g), sec in self.cards.items()]
         llm = [{"step": s, "model": m, "prompt": r[0], "completion": r[1], "calls": r[2]} for (s, m), r in self.llm.items()]
         return {"at": round(self.at), "seconds": round(time.time() - self.at), "kind": self.kind, "pid": self.pid, "status": status, "llm": llm, "cloud": cloud}
+
+
+    def live(self):
+        """What the task has used in the cloud so far, for its progress. Only finished calls are in it."""
+        from . import cloud
+        with self.lock:
+            cards, on = dict(self.cards), {}
+            for g in self.machines.values():
+                on[g] = on.get(g, 0) + 1
+        return {"calls": cloud.busy(), "machines": on, "seconds": round(sum(cards.values())), "usd": round(sum(s / 3600 * PRICE[g] for (_, g), s in cards.items()), 2)}
+
+
+def demo():
+    """For scripts/check.py: a task with some machines."""
+    m = Meter("auto")
+    m.machines = {f"m{i}": "L40S" for i in range(7)}
+    m.cards = {("voice", "L40S"): 1460.0}
+    return m
 
 
 def current():

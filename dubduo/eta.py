@@ -5,11 +5,13 @@ laptop GPU (whole pipeline ≈ 5× the video length); every step that runs over 
 then refines the number for this machine, so the estimate follows the user's own GPU, model
 size and translation service.
 
-A running job combines two estimates: the plan (expected seconds of the steps still to do) and
-what it has actually achieved so far. Early on the plan dominates; as the job advances, the
-observed speed takes over. The finish time is smoothed so the countdown does not jump around.
+A running job is judged by what it has finished: lines voiced, lines listened to, minutes of video encoded. The time left
+of a step is what is left of it at the speed of the last minute and a half; only a step that has finished nothing yet is
+counted down from what it usually takes (a rented machine needs a minute or two to start, which says nothing about its
+speed afterwards). Between two results the estimate goes on counting down, it does not take the silence for slowness.
 """
 import json
+import math
 import threading
 import time
 
@@ -32,7 +34,7 @@ DEFAULTS = {
     "review": 12,      # 复查台词: missed lines + song check + two-speaker lines, before translating/voicing what changed
 }
 LABELS = {"prepare": "分离人声", "transcribe": "语音识别", "diarize": "区分角色", "script": "剧本分析", "translate": "翻译",
-          "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出", "review": "复查台词",
+          "voice": "配音", "qc": "回听校验", "mix": "合成音轨", "render": "导出", "review": "复查台词", "fix": "重配误读台词",
           "voice_load": "加载配音模型", "voice_line": "生成配音"}
 
 # what a task is called in 设置 › 用量 (usage.py): the steps above run on their own, and these
@@ -65,6 +67,13 @@ def _load():
         return json.loads(FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def _save(d):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    tmp.replace(FILE)
 
 
 # the same steps with their work sent to Modal (cloud.py): learned apart, so switching does not spoil either estimate
@@ -101,10 +110,44 @@ def learn(step, seconds, minutes):
         # the first measurement replaces the default; later ones are averaged, recent runs counting more
         new = r if not old else old["rate"] + (r - old["rate"]) * max(0.3, 1 / (n + 1))
         d[step] = {"rate": round(new, 2), "n": n + 1, "last": round(r, 2)}
-        FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
-        tmp.replace(FILE)
+        _save(d)
+
+
+# Steps that work line by line: (seconds until the first line is back, seconds per line after that). In the cloud the first
+# is the machines starting. Measured on 250 lines, seven machines side by side (2026-12-31). "fix": the misread lines again.
+LINES = {"voice@cloud2": (120, 0.85), "qc@cloud2": (20, 0.12), "fix@cloud2": (45, 0.0), "fix": (0, 0.9)}
+WARM = 6   # the same with the machine still up from the last task
+
+
+def _lines(step):
+    from . import cloud
+    k = step + "@cloud2" if cloud.on() else step
+    r = _load().get("lines:" + k)
+    setup, each = (r["setup"], r["each"]) if r else LINES.get(k, (None, None))
+    if setup is not None and step == "voice" and cloud.on() and cloud.warm_now():
+        setup = min(setup, WARM)
+    return setup, each
+
+
+def lines(step, n, otherwise=0.0):
+    """Expected seconds of a step over n lines: (until the first one is back, in all). Unknown here: `otherwise`."""
+    setup, each = _lines(step)
+    if setup is None:
+        return 0.0, otherwise
+    if step == "fix":  # few lines: most likely none is misread
+        return 0.0, setup * min(1.0, n / 25) + each * n
+    return setup, setup + each * n
+
+
+def learn_lines(step, setup, each):
+    from . import cloud
+    k = "lines:" + (step + "@cloud2" if cloud.on() else step)
+    with _lock:
+        d = _load()
+        old = d.get(k)
+        mix = lambda name, new: round(new if not old else old[name] + (new - old[name]) * 0.4, 3)  # noqa: E731
+        d[k] = {"setup": mix("setup", setup), "each": mix("each", each)}
+        _save(d)
 
 
 def action(kind):
@@ -130,70 +173,111 @@ def episode(minutes, steps=("prepare", "transcribe", "diarize", "script", "trans
 
 
 class Clock:
-    """Remaining-time estimate for one job. `progress` is 0..1 and, for planned jobs, proportional to
-    expected time (see pipeline._SubJob), so plan and observation measure the same thing."""
+    """The time a job still needs, from what its running step has finished (count, or fraction for a step that has no
+    pieces to count)."""
 
-    MIN_ELAPSED = 8.0
+    RECENT = 90.0    # seconds of results the speed is taken from
+    SETTLE = 12.0    # seconds over which a new estimate replaces the old one: by the clock, however often it is asked
+    LATER = 1.0      # a finish that moves back does so by at most this many seconds per second: seen as standing still, not jumping
 
     def __init__(self):
-        self.plan = 0.0        # expected total seconds, 0 = unknown
-        self.end = None        # smoothed absolute finish time
-        self.at = 0.0
+        self.plan = 0.0          # expected seconds in all, 0 = unknown (for the queue)
+        self.end = self.at = None
+        self.state = "expected"  # starting: nothing back yet | measured | late: nothing back for much longer than usual | expected
+        self.current = 0.0       # what the running step still needs
+        self.shown = 0.0         # share of the time passed; the bar never goes back
+        self.enter(0.0)
 
-    def remaining(self, started, progress, now=None, steps=None, step=0, step_started=None):
-        """steps: expected seconds per step (the plan); step: index of the running one, started at
-        step_started. Steps differ in how far off the defaults they are (video decoding may be slow
-        on one machine, the GPU fast), so the running step is judged by its own speed and only a
-        damped overall factor from the finished steps is applied to the ones still to come."""
+    def enter(self, setup=0.0):
+        """A new step begins; setup: seconds it usually takes until its first result."""
+        self.marks, self.total, self.unit, self.setup, self.zero = [], 0, "", setup, None
+
+    def count(self, done, total, unit="句", now=None):
+        if total != self.total or (self.marks and done < self.marks[-1][1]):
+            self.marks = []
+        self.total, self.unit = total, unit
+        if not done and not self.setup:
+            self.zero = (now or time.time(), 0)  # no start of its own to wait for: the speed counts from here
+        if done > (self.marks[-1][1] if self.marks else 0):
+            self.marks.append((now or time.time(), done))
+
+    def fraction(self, f, now=None):
+        if self.unit or f < 0.1:  # the first tenth is what steps report before anything is done
+            return
+        if not self.marks or f > self.marks[-1][1]:
+            self.total = 1
+            self.marks.append((now or time.time(), f))
+
+    def shift(self, gap):
+        """The job was paused this long."""
+        self.marks = [(t + gap, d) for t, d in self.marks]
+        self.zero = self.zero and (self.zero[0] + gap, 0)
+        if self.end is not None:
+            self.end += gap
+            self.at += gap
+
+    def speed(self):
+        """Seconds per piece lately, and how many pieces that is judged by; None before two results."""
+        marks = ([self.zero] if self.zero else []) + self.marks
+        if len(marks) < 2:
+            return None, 0
+        t2, d2 = marks[-1]
+        t1, d1 = next(m for m in marks if m[0] >= t2 - self.RECENT)
+        if d1 == d2:
+            t1, d1 = marks[-2]
+        return (t2 - t1) / (d2 - d1), d2 - d1
+
+    def _current(self, expect, start, now):
+        spent = now - start
+        if not self.marks:
+            self.state = "starting" if self.unit else "expected"
+            if self.unit and spent > (max(1.5 * self.setup, self.setup + 20) if self.setup else 1.5 * max(expect, 30)):
+                self.state = "late"
+            # over its usual time: held, not run down to nothing
+            return max(expect - spent, expect - self.setup, 0.15 * expect)
+        t2, d2 = self.marks[-1]
+        left = self.total - d2
+        if not left:  # everything is back; some steps have a little more to do
+            return 0.0 if self.setup else max(0.0, min(expect - spent, 0.25 * expect))
+        usual = max(expect - self.setup, 0.0) / (self.total or 1)
+        if self.unit:
+            each, n = self.speed()
+        else:
+            each, n = (t2 - start) / d2, d2
+        w = min(1.0, n / (0.1 * self.total)) if each is not None else 0.0
+        each = (each or 0.0) * w + usual * (1 - w)
+        need, quiet = left * each, now - t2
+        self.state = "measured" if w else "expected"
+        if self.unit and left and quiet > 25 and len(self.marks) > 1:
+            gaps = max(b[0] - a[0] for a, b in zip(self.marks, self.marks[1:]))
+            if quiet > 2 * gaps:
+                self.state = "late"
+        return max(need - quiet, 0.3 * need)
+
+    def remaining(self, steps, i, started, step_started, now=None):
+        """steps: [(name, expected seconds)]; i: the running one."""
         if not started:
             return self.plan or None
         now = now or time.time()
-        elapsed = now - started
-        p = min(max(progress, 0.0), 0.999)
-        if steps and len(steps) > 1 and step_started:
-            rem = self._by_steps(steps, step, p, now - step_started, step_started - started)
-        else:
-            rem = self._overall(p, elapsed)
-        if rem is None:
+        if i >= len(steps):
+            steps, i = [("", 0.0)], 0
+        start = step_started or started
+        expect = steps[i][1]
+        if not expect and not self.marks:
             return None
-        return self._smooth(now, rem)
-
-    def _overall(self, p, elapsed):
-        observed = elapsed * (1 - p) / p if p > 0.02 and elapsed > self.MIN_ELAPSED else None
-        if observed is None:  # no progress reported yet (one line being voiced): count the plan down by the clock
-            return max(self.plan - elapsed, 0.08 * self.plan) if self.plan else None
-        if not self.plan:
-            return observed
-        # the plan only covers the first stretch; by 15 % done this machine's real speed decides
-        w = min(1.0, p / 0.15)
-        return self.plan * (1 - p) * (1 - w) + observed * w
-
-    def _by_steps(self, steps, i, p, in_step, done_time):
-        total = sum(steps) or 1.0
-        base = sum(steps[:i]) / total
-        share = steps[i] / total if i < len(steps) else 0.0
-        f = min(max((p - base) / share, 0.0), 0.999) if share else 1.0
-        # how much slower/faster than planned the job is so far (finished steps + the running one), trusted
-        # in proportion to how much was done and at most half-way: one slow step (video decoding) says
-        # little about the others. Continuous in time, so the countdown doesn't jump at step changes;
-        # a uniformly slow machine is caught by each step's own speed, and learn() fixes the defaults.
-        planned_done = sum(steps[:i]) + steps[i] * f if i < len(steps) else total
-        spent = done_time + in_step
-        k = spent / planned_done if planned_done > 0 and spent > self.MIN_ELAPSED else 1.0
-        k = 1.0 + (min(max(k, 0.25), 4.0) - 1.0) * 0.5 * min(1.0, planned_done / (0.5 * total))
-        planned_cur = steps[i] * (1 - f) * k
-        if f <= 0.05:  # a step that reports no progress of its own (loading a model): count it down by the clock
-            cur = max(steps[i] * k - in_step, 0.08 * steps[i] * k)
-        elif in_step > self.MIN_ELAPSED:
-            w = min(1.0, f / 0.3)
-            cur = planned_cur * (1 - w) + in_step * (1 - f) / f * w
-        else:
-            cur = planned_cur
-        return cur + sum(steps[i + 1:]) * k
-
-    def _smooth(self, now, rem):
-        end = now + rem
-        if self.end is not None and now - self.at < 30:
-            end = self.end + (end - self.end) * 0.25  # smooth: no jumping countdown
+        cur = self.current = self._current(expect, start, now)
+        # how the steps so far compare with what they usually take says something about the later ones, but not all:
+        # trusted in proportion to how much is done, and at most half-way
+        f = self.marks[-1][1] / self.total if self.marks else 0.0
+        before, total = sum(e for _, e in steps[:i]), sum(e for _, e in steps) or 1.0
+        done = before + expect * f
+        k = ((start - started) + (now - start + cur) * f) / done if done > 0 else 1.0
+        k = 1.0 + (min(max(k, 0.25), 4.0) - 1.0) * 0.5 * min(1.0, done / (0.5 * total))
+        end = now + cur + sum(e for _, e in steps[i + 1:]) * k
+        if self.end is not None:
+            dt = max(now - self.at, 0.0)
+            end = self.end + min((end - self.end) * (1 - math.exp(-dt / self.SETTLE)), self.LATER * dt)
         self.end, self.at = end, now
-        return max(0.0, self.end - now)
+        rest = max(0.0, end - now)
+        self.shown = max(self.shown, min(0.99, (now - started) / max(now - started + rest, 1e-6)))
+        return rest

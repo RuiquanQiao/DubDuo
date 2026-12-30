@@ -58,9 +58,9 @@ export function Overview({ p, base, load, setFilter, busy, merge, same = [], rep
         <div title="配音与原声说话时段的重合度。人工配音平均约 66%"><b>${Math.round(report.overlap * 100)}%</b>与原声重合</div>
         <div title="以语音识别逐句回听，与台词不一致的句数（漏词、误读、截断）"><b class=${report.misread ? "bad" : ""}>${report.checked ? report.misread : "–"}</b>${report.checked ? "句疑似误读" : "尚未回听校验"}</div>
       </div>`}
-      ${again.length > 0 && html`<div class="notice"><span>${again.length} 句需要重新配音：${Object.entries(why).map(([k, n]) => `${k} ${n} 句`).join("，")}。原配音版本保留。</span>
+      ${!busy && again.length > 0 && html`<div class="notice"><span>${again.length} 句需要重新配音：${Object.entries(why).map(([k, n]) => `${k} ${n} 句`).join("，")}。原配音版本保留。</span>
         <button class=${"btn" + (same.length ? "" : " primary")} disabled=${busy} onClick=${() => run_("voice", { only: again })}>重新配音</button></div>`}
-      ${report.lines > 0 && report.checked < report.lines && html`<div class="notice"><span>${report.lines - report.checked} 句配音尚未回听校验。</span>
+      ${!busy && report.lines > 0 && report.checked < report.lines && html`<div class="notice"><span>${report.lines - report.checked} 句配音尚未回听校验。</span>
         <button class="btn" disabled=${busy} title="以语音识别逐句核对配音，读音不符的自动重新配音" onClick=${() => run_("qc")}>回听校验</button></div>`}
       <${ReviewNote} p=${p} busy=${busy} run=${run}/>
       ${looks.length > 0 && html`<div class="chips" role="group" aria-label="按问题筛选台词">${looks.map(([k, label, n]) => html`<button class="btn sm" title="在列表中只显示这些台词" onClick=${() => setFilter("flag:" + k)}>${label}<span class="faint">${n}</span></button>`)}</div>`}

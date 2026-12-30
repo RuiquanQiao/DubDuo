@@ -231,7 +231,7 @@ export function Home({ sid, openSettings }) {
         return html`<div class="progress"><i style=${{ width: t.pct + "%" }}></i></div>
           <div class="row card-job"><div class="dim grow" title=${p.job.message}>${p.job.status === "queued"
             ? `排队中${p.job.wait != null ? `，约 ${fmtSpan(Math.max(0, p.job.wait - (now - p.job._at) / 1000))}后开始` : ""}`
-            : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}　${p.job.status === "paused" ? "已暂停" : t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}`}</div>
+            : `${t.pct}%${t.step ? " · " + t.step.replace(/^步骤 \S+：/, "") : ""}${t.work ? ` ${t.work}` : ""}`}${p.job.status !== "queued" && html`<div>${p.job.status === "paused" ? "已暂停" : t.rest == null ? "正在估算剩余时间" : `剩余约 ${fmtSpan(t.rest)}`}</div>`}</div>
             <${JobControls} job=${p.job} onChange=${loadList}/></div>`;
       })() : html`<div class="row"><span class=${"pill " + st.tone}>${st.label}</span>
           ${st.resume && html`<button class="btn sm" onClick=${(e) => resume(e, p)}>继续处理</button>`}</div>
@@ -277,7 +277,7 @@ export function Home({ sid, openSettings }) {
       "-", { label: "删除项目…", danger: true, disabled: working, title: working ? "项目中有集正在处理或排队，处理结束后才能删除。" : "", fn: () => removeSeries(s) }];
   };
   const seriesCard = (s) => {
-    const eps = epsOf(s), run = eps.find((p) => p.job), t = run && jobTiming(run.job, now), state = counts(s.episodes);
+    const eps = epsOf(s), run = eps.find((p) => p.job?.status === "running") || eps.find((p) => p.job), t = run && jobTiming(run.job, now), state = counts(s.episodes);
     return html`<div class="card project" key=${s.id} data-series=${s.id} tabindex="0" role="link" aria-label=${s.name} onClick=${() => openSeries(s)} onKeyDown=${(e) => e.key === "Enter" && e.target === e.currentTarget && openSeries(s)}
       onContextMenu=${(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, items: seriesMenu(s) }); }}>
       <${Cover} s=${s} eps=${eps}/>

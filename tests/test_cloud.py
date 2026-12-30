@@ -172,6 +172,14 @@ class Job:
         control.check()
         self.said.append((m, x))
 
+    def count(self, *a):
+        pass
+
+    each = pipeline.Job.each
+
+    def part(self, name, otherwise=None):
+        return otherwise
+
 
 from dubduo import qc
 heard, real_listen = [], qc.listen

@@ -14,10 +14,29 @@ from . import paths
 SR = 44100  # working sample rate for all audio stems
 
 
-def _run(args):
-    """ffmpeg / ffprobe. Inside a job the user may stop it: the process is killed (control.py)."""
+def _run(args, progress=None, dur=0.0):
+    """ffmpeg / ffprobe. Inside a job the user may stop it: the process is killed (control.py).
+    progress(share): called as ffmpeg reports how far into the `dur` seconds it is."""
     from . import control
-    if not control.current():
+    if progress and dur > 0:
+        proc = subprocess.Popen([args[0], "-progress", "pipe:1", "-nostats", *args[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        err = []
+        t = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+        t.start()
+        try:
+            for line in proc.stdout:  # every half second
+                key, _, v = line.partition("=")
+                if key == "out_time_us" and v.strip().isdigit():
+                    progress(min(int(v) / 1e6 / dur, 1.0))
+                control.check(pause=False)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            proc.wait()
+            t.join(5)
+        r = subprocess.CompletedProcess(args, proc.returncode, "", "".join(err))
+    elif not control.current():
         r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     else:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
@@ -42,12 +61,12 @@ def part(dst):
     return dst.with_name(f"{dst.stem}.part{dst.suffix}")
 
 
-def _run_to(args, dst):
+def _run_to(args, dst, progress=None, dur=0.0):
     """Run ffmpeg writing to a temporary file, then move it into place. Stages decide "already done" by
     a file existing, so a half-written file (window closed, crash) must never get the final name."""
     tmp = part(dst)
     try:
-        _run(args + [str(tmp)])
+        _run(args + [str(tmp)], progress, dur)
         paths.replace(tmp, dst)
     finally:
         tmp.unlink(missing_ok=True)
@@ -170,7 +189,7 @@ def nvenc():
     return _nvenc
 
 
-def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
+def make_proxy(src, dst, start=0.0, dur=0.0, height=720, progress=None):
     """Browser-playable H.264 copy of the video (no audio; audio is played from separate stems)."""
     cut = (["-ss", f"{start:.3f}"] if start else []) + (["-t", f"{dur:.3f}"] if dur else [])
     hw = nvenc()
@@ -178,11 +197,11 @@ def make_proxy(src, dst, start=0.0, dur=0.0, height=720):
     head = ["ffmpeg", "-v", "error", "-y", "-hwaccel", "auto", *cut, "-i", str(src), "-map", "0:v:0", "-an", "-sn", "-vf", f"scale=-2:{height},format=yuv420p"]
     tail = ["-g", "48", "-movflags", "+faststart"]
     try:
-        _run_to(head + enc + tail, dst)
+        _run_to(head + enc + tail, dst, progress, dur)
     except RuntimeError:
         if not hw:
             raise
-        _run_to(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + tail, dst)
+        _run_to(head + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"] + tail, dst, progress, dur)
 
 
 def small_copy(src, fps, w, h, duration, part=120):
@@ -261,7 +280,7 @@ def _ai_tags(lang="en"):
 
 
 
-def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs=("en", "ja")):
+def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs=("en", "ja"), progress=None):
     """MKV: original video + dub track (default) + original-language track + subtitle tracks.
     langs: (dub language, source language) codes. The video and the original track are copied from the source as they are (no quality lost, no larger
     than the source); the dub is AAC 256 kbps. orig_stream: the source's audio stream number.
@@ -271,7 +290,7 @@ def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs
         enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"] if nvenc() else ["-c:v", "libx264", "-crf", "20", "-preset", "medium"]
         sub_path = str(burn).replace("\\", "/").replace(":", "\\:")
         _run_to(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav), "-map", "0:v:0", "-map", "1:a",
-                 "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *_ai_tags(langs[0])], dst)
+                 "-vf", f"subtitles='{sub_path}',format=yuv420p", *enc, "-c:a", "aac", "-b:a", "192k", "-shortest", *_ai_tags(langs[0])], dst, progress, dur)
         return
     from . import langs as L
     args = ["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-i", str(dub_wav)]
@@ -287,7 +306,7 @@ def mux_final(src, start, dur, dub_wav, orig_stream, subs, dst, burn=None, langs
     args += _ai_tags(langs[0])
     for i, (_, lang, title) in enumerate(subs):
         args += [f"-metadata:s:s:{i}", f"language={lang}", f"-metadata:s:s:{i}", f"title={title}"]
-    _run_to(args, dst)
+    _run_to(args, dst, progress, dur)
 
 
 def ffmpeg_ok():

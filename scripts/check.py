@@ -89,6 +89,7 @@ def check_units():
                        ("test_layout.py", "data folder: moving the old work, folders following their project, or a new data folder is wrong"),
                        ("test_history.py", "undo / redo: lost when the program closes, unbounded, or the voice of a deleted line is gone"),
                        ("test_window.py", "the window: title bar, moving, resizing, snapping, its size after maximising, or its menu is wrong"),
+                       ("test_progress.py", "what a job reports: encoding says how far it is, each step counts its lines, the bar never goes back"),
                        ("test_control.py","pausing or stopping a job: it does not wait, does not stop, or loses the lines already done"),
                        ("test_appearance.py", "home page: episode summaries parsed again on every request or stale; or a style / text size not applied"),
                        ("test_usage.py", "what a task used: tokens or rented seconds are lost, counted twice or booked on another task"),
@@ -371,7 +372,7 @@ def ui_lane(base, fx, jobs):
     def home_cards(b):  # 2026-12-30: a project looked like a heading the program had put there: it is a card with a menu of its own
         home(b)
         b.until("[...document.querySelectorAll('.card.project .cover img')].some((e) => e.complete && e.naturalWidth)", 15)
-        for want in ("排队中", "47%"):  # what is at work is seen without opening the project
+        for want in ("排队中", "剩余约"):  # what is at work is seen without opening the project
             if want not in b.js("document.querySelector('.home').innerText"):
                 raise AssertionError(f"home page lacks 「{want}」")
         b.js("document.querySelector('.card.project').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 300, clientY: 200}))")
@@ -662,9 +663,26 @@ def ui_lane(base, fx, jobs):
         b.until("document.querySelector('.jobbar')")
         b.wait(1.2)
         text = b.js("document.querySelector('.jobbar').innerText")
-        for want in ("47%", "步骤 6/8：配音", "已用", "剩余约", "完成"):
+        for want in ("%", "步骤 6/8：配音", "173/400 句", "每分钟 43 句", "剩余约", "完成", "明细"):
             if want not in text:
                 raise AssertionError(f"progress bar lacks 「{want}」: {text[:120]!r}")
+        if b.js("document.querySelector('.stagebar .cur')?.innerText.includes('配音')") is not True:
+            raise AssertionError("配音 is at work but not shown as the current step")
+        # the system's own tooltip: no title may be left on what the pointer rests on, also after a key and a redraw
+        left = b.js("(async () => { const e = document.querySelector('.stagebar button'); e.dispatchEvent(new PointerEvent('pointerover', {bubbles: true}));"
+                    " dispatchEvent(new Event('blur')); e.setAttribute('title', 'again'); await new Promise(r => setTimeout(r, 50));"
+                    " const t = e.getAttribute('title'); document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles: true})); return [t, e.getAttribute('title')]; })()")
+        if left != [None, "again"]:
+            raise AssertionError(f"the system tooltip can appear: {left}")
+
+    def job_details(b):  # what the time left is taken from
+        job_running(b)
+        b.js("document.querySelector('.job-more').click()")
+        b.wait(0.6)
+        text = b.js("document.querySelector('.job-pop').innerText")
+        for want in ("剩余时间的依据", "剩余 227 句", "每分钟 43 句", "173/400 句", "7 台 L40S", "最近一次完成"):
+            if want not in text:
+                raise AssertionError(f"details lack 「{want}」: {text[:400]!r}")
 
     def inspector_follows(b):  # a line open in the inspector while a job writes to it: no stale text saved back
         editor("whole_episode_s2")(b)
@@ -686,7 +704,7 @@ def ui_lane(base, fx, jobs):
     def project_jobs(b):
         project(b)
         text = b.js("document.querySelector('.home').innerText")
-        for want in ("47%", "剩余约"):
+        for want in ("173/400 句", "剩余约"):
             if want not in text:
                 raise AssertionError(f"project page lacks 「{want}」 for episodes being processed")
 
@@ -802,7 +820,7 @@ def ui_lane(base, fx, jobs):
         home(b)
         b.js("dispatchEvent(new KeyboardEvent('keydown', {code: 'Space', key: ' ', altKey: true}))")
         b.until("document.querySelector('.win-menu')")
-    views = {"home": home_cards, "home_all": home_all, "project": project_jobs, "job_running": job_running, "inspector_follows": inspector_follows,
+    views = {"home": home_cards, "home_all": home_all, "project": project_jobs, "job_running": job_running, "job_details": job_details, "inspector_follows": inspector_follows,
              "split_left_min": drag(".vsplit", 0.0, 0.5), "split_left_max": drag(".vsplit", 1.0, 0.5),
              "split_player_max": drag(".hsplit", 0.3, 1.0), "split_player_min": drag(".hsplit", 0.3, 0.0), "new_project": new_project, "add_episode": add_episode, "series_panel": series_panel,
              "episode_menu": episode_menu, "rename_episode": rename_episode,
@@ -828,7 +846,7 @@ def ui_lane(base, fx, jobs):
             try:
                 fn(b)
                 issues = b.js(audit) or []
-                if name in ("dropdown", "color_pop", "episode_menu", "undo_hint"):  # popups close on the scrolling below: a shot while open
+                if name in ("dropdown", "job_details", "color_pop", "episode_menu", "undo_hint"):  # popups close on the scrolling below: a shot while open
                     b.shot(str(SHOTS / f"{w}x{h}_{name}_open.png"))
                 if pre_scroll:  # --at=<css selector>: also a shot with that element scrolled into view
                     try:

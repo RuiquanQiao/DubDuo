@@ -375,6 +375,20 @@ def _wait(call):
         _calls.discard(call)
 
 
+_last = {"at": 0.0}   # when a voice model last answered
+
+
+def warm_now():
+    """Whether the voice model's machines are still up from the last line."""
+    from .cloud_app import IDLE
+    return time.time() - _last["at"] < IDLE - 15
+
+
+def busy():
+    """Calls under way in the account."""
+    return len(_calls)
+
+
 def _call(fn, *args, gpu=""):
     """gpu: the kind of work (cloud_app.GPU), to record the card it uses."""
     from .cloud_app import GPU, IDLE, SHORT, VoiceGone
@@ -384,6 +398,8 @@ def _call(fn, *args, gpu=""):
             out = _wait(fn.spawn(*args))
             if not gpu:
                 return out
+            if gpu in CLASSES:
+                _last["at"] = time.time()
             # right after an update a machine with the previous version may still answer: it does not report its times
             out, machine = out if isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], tuple) else (out, None)
             if meter and machine:
@@ -418,7 +434,7 @@ def _flac(x, sr, depth=16):
     return b.getvalue()
 
 
-def separate(audio, out_dir, model, overlap, say=lambda m: None, first=lambda: None):
+def separate(audio, out_dir, model, overlap, say=lambda m: None, first=lambda: None, progress=lambda done, of: None):
     """The same files separate.run leaves behind, made in the cloud. vocals.flac last: its existing means it is done.
 
     One card takes almost half the video's length (12 minutes: 5.5, 2026-12-30). So the soundtrack is cut into pieces of about
@@ -434,10 +450,13 @@ def separate(audio, out_dir, model, overlap, say=lambda m: None, first=lambda: N
     cuts = pieces(len(x), sr)
     jobs = [functools.partial(_piece, fn, x[max(a - MARGIN * sr, 0): b + MARGIN * sr], sr, model, overlap) for a, b in cuts]
     vocals, fade = np.zeros_like(x), FADE * sr
-    began = threading.Event()
+    began, back = threading.Event(), []
+    progress(0, len(jobs))
 
     def noted(job):
         out = job()
+        back.append(1)
+        progress(len(back), len(cuts))
         if not began.is_set():
             began.set()
             first()  # the first piece is back: the others follow within seconds

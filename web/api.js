@@ -55,7 +55,8 @@ export const fmtSpan = (sec) => {
   if (sec == null || isNaN(sec)) return "";
   if (sec < 15) return `${Math.max(1, Math.round(sec))} 秒`;
   if (sec < 60) return `${Math.round(sec / 5) * 5} 秒`;
-  const m = sec < 600 ? Math.round(sec / 60) : Math.round(sec / 300) * 5;
+  if (sec < 595) { const t = Math.round(sec / 10) * 10, r = t % 60; return `${Math.floor(t / 60)} 分${r ? ` ${r} 秒` : "钟"}`; } // whole minutes stand still for a minute
+  const m = sec < 1800 ? Math.round(sec / 60) : Math.round(sec / 300) * 5;
   if (m < 60) return `${m} 分钟`;
   const h = Math.floor(m / 60), r = m % 60;
   return r ? `${h} 小时 ${r} 分` : `${h} 小时`;
