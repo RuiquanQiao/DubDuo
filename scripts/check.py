@@ -1,6 +1,7 @@
-"""DubDuo self-check. GitHub runs all of it after every push, the pre-commit hook the fast part.
+"""DubDuo self-check. GitHub runs all of it after every push, the pre-commit hook only --syntax.
 
   python scripts/check.py            everything
+  python scripts/check.py --syntax   syntax, wording and class names only: seconds, no test is run
   python scripts/check.py --fast     skip the UI audit (syntax, unit tests, API)
   python scripts/check.py --no-units --no-looks --size=1366x768   one part of the screen audit, as GitHub runs it
   python scripts/check.py --keep     keep the fixture and server logs for inspection
@@ -845,10 +846,12 @@ def main():
         return accept_shots()
     quick = any(a.startswith(("--only=", "--at=")) for a in sys.argv)  # a look at some views while fixing: no unit tests
     check_syntax()
-    if not quick and "--no-units" not in sys.argv:
+    if not quick and "--no-units" not in sys.argv and "--syntax" not in sys.argv:
         check_units()
     check_copy()
     check_css()
+    if "--syntax" in sys.argv:
+        return finish(t0)
     say("2/4 fixture")
     sys.path.insert(0, str(ROOT / "tests"))
     fx = subprocess.run([PY, str(ROOT / "tests" / "fixture.py"), str(OUT / "home")], cwd=ROOT, capture_output=True, text=True,
@@ -870,7 +873,7 @@ def main():
 
 
 def finish(t0):
-    full = not any(a == "--fast" or a.startswith(("--only=", "--at=", "--size=", "--no-", "--looks")) for a in sys.argv)
+    full = not any(a in ("--fast", "--syntax") or a.startswith(("--only=", "--at=", "--size=", "--no-", "--looks")) for a in sys.argv)
     tree = subprocess.run(["git", "write-tree"], cwd=ROOT, capture_output=True, text=True).stdout.strip()  # the staged files
     (OUT / "last_run.json").write_text(json.dumps({"full": full, "clean": not problems, "tree": tree}), encoding="utf-8")
     say("")

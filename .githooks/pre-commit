@@ -1,9 +1,8 @@
 #!/bin/sh
-# Refuse commits that break DubDuo: syntax, unit tests and the API (scripts/check.py --fast). The audit of every screen
-# keeps this computer fully busy for eight minutes; it runs on GitHub after every push (.github/workflows/tests.yml).
-# Changed a screen? Look at it before: scripts/check.py --only=<view>. Only runs when app code is part of the commit.
+# Refuse commits that do not even compile (scripts/check.py --syntax, a few seconds). The tests run on GitHub after every
+# push (.github/workflows/tests.yml), not on the computer someone is working with.
 cd "$(git rev-parse --show-toplevel)" || exit 0
 git diff --cached --name-only | grep -qE '^(dubduo|web|tests|scripts)/' || exit 0
 [ -x .venv/Scripts/python.exe ] || { echo "[DubDuo] .venv missing, checks not run"; exit 0; }
-echo "[DubDuo] running scripts/check.py --fast (syntax, unit tests, API)…"
-.venv/Scripts/python.exe scripts/check.py --fast || { echo "[DubDuo] checks failed: commit refused. Report: run scripts/check.py"; exit 1; }
+echo "[DubDuo] running scripts/check.py --syntax…"
+.venv/Scripts/python.exe scripts/check.py --syntax || { echo "[DubDuo] checks failed: commit refused. Report: run scripts/check.py --syntax"; exit 1; }
